@@ -11,11 +11,12 @@ from config import MOY_SKLAD_ORDER_SYNC_ENABLED
 from src.database.models import IntegrationRun, Order, User
 from src.normalize import coerce_uuid
 from src.integrations.moysklad.client import get_moysklad_client
+from src.integrations.moysklad.app_invoice import direct_zero_checkout, owned_channel, verify_owned_document, verify_owned_order, zero_position_terms
 from src.integrations.moysklad.idempotency import build_counterparty_external_code, build_customerorder_external_code, build_sync_id
 from src.integrations.moysklad.schemas import MoySkladOrderSyncResult, MoySkladCounterpartySyncResult
 from src.integrations.moysklad.identity import CounterpartyReviewRequired
 from src.app.services.counterparty_review import queue_counterparty_review
-from src.integrations.moysklad.settlement_checkout import order_settlement, entity_id, money
+from src.integrations.moysklad.settlement_checkout import order_settlement, entity_id, money, verify_ruble_currency
 from .common import log
 from .contacts import _counterparty_email, _counterparty_phone, _full_name
 from .organization import _resolve_organization_id
@@ -46,11 +47,18 @@ async def _claim_invoice_post(session, order):
     # Caller owns the order lock. An unknown POST outcome is recovered by lookup only.
     if (order.checkout_snapshot or {}).get("ms_invoice_post_status") == "submitted":
         raise HTTPException(503, "Previous MoySklad invoice submission is awaiting reconciliation")
+    terms = (order.checkout_snapshot, order.moysklad_customerorder_id, order.grand_total, order.payment_method)
     order.checkout_snapshot = {**order.checkout_snapshot, "ms_invoice_post_status": "submitted"}
     await session.commit()
     await session.execute(select(Order.id).where(Order.id == order.id).with_for_update())
-    await session.refresh(order, attribute_names=["is_canceled", "checkout_snapshot", "moysklad_invoiceout_id"])
-    if order.is_canceled or order.moysklad_invoiceout_id or (order.checkout_snapshot.get("stock_reservation") or {}).get("status") != "exported":
+    await session.refresh(order, attribute_names=["is_canceled", "is_paid", "is_shipped", "payment_status",
+        "payment_invoice_id", "payment_provider", "payment_method", "grand_total", "moysklad_customerorder_id",
+        "checkout_snapshot", "moysklad_invoiceout_id"])
+    if (order.is_canceled or order.is_paid or order.is_shipped or order.payment_invoice_id
+            or order.payment_provider not in {None, "manager"} or order.payment_status not in {"draft", "pending"}
+            or order.moysklad_invoiceout_id or (order.checkout_snapshot.get("stock_reservation") or {}).get("status") != "exported"
+            or (order.checkout_snapshot, order.moysklad_customerorder_id, order.grand_total, order.payment_method) !=
+               ({**terms[0], "ms_invoice_post_status": "submitted"}, *terms[1:])):
         raise ValueError("Order changed before invoice submission")
 
 
@@ -165,6 +173,7 @@ async def sync_order_to_moysklad(session: AsyncSession, *, order: Order, user: U
     )
 
     standard_export = (order.checkout_snapshot or {}).get("order_export_version") == 1
+    channel = owned_channel(order)
     if (settlement or standard_export) and Decimal(order.delivery_total) > 0:
         delivery_services = await moysklad_client.get_all("/entity/service", filter="name=Доставка заказа;archived=false")
         if len(delivery_services) != 1 or entity_id(delivery_services[0]) is None: raise ValueError("A unique MoySklad delivery service is required")
@@ -173,13 +182,26 @@ async def sync_order_to_moysklad(session: AsyncSession, *, order: Order, user: U
     customerorder_external_code = build_customerorder_external_code(order_id=order.id)
     customerorder_sync_id = build_sync_id(scope="customerorder", key=customerorder_external_code)
     refs = await _resolve_customerorder_refs(moysklad_client, order)
+    if channel:
+        refs["sales_channel"] = {"meta": {"type": "saleschannel", "mediaType": "application/json",
+                                          "href": moysklad_client.entity_href("saleschannel", channel)}}
     if refs["store"] is None: return MoySkladOrderSyncResult(enabled=True, skipped_reason="store_not_configured", counterparty=counterparty_result)
     if refs["state"] is None: return MoySkladOrderSyncResult(enabled=True, skipped_reason="state_not_configured", counterparty=counterparty_result)
     if refs["sales_channel"] is None: return MoySkladOrderSyncResult(enabled=True, skipped_reason="sales_channel_not_configured", counterparty=counterparty_result)
     custom_refs = await _moysklad_custom_attr_refs(moysklad_client, order)
     if standard_export and ("payment_method" not in custom_refs or "delivery_method" not in custom_refs):
         raise ValueError("MoySklad payment or delivery method is missing from the order directory")
-    attributes = moysklad_client.build_customerorder_attributes(values=_moysklad_attr_values(order), custom_refs=custom_refs)
+    direct_zero = direct_zero_checkout(order)
+    if direct_zero:
+        prices = zero_position_terms(positions)
+        if "ms_zero_position_terms" not in order.checkout_snapshot and _customerorder_send_mode(order) == "first":
+            order.checkout_snapshot = {**order.checkout_snapshot, "ms_zero_position_terms": prices}
+        if prices != order.checkout_snapshot.get("ms_zero_position_terms"):
+            raise HTTPException(409, "Exported zero-spend order positions changed")
+    attr_values = _moysklad_attr_values(order)
+    if direct_zero and "balance_consent" in attr_values:
+        attr_values["balance_consent"] = False
+    attributes = moysklad_client.build_customerorder_attributes(values=attr_values, custom_refs=custom_refs)
     send_mode = _customerorder_send_mode(order)
     if benefits.get("ms_order_promo") and not order.moysklad_customerorder_id and send_mode != "recover":
         from src.app.services.referrals.ms_codes import verify_referral_export
@@ -231,14 +253,14 @@ async def sync_order_to_moysklad(session: AsyncSession, *, order: Order, user: U
         reserved = reserved and expected_quantities == actual_quantities
         if reserved:
             from src.app.services.orders.stock_reservations import acknowledge_remote_reservation
-            if send_mode != "legacy" and settlement:
+            if send_mode != "legacy" and settlement and not channel:
                 from src.app.services.orders.invoice_preparation import queue_invoice_preparation
                 await queue_invoice_preparation(session, order)
             await acknowledge_remote_reservation(session, order, remote_quantities=expected_quantities)
         else:
             raise ValueError("MoySklad stock reservation has not been confirmed")
     invoiceout_result = None
-    if not settlement and (_is_intellectmoney_payment(order) or standard_export):
+    if not direct_zero and (channel or (not settlement and (_is_intellectmoney_payment(order) or standard_export))):
         await session.execute(select(Order.id).where(Order.id == order.id).with_for_update())
         await session.refresh(order, attribute_names=["moysklad_invoiceout_id", "checkout_snapshot"])
         if (order.checkout_snapshot or {}).get("stock_reservation", {}).get("status") == "released":
@@ -256,7 +278,31 @@ async def sync_order_to_moysklad(session: AsyncSession, *, order: Order, user: U
         ] if standard_export else None
         optimizations = {}
         if send_mode != "legacy":
-            optimizations = {"prefetched_order": remote, "before_create": lambda: _claim_invoice_post(session, order)}
+            async def before_create():
+                if channel:
+                    from src.app.services.orders.payment_attempt import PaymentDocuments
+                    from src.app.services.orders.stock_reservations import verify_remote_reservation
+                    documents = PaymentDocuments(moysklad_client, with_stock=True)
+                    latest = await documents.order(customerorder_result.customerorder_id)
+                    await verify_owned_order(order, latest, moysklad_client)
+                    if latest.get("invoicesOut"):
+                        raise HTTPException(409, "MoySklad invoice appeared before submission; reconciliation required")
+                    await verify_remote_reservation(order, documents=documents)
+                else:
+                    # A shared-channel robot may have linked its invoice during the
+                    # external-code lookup. On retry the resolver will validate it.
+                    latest = await moysklad_client.get_customer_order(customerorder_result.customerorder_id)
+                    if (entity_id(latest) != customerorder_result.customerorder_id or latest.get("deleted")
+                            or latest.get("applicable") is not True or (latest.get("state") or {}).get("stateType") == "Unsuccessful"
+                            or entity_id(latest.get("agent")) != counterparty_result.counterparty_id
+                            or entity_id(latest.get("organization")) != organization_id
+                            or money(latest.get("sum")) != money(order.grand_total) * 100
+                            or money(latest.get("payedSum", 0)) or money(latest.get("shippedSum", 0))):
+                        raise HTTPException(409, "MoySklad order changed before SBP invoice submission")
+                    if latest.get("invoicesOut"):
+                        raise HTTPException(503, "MoySklad invoice appeared; retry lookup on the same order")
+                await _claim_invoice_post(session, order)
+            optimizations = {"prefetched_order": remote, "before_create": before_create}
         try:
             invoiceout_result = await moysklad_client.resolve_or_sync_invoiceout(
                 existing_invoiceout_id=order.moysklad_invoiceout_id, external_code=invoiceout_external_code,
@@ -264,12 +310,27 @@ async def sync_order_to_moysklad(session: AsyncSession, *, order: Order, user: U
                 counterparty_id=counterparty_result.counterparty_id, positions=positions,
                 customerorder_id=customerorder_result.customerorder_id, moment=order.created_at,
                 description=_build_order_description(order), store=refs["store"], sales_channel=refs["sales_channel"],
-                attributes=invoice_attributes, create_if_missing=_is_intellectmoney_payment(order), **optimizations)
+                attributes=invoice_attributes, create_if_missing=bool(channel) or (
+                    not settlement and _is_intellectmoney_payment(order)), **optimizations)
         except httpx.HTTPStatusError as exc:
             if send_mode != "legacy" and _rejected_post(exc, "invoiceout"):
                 order.checkout_snapshot = {**order.checkout_snapshot, "ms_invoice_post_status": "rejected"}
                 await session.commit()
             raise
+        if channel:
+            from src.app.services.orders.payment_attempt import PaymentDocuments
+            documents = PaymentDocuments(moysklad_client, expand_invoices=True)
+            linked_order = await documents.order(customerorder_result.customerorder_id)
+            verify_owned_document(order, linked_order)
+            iid = invoiceout_result.invoiceout_id
+            if (entity_id(linked_order) != customerorder_result.customerorder_id
+                    or [entity_id(r) for r in linked_order.get("invoicesOut") or []] != [iid]):
+                raise HTTPException(409, "App invoice link not confirmed; reconciliation required")
+            linked_invoice = await documents.invoice(iid)
+            verify_owned_document(order, linked_invoice, invoice=True)
+            if (entity_id(linked_invoice) != iid or entity_id(linked_invoice.get("customerOrder")) != entity_id(linked_order)
+                    or entity_id(linked_invoice["rate"]["currency"]) != await verify_ruble_currency(moysklad_client, linked_order)):
+                raise HTTPException(409, "App invoice does not match its order")
 
     needs_commit = False
     if order.moysklad_customerorder_id != customerorder_result.customerorder_id:

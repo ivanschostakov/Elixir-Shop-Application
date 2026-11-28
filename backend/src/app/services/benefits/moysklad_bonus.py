@@ -133,7 +133,7 @@ async def get_user_moysklad_bonus_wallet(
         return MoySkladBonusWallet()
 
 
-async def get_moysklad_settlement_wallet(counterparty_id: UUID, *, moysklad_client=None) -> MoySkladBonusWallet:
+async def get_moysklad_settlement_wallet(counterparty_id: UUID, *, moysklad_client=None, zero_programs=None) -> MoySkladBonusWallet:
     from .settlement import parse_settlement
 
     client = moysklad_client or get_moysklad_client()
@@ -145,7 +145,10 @@ async def get_moysklad_settlement_wallet(counterparty_id: UUID, *, moysklad_clie
         raise ValueError("Settlement counterparty is archived")
     report = await http.get(f"/report/counterparty/{counterparty_id}", timeout=10)
     report.raise_for_status()
-    value = parse_settlement(counterparty, report.json(), expected_id=counterparty_id, now=0)
+    raw = report.json()
+    value = parse_settlement(counterparty, raw, expected_id=counterparty_id, now=0)
+    if zero_programs is not None and (value.loyalty_program not in zero_programs or Decimal(str(raw.get("balance"))) != 0):
+        raise ValueError("Live MoySklad balance or program changed; cannot issue a full-price invoice")
     return _settlement_wallet(counterparty_id, value)
 
 

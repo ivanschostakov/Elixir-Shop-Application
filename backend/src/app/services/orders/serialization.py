@@ -9,6 +9,8 @@ from src.database.schemas import OrderItemRead, OrderRead
 from .serialization_utils import build_order_item_image_url, get_products_by_id, get_variants_by_id
 from .stock_reservations import has_exported_reservation
 from .checkout_readiness import customer_order_status
+from .robot_handoff import confirmed_handoff
+from src.integrations.moysklad.settlement_checkout import awaiting_quoted_invoice
 
 
 def _serialize_order_item(request: Request, item: OrderItem, *, products_by_id: dict[int, Product], variants_by_id: dict[int, Variant]) -> OrderItemRead:
@@ -44,6 +46,8 @@ def _serialize_order(request: Request, order: Order, *, products_by_id: dict[int
         if run.status in {"queued", "running", "retrying"}:
             code = "processing"
         elif run.status in {"error", "canceled"}:
+            code = "checkout_failed"
+        elif run.status == "success" and awaiting_quoted_invoice(order) and not confirmed_handoff(order):
             code = "checkout_failed"
     elif run and order.is_canceled and not order.is_paid:
         issue = public_issue(run, order)
@@ -103,12 +107,20 @@ async def serialize_orders(request: Request, session: AsyncSession, orders: list
     variant_ids = {item.variant_id for order in orders for item in order.items}
     products_by_id = await get_products_by_id(session, product_ids)
     variants_by_id = await get_variants_by_id(session, variant_ids)
-    keys = {prefix + str(o.id) for o in orders for prefix in ("app:complete-checkout:", "order:auto:moysklad:")}
+    keys = {prefix + str(o.id) for o in orders for prefix in (
+        "app:complete-checkout:", "order:auto:moysklad:", "ms:prepare-robot-invoice:")}
     runs = {run.idempotency_key: run for run in (await session.scalars(
         select(IntegrationRun).where(IntegrationRun.idempotency_key.in_(keys)))).all()}
-    return [_serialize_order(request, order, products_by_id=products_by_id, variants_by_id=variants_by_id,
-                             run=runs.get(f"app:complete-checkout:{order.id}") or runs.get(f"order:auto:moysklad:{order.id}"))
-            for order in orders]
+    result = []
+    for order in orders:
+        run = runs.get(f"app:complete-checkout:{order.id}") or runs.get(f"order:auto:moysklad:{order.id}")
+        prep = runs.get(f"ms:prepare-robot-invoice:{order.id}")
+        if (prep and prep.status in {"error", "canceled"} and (not run or run.status == "success")
+                and ((order.checkout_snapshot or {}).get("settlement_payment") or {}).get("status") == "awaiting_invoice"):
+            run = prep
+        result.append(_serialize_order(request, order, products_by_id=products_by_id,
+                                       variants_by_id=variants_by_id, run=run))
+    return result
 
 
 async def serialize_order(request: Request, session: AsyncSession, order: Order) -> OrderRead:

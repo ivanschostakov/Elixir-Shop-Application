@@ -1,3 +1,5 @@
+import type { ComponentType } from "react"
+import type { CheckoutFormProps, CheckoutSelection } from "@/screens/checkout/checkout-screen"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
     ActivityIndicator,
@@ -14,7 +16,8 @@ import {
     View,
 } from "react-native"
 import * as Clipboard from "expo-clipboard"
-import { router, useLocalSearchParams } from "expo-router"
+import { SvgXml } from "react-native-svg"
+import { router, useLocalSearchParams, useNavigation } from "expo-router"
 import LottieView from "lottie-react-native"
 
 import { createStickyFooterStyles } from "@/components/footer/sticky-footer.styles"
@@ -36,12 +39,12 @@ import {
     parseDraftId,
 } from "@/screens/checkout/checkout-screen.utils"
 import { createPaymentScreenStyles } from "@/screens/payment/payment-screen.styles"
-import { checkoutStatus, confirmedPaidOrderId, mergePaymentState, resolvePaymentPhase, visibleOrderTotal } from "@/screens/payment/payment-state"
+import { checkoutStatus, confirmedPaidOrderId, managerHandoffConfirmed, mergePaymentState, paymentQr, resolvePaymentPhase, visibleOrderTotal } from "@/screens/payment/payment-state"
 import { useThemeStyles } from "@/hooks/use-theme-styles"
 import { createGuestOrder, isGuestPhoneExistsError } from "@/services/api/guest"
 import { ApiError } from "@/services/api/client"
 import type { GuestOrderPayload } from "@/services/api/guest.types"
-import { createOrder, getOrder, repeatOrder } from "@/services/api/orders"
+import { createOrder, getOrder, getOrderByRequest, repeatOrder } from "@/services/api/orders"
 import type { OrderItemRead, OrderRead } from "@/services/api/orders.types"
 import { readSubmittedOrder, submitCheckout } from "@/services/api/payments"
 import { getGuestCheckoutEmail, setGuestCheckoutEmail } from "@/screens/checkout/guest-checkout-email"
@@ -51,16 +54,19 @@ import { syncOrderStatusNotifications } from "@/services/notifications/order-sta
 import { queueStartupNotice } from "@/services/notifications/startup-notices"
 import { getAuthTokens } from "@/services/auth/session"
 import type { OrderDraftItemRead, OrderDraftRead } from "@/services/api/order-drafts.types"
-import { checkoutIssueReason, checkoutRetryMessage, ORDER_STATUS_LABEL_KEYS } from "@/screens/profile/profile-history-screen.utils"
+import { ORDER_STATUS_LABEL_KEYS } from "@/screens/profile/profile-history-screen.utils"
 import { getErrorMessage, showBackendErrorAlert } from "@/utils/errors"
 import { confirmedBalanceAmount, formatAppliedDiscount, orderDiscountRows } from "@/utils/discount-display"
 import { parsePositiveRouteId } from "@/utils/route-params"
+import { createUuid } from "@/utils/uuid"
+import { bankLinkQrSvg } from "@/screens/payment/payment-qr-svg"
 
 type PaymentMethod = "later" | "sbp"
 type RewardMode = "cashback" | "promo"
-type PaymentPhase = "select" | "processing" | "waiting" | "sbp" | "pending" | "success" | "failure"
+type PaymentPhase = "select" | "review" | "processing" | "waiting" | "sbp" | "pending" | "success" | "failure" | "timeout"
 type SummarySection = "contact" | "items"
 
+const CHECKOUT_WAIT_MS = 20_000
 const PAYMENT_CHROME_TEMPLATE = { footer: "none" } as const
 const CONFETTI_COLORS = ["#E94E77", "#F6C85F", "#3CAEA3", "#20639B", "#F17300", "#7B61FF"] as const
 const CONFETTI_PIECES = Array.from({ length: 64 }, (_, index) => ({
@@ -98,7 +104,7 @@ function getPaymentStateError(payment: PaymentStatusRead | null, fallback: strin
 function isTemporaryStatusError(error: unknown) {
     if (error instanceof ApiError) {
         const code = (error.body as { detail?: { code?: string } } | null)?.detail?.code
-        return (error.status === 409 && code === "settlement_pending") || error.status === 0 ||
+        return (error.status === 409 && (code === "settlement_pending" || code === "checkout_request_in_progress")) || error.status === 0 ||
             error.status === 408 || error.status === 429 || error.status >= 500
     }
     return error instanceof TypeError
@@ -122,7 +128,7 @@ function parseRouteString(value: string | string[] | undefined) {
     return trimmedValue || null
 }
 
-function buildGuestOrderPayload(orderDraft: OrderDraftRead, paymentMethod: PaymentMethod, buyerEmail: string): GuestOrderPayload {
+function buildGuestOrderPayload(orderDraft: OrderDraftRead, paymentMethod: PaymentMethod, buyerEmail: string, expectedTotalKopecks?: number): GuestOrderPayload {
     const deliveryAddress = orderDraft.delivery_address
     const recipient = getDraftRecipient(orderDraft)
 
@@ -132,6 +138,7 @@ function buildGuestOrderPayload(orderDraft: OrderDraftRead, paymentMethod: Payme
 
     return {
         automatic_checkout: true,
+        ...(expectedTotalKopecks === undefined ? {} : { expected_total_kopecks: expectedTotalKopecks }),
         buyer_email: buyerEmail.trim().toLowerCase(),
         items: orderDraft.items.map((item) => ({
             variant_id: item.variant_id,
@@ -170,7 +177,7 @@ function buildGuestOrderPayload(orderDraft: OrderDraftRead, paymentMethod: Payme
     }
 }
 
-export default function PaymentScreen() {
+export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: ComponentType<CheckoutFormProps> } = {}) {
     const stickyFooterStyles = useThemeStyles(createStickyFooterStyles)
     const paymentScreenStyles = useThemeStyles(createPaymentScreenStyles)
     const { acceptSession, isAuthenticated, user, milestones } = useAuth()
@@ -180,20 +187,29 @@ export default function PaymentScreen() {
         draftId?: string | string[]
         paymentMethod?: string | string[]
         orderId?: string | string[]
+        submitted?: string
+        requestId?: string
         rewardMode?: string | string[]
     }>()
+    const navigation = useNavigation<{ setParams: (patch: { orderId?: string; paymentMethod?: PaymentMethod; submitted?: string; requestId?: string }) => void }>()
+    const requestKey = isAuthenticated && params.submitted === "1" && typeof params.requestId === "string"
+        && /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(params.requestId) ? params.requestId : null
     const draftId = parseDraftId(params.draftId)
     const routePaymentMethod = parsePaymentMethod(params.paymentMethod)
     const routeOrderId = parsePositiveRouteId(params.orderId)
     const routePromoCode = parseRouteString(params.code)
     const rewardMode: RewardMode = parseRouteString(params.rewardMode) === "promo" ? "promo" : "cashback"
     const isBasketCheckout = draftId === null
-    const { basket, loading: basketLoading } = useBasket()
-    const { orderDraft: savedOrderDraft, error: savedDraftError, loading: savedDraftLoading, reload: reloadDraft } = useOrderDraft(draftId)
-    const orderDraft = useMemo(
+    const basketSource = useBasket()
+    const draftSource = useOrderDraft(draftId)
+    const { basket, loading: basketLoading } = basketSource
+    const { orderDraft: savedOrderDraft, error: savedDraftError, loading: savedDraftLoading, reload: reloadDraft } = draftSource
+    const [selection, setSelection] = useState<CheckoutSelection | null>(null)
+    const currentDraft = useMemo(
         () => (isBasketCheckout && basket ? buildCheckoutDraftFromBasket(basket) : savedOrderDraft),
         [basket, isBasketCheckout, savedOrderDraft],
     )
+    const orderDraft = selection?.draft ?? currentDraft
     const error = isBasketCheckout ? null : savedDraftError
     const [selectedMethod, setSelectedMethod] = useState<PaymentMethod>(routePaymentMethod ?? "sbp")
     const [order, setOrder] = useState<OrderRead | null>(null)
@@ -208,18 +224,28 @@ export default function PaymentScreen() {
         if (paidOrderId) void checkMilestones?.("paid")
     }, [paidOrderId, checkMilestones])
     const [errorMessage, setErrorMessage] = useState<string | null>(null)
+    const latestPayment = useRef<PaymentStatusRead | null>(null)
+    const mounted = useRef(true)
     const hasAutoStartedRef = useRef(false)
     const [loadingOrder, setLoadingOrder] = useState(false)
     const [orderLoadError, setOrderLoadError] = useState<string | null>(null)
     const [isQrVisualReady, setIsQrVisualReady] = useState(false)
     const [isQrImageFailed, setIsQrImageFailed] = useState(false)
-    const [isSuccessVisualReady, setIsSuccessVisualReady] = useState(false)
     const [isContactExpanded, setIsContactExpanded] = useState(true)
     const [isItemsExpanded, setIsItemsExpanded] = useState(true)
     const scrollRef = useRef<ScrollView>(null)
     const confettiProgress = useRef(new Animated.Value(0)).current
     const paymentStatusRequestIdRef = useRef(0)
     const startingPaymentRef = useRef(false)
+    const deadline = useRef<number | null>(null)
+    const remaining = useCallback(() => deadline.current === null ? undefined : Math.max(1, deadline.current - Date.now()), [])
+    const withinDeadline = () => deadline.current === null || Date.now() < deadline.current
+    const readOnlyResume = useRef(false)
+    const [readingAttempt, setReadingAttempt] = useState(false)
+    const recoveryInFlight = useRef(false)
+    const currentRequestKey = useRef(requestKey)
+    currentRequestKey.current = requestKey
+    const lastAutoRecovery = useRef<string | null>(null)
     const legacyResumeId = useRef<number | null>(null)
     const sectionPositionsRef = useRef<Record<SummarySection, number>>({
         contact: 0,
@@ -250,13 +276,15 @@ export default function PaymentScreen() {
     }, [routePaymentMethod])
 
     useEffect(() => {
+        mounted.current = true
         return () => {
+            mounted.current = false
             paymentStatusRequestIdRef.current += 1
         }
     }, [])
 
     useEffect(() => {
-        if (!routeOrderId || order) {
+        if (!routeOrderId || order || phase !== "select") {
             return
         }
 
@@ -266,10 +294,12 @@ export default function PaymentScreen() {
         let isActive = true
         void (async () => {
             try {
-                const nextOrder = await getOrder(routeOrderId)
+                deadline.current ??= Date.now() + CHECKOUT_WAIT_MS
+                const nextOrder = await getOrder(routeOrderId, remaining())
                 if (!isActive) {
                     return
                 }
+                if (nextOrder.id !== routeOrderId) throw new Error(t("payment.orderMissingMessage"))
                 setOrder(nextOrder)
                 if (!routePaymentMethod && (nextOrder.payment_method === "later" || nextOrder.payment_method === "sbp")) {
                     setSelectedMethod(nextOrder.payment_method)
@@ -278,7 +308,13 @@ export default function PaymentScreen() {
                 if (!isActive) {
                     return
                 }
+                if (isTemporaryStatusError(loadError)) {
+                    setPhase("timeout")
+                    return
+                }
                 const message = getErrorMessage(loadError, t("payment.orderMissingMessage"))
+                setPhase("failure")
+                setErrorMessage(message)
                 setOrderLoadError(message)
                 showBackendErrorAlert(loadError, message)
             } finally {
@@ -291,7 +327,7 @@ export default function PaymentScreen() {
         return () => {
             isActive = false
         }
-    }, [order, routeOrderId, routePaymentMethod, t])
+    }, [order, phase, remaining, routeOrderId, routePaymentMethod, t])
 
     const resolvedRecipient = order?.recipient ?? getDraftRecipient(orderDraft) ?? getSelfRecipient(user)
     const resolvedItemsCount = order?.items.length ?? orderDraft?.items.length ?? 0
@@ -330,25 +366,11 @@ export default function PaymentScreen() {
         }
         return formatMoney(Number(deliveryTotal), currency)
     }, [order?.currency, order?.delivery_total, orderDraft?.currency, orderDraft?.delivery_total])
-    const qrSourceUri = payment?.qr_image ?? null
-    const qrLinkTarget = payment?.qr_url?.trim() || null
-    const qrImageSource = useMemo(() => {
-        if (!qrSourceUri) {
-            return null
-        }
-
-        const normalizedUri = qrSourceUri.trim()
-        if (!normalizedUri) {
-            return null
-        }
-
-        if (normalizedUri.startsWith("data:")) {
-            return { uri: normalizedUri } as const
-        }
-
-        return { uri: normalizedUri, cache: "force-cache" as const }
-    }, [qrSourceUri])
+    const { image: qrSourceUri, link: qrLinkTarget } = paymentQr(payment)
+    const qrImageSource = useMemo(() => qrSourceUri ? { uri: qrSourceUri } : null, [qrSourceUri])
     const shouldRenderQrImage = Boolean(qrImageSource && !isQrImageFailed)
+    const localQr = useMemo(() => phase === "sbp" && !shouldRenderQrImage
+        ? bankLinkQrSvg(qrLinkTarget) : null, [phase, shouldRenderQrImage, qrLinkTarget])
     const hasResolvedOrderInfo = Boolean(
         (order?.delivery_address ?? orderDraft?.delivery_address)
         && resolvedRecipient
@@ -356,17 +378,14 @@ export default function PaymentScreen() {
     )
     const { statusCode, issue } = checkoutStatus(order, payment)
     const checkoutFailed = statusCode === "checkout_failed"
-    const acceptedProcessing = Boolean(order && !checkoutFailed && (
-        statusCode === "processing" || phase === "waiting" || (submitting && !payment && phase === "processing")
-    ))
     const resolvedOrderStatusLabel = statusCode
         ? t(ORDER_STATUS_LABEL_KEYS[statusCode] ?? "profile.history.status.unknown")
         : null
     const canContinue = hasResolvedOrderInfo && !submitting
-    const canRetry = Boolean(order && payment?.can_retry && !order.is_canceled && !order.is_paid
+    const canRetry = Boolean(order && payment?.can_retry && ["error", "canceled"].includes(payment.payment_status ?? "") && !order.is_canceled && !order.is_paid
         && !payment.checkout_progress && !issue && !checkoutFailed && statusCode !== "processing" && statusCode !== "preparing")
     const missingStateMessage = orderLoadError ?? t("payment.orderMissingMessage")
-    const shouldShowFooter = hasResolvedOrderInfo || loading || loadingOrder || phase !== "select" || submitting
+    const shouldShowFooter = Boolean(routeOrderId) || hasResolvedOrderInfo || loading || loadingOrder || phase !== "select" || submitting
     const isRepeatableOrder = order?.history_bucket === "completed"
     const recipientLabel = formatRecipientName(resolvedRecipient)
     const deliveryLabel = [
@@ -406,13 +425,59 @@ export default function PaymentScreen() {
         }
     }, [isRepeatableOrder, isRepeating, order?.id, t])
 
-    const openQrLink = useCallback(() => {
-        if (!qrLinkTarget) {
-            return
+    const recoverSubmission = useCallback(async () => {
+        if (!requestKey || order || routeOrderId || recoveryInFlight.current) return
+        const session = getAuthTokens()?.sessionId
+        recoveryInFlight.current = true
+        setReadingAttempt(true)
+        try {
+            const found = await getOrderByRequest(requestKey, Math.min(4000, remaining() ?? 4000))
+            if (!mounted.current || currentRequestKey.current !== requestKey || !user?.id
+                || getAuthTokens()?.sessionId !== session || found.user_id !== user.id) return
+            readOnlyResume.current = true
+            legacyResumeId.current = null
+            if (isBasketCheckout) clearBasketSnapshot()
+            setOrder(found)
+            navigation.setParams({ orderId: String(found.id) })
+            setPhase("select")
+        } catch (lookupError) {
+            // A missing result may be an uncommitted POST. Never infer that it is safe to resend.
+            return (lookupError instanceof ApiError && lookupError.status === 404) || isTemporaryStatusError(lookupError)
+        } finally {
+            recoveryInFlight.current = false
+            if (mounted.current) setReadingAttempt(false)
         }
+    }, [isBasketCheckout, navigation, order, remaining, requestKey, routeOrderId, user?.id])
 
-        void Linking.openURL(qrLinkTarget).catch(() => Alert.alert(t("payment.title"), t("payment.bankLinkFailed")))
-    }, [qrLinkTarget, t])
+    useEffect(() => {
+        if (phase !== "waiting" || !requestKey || order || routeOrderId) return
+        let active = true
+        let delay = 750
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const lookup = async () => {
+            if (!active || !withinDeadline()) return
+            const retry = await recoverSubmission()
+            if (active && retry && withinDeadline()) {
+                timer = setTimeout(lookup, Math.min(delay, remaining() ?? delay))
+                delay = Math.min(delay * 2, 3000)
+            }
+        }
+        void lookup()
+        return () => { active = false; clearTimeout(timer) }
+    }, [phase, requestKey, order, routeOrderId, remaining, recoverSubmission])
+
+    useEffect(() => {
+        if (phase === "timeout" && requestKey && !routeOrderId && !order && lastAutoRecovery.current !== requestKey) {
+            lastAutoRecovery.current = requestKey
+            void recoverSubmission()
+        }
+    }, [phase, order, routeOrderId, requestKey, recoverSubmission])
+
+    const openQrLink = useCallback(() => {
+        if (!qrLinkTarget || paymentQr(latestPayment.current).link !== qrLinkTarget) return
+
+        void Linking.openURL(qrLinkTarget).catch(() => Alert.alert(t("payment.title"), t(shouldRenderQrImage ? "payment.bankLinkFailed" : "payment.linkOnlyFailed")))
+    }, [qrLinkTarget, shouldRenderQrImage, t])
 
     const handleSectionLayout = useCallback(
         (section: SummarySection) =>
@@ -452,11 +517,14 @@ export default function PaymentScreen() {
         next: PaymentStatusRead, orderAtRead: OrderRead, method: PaymentMethod, active: () => boolean,
     ) => {
         if (!active()) return
+        if (next.order_id !== orderAtRead.id) throw new Error(t("payment.statusCheckFailed"))
         let snapshot = orderAtRead
         // Older status endpoints can clear checkout_progress without returning the final order status.
-        if (!next.status_code && !next.checkout_progress && !next.checkout_issue &&
-            (snapshot.status_code === "processing" || snapshot.status_code === "checkout_failed" || snapshot.status_code === "preparing")) {
-            snapshot = await getOrder(snapshot.id)
+        if (!next.checkout_progress && !next.checkout_issue && (
+            (!next.status_code && ["processing", "checkout_failed", "preparing"].includes(snapshot.status_code)) ||
+            (!next.status_code && next.payment_method === "later" && next.payment_status === "pending" && !managerHandoffConfirmed(snapshot, next))
+        )) {
+            snapshot = await getOrder(snapshot.id, remaining())
             if (!active()) return
         }
         if (typeof next.amount_rubles === "number" && Number.isFinite(next.amount_rubles)
@@ -464,28 +532,51 @@ export default function PaymentScreen() {
             snapshot = { ...snapshot, grand_total: String(next.amount_rubles) }
         }
         if (snapshot !== orderAtRead) setOrder(snapshot)
-        setPayment(current => mergePaymentState(current, next))
-        const nextPhase = resolvePaymentPhase(next, method, snapshot)
+        const current = mergePaymentState(latestPayment.current, next)
+        latestPayment.current = current
+        setPayment(current)
+        const nextPhase = resolvePaymentPhase(current, method, snapshot)
         setPhase(nextPhase)
-        if (nextPhase === "failure") setErrorMessage(getPaymentStateError(next, t("payment.failureMessage")))
+        if (nextPhase === "failure") setErrorMessage(
+            checkoutStatus(snapshot, next).statusCode === "checkout_failed" ? t("payment.checkoutReview")
+                : getPaymentStateError(next, t("payment.statusCheckFailed")))
         return nextPhase
-    }, [t])
+    }, [remaining, t])
 
     const readOrResume = useCallback(async (id: number, method: PaymentMethod, active: () => boolean) => {
-        if (legacyResumeId.current !== id) return readSubmittedOrder(id)
+        if (legacyResumeId.current !== id) return readSubmittedOrder(id, remaining())
         // A failed read can be retried. Once a POST might have reached the server, only read.
-        return submitCheckout({ order_id: id, payment_method: method }, active, true, () => { legacyResumeId.current = null })
-    }, [])
+        return submitCheckout({ order_id: id, payment_method: method }, active, {
+            remaining,
+            onResumeRead: () => {
+                legacyResumeId.current = null
+                navigation.setParams({ submitted: "1" })
+            },
+        })
+    }, [navigation, remaining])
 
-    const handleStartPayment = useCallback(async (methodOverride?: PaymentMethod) => {
+    const handleStartPayment = useCallback(async (methodOverride?: PaymentMethod, input?: CheckoutSelection) => {
         const effectiveMethod = methodOverride ?? selectedMethod
-        if (startingPaymentRef.current || (!orderDraft && !order)) {
+        const draft = input?.draft ?? orderDraft
+        const code = input ? input.code : routePromoCode
+        if (startingPaymentRef.current || (!draft && !order) || (!order && (routeOrderId || params.submitted))) {
             return
         }
 
         startingPaymentRef.current = true
+        const checkoutRequestId = !order && isAuthenticated ? createUuid() : undefined
+        if (!order) {
+            hasAutoStartedRef.current = true
+            if (input) setSelection(input)
+            setSelectedMethod(effectiveMethod)
+            // A reload before the POST returns must not replay an ambiguous submission.
+            navigation.setParams({ submitted: "1", requestId: checkoutRequestId })
+        }
         const requestId = ++paymentStatusRequestIdRef.current
-        const isActive = () => paymentStatusRequestIdRef.current === requestId
+        deadline.current = Date.now() + CHECKOUT_WAIT_MS
+        const isActive = () => paymentStatusRequestIdRef.current === requestId && withinDeadline()
+        latestPayment.current = null
+        setPayment(null)
         setSubmitting(true)
         setPhase("processing")
         setErrorMessage(null)
@@ -493,14 +584,16 @@ export default function PaymentScreen() {
 
         try {
             if (!nextOrder) {
-                if (!orderDraft) {
+                if (!draft) {
                     throw new Error(t("payment.orderMissingMessage"))
                 }
 
                 if (isBasketCheckout && !isAuthenticated) {
                     const recoveryEmail = getGuestCheckoutEmail()
                     if (!/^[^@\s]+@[^@]+\.[^@]+$/.test(recoveryEmail)) throw new Error(t("auth.error.invalidEmail"))
-                    const guestOrderResponse = await createGuestOrder(buildGuestOrderPayload(orderDraft, effectiveMethod, recoveryEmail))
+                    const guestSession = getAuthTokens()?.sessionId
+                    const guestOrderResponse = await createGuestOrder(buildGuestOrderPayload(draft, effectiveMethod, recoveryEmail, input?.expectedTotalKopecks), remaining())
+                    if (getAuthTokens()?.sessionId !== guestSession) return
                     setGuestCheckoutEmail("")
                     acceptSession(guestOrderResponse)
                     nextOrder = guestOrderResponse.order
@@ -509,18 +602,21 @@ export default function PaymentScreen() {
                 } else {
                     nextOrder = await createOrder({
                         automatic_checkout: true,
-                        ...(isBasketCheckout ? {} : { draft_id: orderDraft.id }),
-                        ...(routePromoCode ? { code: routePromoCode } : {}),
-                        reward_mode: routePromoCode ? "order_referral" : rewardMode,
+                        checkout_request_id: checkoutRequestId,
+                        ...(input?.expectedTotalKopecks === undefined ? {} : { expected_total_kopecks: input.expectedTotalKopecks }),
+                        ...(isBasketCheckout ? {} : { draft_id: draft.id }),
+                        ...(code ? { code } : {}),
+                        reward_mode: code ? "order_referral" : input?.rewardMode ?? rewardMode,
                         payment_method: effectiveMethod,
-                    })
+                    }, remaining())
                     if (isBasketCheckout) {
                         clearBasketSnapshot()
                     }
                 }
-                if (!isActive()) return
+                if (!mounted.current) return
                 setOrder(nextOrder)
-                router.setParams({ orderId: String(nextOrder.id), paymentMethod: effectiveMethod })
+                navigation.setParams({ orderId: String(nextOrder.id), paymentMethod: effectiveMethod })
+                if (!isActive()) return
                 const orderSession = getAuthTokens()?.sessionId
                 void queueStartupNotice(async () => {
                     if (orderSession != null && orderSession === getAuthTokens()?.sessionId) {
@@ -530,21 +626,40 @@ export default function PaymentScreen() {
             }
 
             const nextPayment = order
-                ? await submitCheckout({ order_id: nextOrder.id, payment_method: effectiveMethod }, isActive)
-                : await readSubmittedOrder(nextOrder.id)
+                ? await submitCheckout({ order_id: nextOrder.id, payment_method: effectiveMethod }, isActive, { remaining })
+                : await readSubmittedOrder(nextOrder.id, remaining())
             if (nextPayment) await applyPaymentStatus(nextPayment, nextOrder, effectiveMethod, isActive)
         } catch (paymentError) {
             if (!isActive()) return
+            if (!nextOrder && paymentError instanceof ApiError && paymentError.status === 409 &&
+                (paymentError.body as { detail?: { code?: string } } | null)?.detail?.code === "checkout_total_changed") {
+                // This rejection did not consume the basket or create an order. Never replay the POST.
+                navigation.setParams({ submitted: undefined })
+                if (!CheckoutForm) {
+                    openCheckout()
+                    return
+                }
+                setSelection(null)
+                setPhase("review")
+                const total = (paymentError.body as { detail: { total_kopecks?: unknown } }).detail.total_kopecks
+                return { totalKopecks: typeof total === "number" && Number.isSafeInteger(total) && total >= 0 ? total : undefined }
+            }
             if (paymentError instanceof ApiError && (paymentError.body as { detail?: { code?: string } })?.detail?.code === "draft_repriced") {
                 await reloadDraft()
                 if (!isActive()) return
                 Alert.alert(t("payment.title"), paymentError.message)
-                openCheckout()
+                if (CheckoutForm) {
+                    navigation.setParams({ submitted: undefined })
+                    setSelection(null)
+                    setPhase("select")
+                } else openCheckout()
                 return
             }
             if (isTemporaryStatusError(paymentError)) {
                 if (nextOrder) {
                     // The saved order owns its server job. Recover by reading it, never by resubmitting it.
+                    setPhase("waiting")
+                } else if (checkoutRequestId) {
                     setPhase("waiting")
                 } else {
                     setErrorMessage(t("payment.checkHistoryOnDisconnect"))
@@ -589,39 +704,37 @@ export default function PaymentScreen() {
                 setSubmitting(false)
             }
         }
-    }, [applyPaymentStatus, openCheckout, reloadDraft, acceptSession, isAuthenticated, isBasketCheckout, order, orderDraft, rewardMode, routePromoCode, selectedMethod, t])
+    }, [CheckoutForm, navigation, remaining, applyPaymentStatus, openCheckout, reloadDraft, acceptSession, isAuthenticated, isBasketCheckout, order, orderDraft, rewardMode, routeOrderId, params.submitted, routePromoCode, selectedMethod, t])
 
     const handleRetryPayment = useCallback(() => {
         if (canRetry) void handleStartPayment(resolvedPaymentMethod)
     }, [canRetry, handleStartPayment, resolvedPaymentMethod])
 
     const footerCtaState = useMemo(() => {
-        if (acceptedProcessing || checkoutFailed || (phase === "failure" && !order) || phase === "pending") {
+        if (phase === "timeout" && requestKey && !routeOrderId && !order) return {
+            busy: readingAttempt, disabled: readingAttempt, label: t("payment.checkInvoice"),
+            onPress: () => void recoverSubmission(),
+        }
+        if (phase === "timeout" && (order || routeOrderId)) return {
+            busy: false, disabled: false, label: t("payment.checkInvoice"),
+            onPress: () => {
+                readOnlyResume.current = true
+                latestPayment.current = null
+                setPayment(null)
+                setPhase("select")
+            },
+        }
+        if (phase === "timeout" || (phase === "failure" && !canRetry) || phase === "pending") {
             return {
                 busy: false, disabled: false, label: t("route.profileHistory"),
                 onPress: () => router.replace(ROUTES.profileHistory),
             }
         }
-        if (loading || loadingOrder) {
+        if (loading || loadingOrder || submitting || phase === "processing" || phase === "waiting" || (routeOrderId && phase === "select")) {
             return {
                 busy: true,
                 disabled: true,
-                label: t("payment.loadingDraft"),
-                onPress: null as (() => void) | null,
-            }
-        }
-
-        if (submitting || phase === "processing") {
-            const label = !order
-                ? t("payment.processingOrder")
-                : resolvedPaymentMethod === "later"
-                    ? t("payment.processingLater")
-                    : t("payment.processingSbp")
-
-            return {
-                busy: true,
-                disabled: true,
-                label,
+                label: t("payment.processingOrder"),
                 onPress: null as (() => void) | null,
             }
         }
@@ -631,16 +744,14 @@ export default function PaymentScreen() {
                 busy: false, disabled: false, label: t("payment.tapToPayPlaceholder"), onPress: openQrLink,
             }
             return {
-                busy: true,
+                busy: false,
                 disabled: true,
-                label: !qrImageSource && !qrLinkTarget
-                    ? t("payment.processingSbp")
-                    : !isQrVisualReady ? t("payment.processingVisual") : t("payment.awaitingPayment"),
+                label: t("payment.awaitingPayment"),
                 onPress: null as (() => void) | null,
             }
         }
 
-        if (isRepeatableOrder) {
+        if (phase === "success" && isRepeatableOrder) {
             return {
                 busy: isRepeating,
                 disabled: isRepeating,
@@ -652,15 +763,6 @@ export default function PaymentScreen() {
         }
 
         if (phase === "success") {
-            if (!isSuccessVisualReady) {
-                return {
-                    busy: true,
-                    disabled: true,
-                    label: t("payment.processingVisual"),
-                    onPress: null as (() => void) | null,
-                }
-            }
-
             return {
                 busy: false,
                 disabled: false,
@@ -678,15 +780,6 @@ export default function PaymentScreen() {
             }
         }
 
-        if (phase === "failure") {
-            return {
-                busy: false,
-                disabled: false,
-                label: t("payment.goHome"),
-                onPress: openDiscover,
-            }
-        }
-
         return {
             busy: true,
             disabled: true,
@@ -694,24 +787,22 @@ export default function PaymentScreen() {
             onPress: null as (() => void) | null,
         }
     }, [
-        acceptedProcessing,
         canRetry,
-        checkoutFailed,
+        readingAttempt,
+        requestKey,
+        recoverSubmission,
         handleRepeatOrder,
         handleRetryPayment,
         isRepeatableOrder,
         isRepeating,
-        isQrVisualReady,
         loading,
         loadingOrder,
         openDiscover,
         order,
         phase,
-        qrImageSource,
+        routeOrderId,
         qrLinkTarget,
         openQrLink,
-        isSuccessVisualReady,
-        resolvedPaymentMethod,
         submitting,
         t,
     ])
@@ -739,6 +830,8 @@ export default function PaymentScreen() {
         )
     }, [handleCopyOrderCode, headerTitle, paymentScreenStyles, resolvedOrderNumber, t])
 
+    const footerPress = useRef(footerCtaState.onPress)
+    footerPress.current = footerCtaState.onPress
     const paymentChromeTemplate = useMemo(() => {
         const headerSlots = headerCenterSlot ? { headerCenter: headerCenterSlot } : undefined
 
@@ -761,7 +854,7 @@ export default function PaymentScreen() {
                             accessibilityLabel={footerCtaState.label}
                             accessibilityRole="button"
                             disabled={footerCtaState.disabled}
-                            onPress={footerCtaState.onPress ?? undefined}
+                            onPress={() => footerPress.current?.()}
                             style={({ pressed }) => [
                                 stickyFooterStyles.actionButton,
                                 footerCtaState.disabled && stickyFooterStyles.actionButtonDisabled,
@@ -781,7 +874,6 @@ export default function PaymentScreen() {
         footerCtaState.busy,
         footerCtaState.disabled,
         footerCtaState.label,
-        footerCtaState.onPress,
         headerCenterSlot,
         headerTitle,
         paymentScreenStyles,
@@ -789,10 +881,30 @@ export default function PaymentScreen() {
         stickyFooterStyles,
     ])
 
-    useApplyScreenTemplate("feed", paymentChromeTemplate)
+    const awaiting = phase === "processing" || phase === "waiting" || (phase === "select" && Boolean(routeOrderId))
+    const showForm = Boolean(CheckoutForm && (phase === "review" || (selection ? awaiting : phase === "select" && !params.orderId && !params.submitted)))
+    useApplyScreenTemplate("feed", paymentChromeTemplate, !showForm)
+
+    // One budget for create, status, legacy adoption and all backoffs, including a stalled fetch.
+    useEffect(() => {
+        if (!awaiting) return
+        deadline.current ??= Date.now() + CHECKOUT_WAIT_MS
+        const timer = setTimeout(() => {
+            paymentStatusRequestIdRef.current += 1
+            setSubmitting(false)
+            setLoadingOrder(false)
+            setPhase("timeout")
+        }, Math.max(0, deadline.current - Date.now()))
+        return () => { clearTimeout(timer); deadline.current = null }
+    }, [awaiting])
 
     useEffect(() => {
         if (routeOrderId || order || hasAutoStartedRef.current || phase !== "select") return
+        if (params.submitted && !params.orderId) {
+            setPhase("timeout")
+            return
+        }
+        if (CheckoutForm && params.orderId == null) return
         if (params.orderId != null || !routePaymentMethod) {
             hasAutoStartedRef.current = true
             router.replace(params.orderId != null ? ROUTES.profileHistory : ROUTES.checkout)
@@ -801,7 +913,7 @@ export default function PaymentScreen() {
         if (loading || loadingOrder || !canContinue) return
         hasAutoStartedRef.current = true
         void handleStartPayment(routePaymentMethod)
-    }, [canContinue, handleStartPayment, loading, loadingOrder, order, params.orderId, phase, routeOrderId, routePaymentMethod])
+    }, [CheckoutForm, params.submitted, canContinue, handleStartPayment, loading, loadingOrder, order, params.orderId, phase, routeOrderId, routePaymentMethod])
 
     useEffect(() => {
         if (!order?.id || payment || submitting || phase !== "select") {
@@ -809,15 +921,16 @@ export default function PaymentScreen() {
         }
 
         const method = resolvePaymentMethod(order.payment_method)
-        const readOnly = order.status_code === "processing" || order.status_code === "checkout_failed" || Boolean(order.checkout_issue)
+        const readOnly = readOnlyResume.current || params.submitted === "1"
+            || Boolean(order.payment_provider) || order.is_canceled || order.status_code === "processing" || order.status_code === "checkout_failed" || Boolean(order.checkout_issue)
             || order.is_paid || order.is_shipped || Boolean(order.payment_invoice_id) || order.history_bucket === "completed"
-        if (!readOnly && (order.is_canceled || !method)) {
+        if (!readOnly && !method) {
             setPhase("failure")
             setErrorMessage(t("payment.failureMessage"))
             return
         }
         const requestId = ++paymentStatusRequestIdRef.current
-        const active = () => paymentStatusRequestIdRef.current === requestId
+        const active = () => paymentStatusRequestIdRef.current === requestId && withinDeadline()
         legacyResumeId.current = readOnly ? null : order.id
         setPhase("processing")
         void (async () => {
@@ -834,27 +947,30 @@ export default function PaymentScreen() {
                 setPhase("failure")
             }
         })()
-    }, [applyPaymentStatus, order, payment, phase, readOrResume, selectedMethod, submitting, t])
+    }, [applyPaymentStatus, order, payment, phase, params.submitted, readOrResume, selectedMethod, submitting, t])
 
     useEffect(() => {
         const orderId = payment?.order_id ?? order?.id
         if (!order || !orderId || (phase !== "waiting" && phase !== "sbp")) return
         let active = true
+        const generation = paymentStatusRequestIdRef.current
+        const current = () => active && generation === paymentStatusRequestIdRef.current && withinDeadline()
         let delay = 3000
         let timer: ReturnType<typeof setTimeout>
         const poll = async () => {
+            if (!current()) return
             if (AppState.currentState === "background") {
                 timer = setTimeout(poll, delay)
                 return
             }
             try {
-                const next = await readOrResume(orderId, resolvedPaymentMethod, () => active)
-                if (!active || !next) return
-                const nextPhase = await applyPaymentStatus(next, order, resolvedPaymentMethod, () => active)
+                const next = await readOrResume(orderId, resolvedPaymentMethod, current)
+                if (!current() || !next) return
+                const nextPhase = await applyPaymentStatus(next, order, resolvedPaymentMethod, current)
                 if (nextPhase !== phase) return
                 delay = Math.min(15000, delay + 1000)
             } catch (error) {
-                if (!active) return
+                if (!current()) return
                 if (error instanceof ApiError && error.status >= 400 && error.status < 500 && !isTemporaryStatusError(error)) {
                     setErrorMessage(getErrorMessage(error, t("payment.statusCheckFailed")))
                     setPhase("failure")
@@ -869,40 +985,34 @@ export default function PaymentScreen() {
     }, [applyPaymentStatus, order, payment?.order_id, phase, readOrResume, resolvedPaymentMethod, t])
 
     useEffect(() => {
-        if (phase !== "sbp") {
-            setIsQrVisualReady(false)
-            setIsQrImageFailed(false)
-            return
-        }
+        if (phase !== "sbp" || !payment?.expires_at) return
+        const remaining = Date.parse(payment.expires_at) - Date.now()
+        // A long-lived QR is also checked by each status read.
+        if (remaining > 2_147_483_647) return
+        const timer = setTimeout(() => setPhase("waiting"), Math.max(0, remaining))
+        return () => clearTimeout(timer)
+    }, [payment?.expires_at, phase])
 
+    useEffect(() => {
         setIsQrVisualReady(false)
         setIsQrImageFailed(false)
-    }, [phase, payment?.order_id])
+    }, [phase, qrSourceUri])
 
     useEffect(() => {
-        setIsQrImageFailed(false)
-    }, [qrSourceUri])
-
-    useEffect(() => {
-        if (phase !== "sbp" || shouldRenderQrImage) {
-            return
-        }
-        setIsQrVisualReady(true)
-    }, [phase, shouldRenderQrImage])
+        if (phase !== "sbp" || qrLinkTarget || isQrVisualReady) return
+        const timer = setTimeout(() => {
+            setErrorMessage(t("payment.qrLoadFailed"))
+            setPhase("failure")
+        }, CHECKOUT_WAIT_MS)
+        return () => clearTimeout(timer)
+    }, [phase, qrLinkTarget, qrSourceUri, isQrVisualReady, t])
 
     useEffect(() => {
         const shouldPlayCelebrate = phase === "success" || phase === "pending"
         if (!shouldPlayCelebrate) {
             confettiProgress.stopAnimation()
             confettiProgress.setValue(0)
-            setIsSuccessVisualReady(false)
             return
-        }
-
-        if (phase === "success") {
-            setIsSuccessVisualReady(false)
-        } else {
-            setIsSuccessVisualReady(true)
         }
 
         confettiProgress.setValue(0)
@@ -913,17 +1023,6 @@ export default function PaymentScreen() {
             useNativeDriver: true,
         }).start()
 
-        if (phase !== "success") {
-            return
-        }
-
-        const timeoutId = setTimeout(() => {
-            setIsSuccessVisualReady(true)
-        }, 1200)
-
-        return () => {
-            clearTimeout(timeoutId)
-        }
     }, [confettiProgress, phase])
 
     const renderConfettiOverlay = () => (
@@ -970,30 +1069,13 @@ export default function PaymentScreen() {
     )
 
     const renderVisualCard = () => {
-        if (acceptedProcessing || checkoutFailed) {
-            const reason = checkoutIssueReason(issue)
-            const retryMessage = checkoutRetryMessage(issue, t)
-            const messageKey = checkoutFailed
-                ? (payment?.checkout_progress === "needs_review" && !issue && !payment.status_code
-                    && order?.status_code !== "checkout_failed" ? "payment.checkoutReview" : "profile.history.statusMessage.checkout_failed")
-                : "profile.history.statusMessage.processing"
-            return (
-                <View style={paymentScreenStyles.visualCard}>
-                    <View style={paymentScreenStyles.failureVisualBody}>
-                        <Text style={paymentScreenStyles.sectionTitle}>{headerTitle}</Text>
-                        {reason ? <Text style={paymentScreenStyles.stateText}>{reason}</Text> : null}
-                        <Text style={paymentScreenStyles.stateText}>{t(messageKey)}</Text>
-                        {retryMessage ? <Text style={paymentScreenStyles.stateText}>{retryMessage}</Text> : null}
-                    </View>
-                </View>
-            )
-        }
-        if (phase === "sbp") {
+        if (phase === "sbp" && (qrLinkTarget || shouldRenderQrImage)) {
             return (
                 <View style={[paymentScreenStyles.visualCard, paymentScreenStyles.visualCardQROnly]}>
                     <View style={[paymentScreenStyles.visualWrap, paymentScreenStyles.visualWrapQROnly]}>
                         <Pressable
                             accessibilityRole={qrLinkTarget ? "link" : "image"}
+                            accessibilityLabel={qrLinkTarget ? t("payment.tapToPayPlaceholder") : undefined}
                             disabled={!qrLinkTarget}
                             onPress={openQrLink}
                             style={({ pressed }) => [
@@ -1004,11 +1086,16 @@ export default function PaymentScreen() {
                         >
                             {shouldRenderQrImage ? (
                                 <Image
+                                    key={qrSourceUri}
                                     resizeMode="contain"
                                     source={qrImageSource!}
                                     style={paymentScreenStyles.qrImage}
                                     onError={() => {
                                         setIsQrImageFailed(true)
+                                        if (!qrLinkTarget) {
+                                            setErrorMessage(t("payment.qrLoadFailed"))
+                                            setPhase("failure")
+                                        }
                                         setIsQrVisualReady(true)
                                     }}
                                     onLoad={() => {
@@ -1016,10 +1103,14 @@ export default function PaymentScreen() {
                                         setIsQrVisualReady(true)
                                     }}
                                 />
+                            ) : localQr ? (
+                                <View style={paymentScreenStyles.qrImage} testID="sbp-local-qr">
+                                    <SvgXml xml={localQr} width="100%" height="100%" />
+                                </View>
                             ) : (
                                 <View style={paymentScreenStyles.qrPlaceholder}>
                                     <Text style={paymentScreenStyles.qrPlaceholderText}>
-                                        {qrLinkTarget ? t("payment.tapToPayPlaceholder") : t("payment.qrUnavailable")}
+                                        {t("payment.tapToPayPlaceholder")}
                                     </Text>
                                 </View>
                             )}
@@ -1042,9 +1133,6 @@ export default function PaymentScreen() {
                             <LottieView
                                 autoPlay
                                 loop
-                                onAnimationLoaded={() => {
-                                    setIsSuccessVisualReady(true)
-                                }}
                                 source={STICKERS.cherryCongrats.source}
                                 style={paymentScreenStyles.successAnimation}
                             />
@@ -1083,21 +1171,23 @@ export default function PaymentScreen() {
                                 {resolvedOrderStatusLabel ?? t("payment.pending")}
                             </Text>
                             <Text style={paymentScreenStyles.successTitle}>{t("payment.pendingLaterTitle")}</Text>
-                            <Text style={paymentScreenStyles.successMessage}>{t("payment.pendingLaterMessage")}</Text>
+                            <Text style={paymentScreenStyles.successMessage}>{t(payment?.manager_review ? "payment.managerBalanceReview" : "payment.pendingLaterMessage")}</Text>
                         </View>
                     </View>
                 </View>
             )
         }
 
-        if (phase === "failure") {
+        if (phase === "failure" || phase === "timeout") {
             return (
                 <View style={paymentScreenStyles.visualCard}>
                     <View style={paymentScreenStyles.failureVisualBody}>
                         <Text style={paymentScreenStyles.sectionTitle}>
-                            {t("payment.failureTitle")}
+                            {phase === "timeout" || checkoutFailed ? t("payment.checkoutUnconfirmed") : t("payment.failureTitle")}
                         </Text>
-                        <Text style={paymentScreenStyles.stateText}>{errorMessage ?? t("payment.failureMessage")}</Text>
+                        <Text style={paymentScreenStyles.stateText}>{phase === "timeout"
+                            ? t(order || routeOrderId ? "payment.settlementWaitingTimeout" : requestKey ? "payment.lostOrderReceipt" : "payment.checkHistoryOnDisconnect")
+                            : errorMessage ?? t("payment.checkoutReview")}</Text>
                     </View>
                 </View>
             )
@@ -1262,6 +1352,13 @@ export default function PaymentScreen() {
         </View>
     )
 
+    if (showForm && CheckoutForm) return (
+        <View style={paymentScreenStyles.container} pointerEvents={awaiting ? "none" : "auto"}>
+            <CheckoutForm busy={awaiting} orderDraft={orderDraft} basketSource={basketSource} draftSource={draftSource}
+                onSubmit={input => handleStartPayment(input.method, input)} />
+        </View>
+    )
+
     return (
         <View style={paymentScreenStyles.container}>
             <ScrollView
@@ -1272,14 +1369,14 @@ export default function PaymentScreen() {
                 ref={scrollRef}
                 style={paymentScreenStyles.scrollView}
             >
-                {(error || orderLoadError) && !loading && !loadingOrder && !orderDraft && !order ? (
+                {phase === "select" && (error || orderLoadError) && !loading && !loadingOrder && !orderDraft && !order ? (
                     renderMissingState()
-                ) : !loading && !loadingOrder && !hasResolvedOrderInfo && phase === "select" ? (
+                ) : !routeOrderId && !loading && !loadingOrder && !hasResolvedOrderInfo && phase === "select" ? (
                     renderMissingState()
                 ) : (
                     <>
                         {renderVisualCard()}
-                        {renderSummaryCard()}
+                        {!awaiting && order ? renderSummaryCard() : null}
                     </>
                 )}
             </ScrollView>

@@ -28,6 +28,7 @@ from src.app.services.orders.creation import (
     _generate_order_code,
 )
 from src.app.services.orders.automatic_checkout import commit_created_order
+from src.app.services.orders.creation.quote import verify_checkout_total
 from src.app.services.orders.crm import ensure_order_has_amocrm_lead
 from src.app.services.orders.fulfillment_payloads import normalize_address_for_cf
 from src.app.services.recommendations import record_purchase
@@ -285,6 +286,7 @@ async def create_guest_order(session: AsyncSession, request: Request, payload: G
             detail="Для выбранного способа доставки не хватает расчёта стоимости.",
         )
 
+    verify_checkout_total(basket_subtotal + delivery_total, payload.expected_total_kopecks)
     checkout_source = SimpleNamespace(
         delivery_address=delivery_address,
         delivery_address_id=delivery_address.id,
@@ -306,6 +308,7 @@ async def create_guest_order(session: AsyncSession, request: Request, payload: G
         selected_delivery_service=selected_delivery_service,
         selected_delivery_payload=selected_delivery_payload,
         resolved_benefits=None,
+        catalog_sources={vid: (v.price, v.product) for vid, v in variants_by_id.items()},
         client_platform="ios" if is_ios_request(request.headers) else request.headers.get("X-App-Platform"),
     )
     delivery_string = _delivery_string(selected_delivery_service, normalize_address_for_cf(selected_delivery_payload.get("address")))

@@ -90,6 +90,13 @@ def test_orders_route_rejects_missing_app_integrity(guarded_app_overrides):
     assert response.json()["detail"] == "App integrity check failed"
 
 
+def test_checkout_recovery_requires_read_proof_before_lookup(guarded_app_overrides):
+    path = "/api/v1/users/me/orders/by-request/78ff482c-c0fe-4819-929d-3146a5457820"
+    with TestClient(app) as test_client:
+        assert test_client.get(path).status_code == 403
+        assert test_client.get(path, headers=_integrity_headers(action="orders:create")).status_code == 403
+
+
 def test_app_integrity_config_is_public(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         app_integrity_router_module,

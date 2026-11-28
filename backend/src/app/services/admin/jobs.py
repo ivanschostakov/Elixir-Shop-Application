@@ -17,7 +17,7 @@ from config import (
     ADMIN_JOB_STALE_SECONDS,
 )
 from src.app.services.cache import get_cache_service
-from src.app.services.orders.invoice_preparation import InvoicePreparationPending
+from src.app.services.orders.invoice_preparation import InvoicePreparationPending, RobotGracePending
 from src.app.services.orders import checkout_lifecycle as lifecycle
 from src.app.services.admin.exports import generate_admin_export
 from src.app.services.admin.campaigns import execute_push_campaign, mark_push_campaign_failed
@@ -81,6 +81,8 @@ def is_retryable_error(error: Exception) -> bool:
 
 def retry_delay_for_error(error: Exception, attempts: int) -> int:
     delay = retry_delay_seconds(attempts)
+    if isinstance(error, RobotGracePending):
+        return error.delay
     if isinstance(error, InvoicePreparationPending):
         return max(delay, error.delay)
     if isinstance(error, HTTPException) and isinstance(error.__cause__, httpx.HTTPStatusError):

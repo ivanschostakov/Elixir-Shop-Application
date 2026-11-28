@@ -5,12 +5,17 @@ import type { CreateOrderPayload, GetOrdersQuery, OrderRead } from "@/services/a
 
 const ordersEndpoint = `${ENDPOINTS.USERS}/me/orders`
 
-export function createOrder(payload: CreateOrderPayload): Promise<OrderRead> {
-    return apiPost<OrderRead, CreateOrderPayload>(ordersEndpoint, payload, { appIntegrityAction: "orders:create" })
+export function createOrder(payload: CreateOrderPayload, timeoutMs?: number): Promise<OrderRead> {
+    return apiPost<OrderRead, CreateOrderPayload>(ordersEndpoint, payload, { appIntegrityAction: "orders:create", timeoutMs })
 }
 
-export function getOrder(orderId: number): Promise<OrderRead> {
-    return apiGet<OrderRead>(`${ordersEndpoint}/${orderId}`, undefined, { appIntegrityAction: "orders:read" })
+export function getOrder(orderId: number, timeoutMs?: number): Promise<OrderRead> {
+    return apiGet<OrderRead>(`${ordersEndpoint}/${orderId}`, undefined, { appIntegrityAction: "orders:read", timeoutMs })
+}
+
+export function getOrderByRequest(requestId: string, timeoutMs: number): Promise<OrderRead> {
+    return apiGet<OrderRead>(`${ordersEndpoint}/by-request/${encodeURIComponent(requestId)}`, undefined,
+        { appIntegrityAction: "orders:read", timeoutMs })
 }
 
 export function getOrders(query: GetOrdersQuery = {}): Promise<OrderRead[]> {

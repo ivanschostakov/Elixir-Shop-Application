@@ -31,9 +31,9 @@ def _run_checkout(client, order_id):
     client.portal.call(execute_integration_run, run_id)
 
 
-@pytest.mark.parametrize("scenario", ["exact", "rounded", "full", "automatic_full", "full_exact_balance", "partial_delivery", "wrong_invoice",
+@pytest.mark.parametrize("scenario", ["exact", "rounded", "rounded_historical", "full", "automatic_full", "full_exact_balance", "partial_delivery", "wrong_invoice",
     "balance_changed", "not_ready", "cancelled", "retry", "ambiguous_gateway", "other_open_order", "zero_balance", "opt_out", "partial_request",
-    "legacy_cash_order", "invalid_open_order", "manager_wait", "export_rate_limit"])
+    "legacy_cash_order", "invalid_open_order", "manager_wait", "export_rate_limit", "crm_wrong_cash"])
 def test_balance_checkout_api_uses_only_mocked_external_services(
     client, registered_user, variant_factory, stub_amocrm, monkeypatch, scenario,
 ):
@@ -49,7 +49,26 @@ def test_balance_checkout_api_uses_only_mocked_external_services(
     monkeypatch.setattr("src.app.services.orders.payments.MOY_SKLAD_ORDER_SYNC_ENABLED", True)
     monkeypatch.setattr(config, "MOY_SKLAD_ORDER_SYNC_ENABLED", True)
     monkeypatch.setattr(crm.amocrm_client, "update_lead_price", AsyncMock(), raising=False)
-    crm_fields = AsyncMock()
+    # Model the remote lead independently: PATCH returns an acknowledgement,
+    # while GET reads only the fields that actually made it into amo.
+    leads = {}
+
+    async def patch_lead(lead_id, fields, *, price=None):
+        lead = leads.setdefault(lead_id, {"price": 0, "fields": {}})
+        if price is not None:
+            lead["price"] = price
+        lead["fields"].update({k: deepcopy(v) for k, v in fields.items() if v is not None})
+        if scenario == "crm_wrong_cash" and crm.CF["cash_due"] in fields:
+            lead["fields"][crm.CF["cash_due"]] = float(fields[crm.CF["cash_due"]]) + 1
+        return {"id": lead_id}
+
+    async def read_lead(lead_id):
+        lead = leads[lead_id]
+        return {"id": lead_id, "price": lead["price"], "custom_fields_values": [
+            {"field_id": k, "values": [{"value": v}]} for k, v in lead["fields"].items()]}
+
+    crm_fields = AsyncMock(side_effect=patch_lead)
+    monkeypatch.setattr(crm.amocrm_client, "get_lead", AsyncMock(side_effect=read_lead), raising=False)
     monkeypatch.setattr(crm.amocrm_client, "update_lead_order_fields", crm_fields, raising=False)
     monkeypatch.setattr(crm.amocrm_client, "add_lead_note", AsyncMock(), raising=False)
     balance = Decimal("0") if scenario == "zero_balance" else Decimal("300") if scenario == "partial_delivery" else Decimal("399") if scenario == "full_exact_balance" else Decimal("1000")
@@ -64,7 +83,7 @@ def test_balance_checkout_api_uses_only_mocked_external_services(
         db.commit()
     price = Decimal("100") if scenario in {"full", "automatic_full", "full_exact_balance", "partial_delivery"} else Decimal("4590")
     gross = price * 2 + Decimal("199")
-    applied = Decimal("999.38") if scenario == "rounded" else min(gross, balance)
+    applied = Decimal("999.38") if scenario in {"rounded", "rounded_historical"} else min(gross, balance)
     cash = gross - applied
     remote, invoice = documents(str(gross), str(cash), display_spent_rubles(applied))
     if scenario == "zero_balance":
@@ -106,6 +125,7 @@ def test_balance_checkout_api_uses_only_mocked_external_services(
         order.checkout_snapshot = snapshot
         order.moysklad_customerorder_id = OID
         await db.commit()
+        await crm.sync_moysklad_document_links(order)
         return SimpleNamespace(skipped_reason=None)
     monkeypatch.setattr("src.app.services.orders.automatic_checkout.sync_order_to_moysklad", sync_mock)
     _patched_value_65 = sync_mock
@@ -172,6 +192,10 @@ def test_balance_checkout_api_uses_only_mocked_external_services(
         gateway.assert_not_awaited()
         return
     assert response.json()["checkout_snapshot"]["settlement_payment"]["gross_rubles"] == str(gross.quantize(Decimal("0.01")))
+    if scenario == "rounded_historical":
+        snapshot = _get_order(order_id).checkout_snapshot
+        snapshot["settlement_payment"].pop("quoted_cash_rubles")
+        _update_order(order_id, checkout_snapshot=snapshot)
     if scenario == "wrong_invoice": invoice["customerOrder"] = ref(CID)
     if scenario == "balance_changed":
         moysklad_bonus.get_moysklad_settlement_wallet.return_value = SimpleNamespace(balance_rubles=Decimal("0"))
@@ -194,6 +218,12 @@ def test_balance_checkout_api_uses_only_mocked_external_services(
         assert _get_order(order_id).is_paid
         _run_checkout(client, order_id)
     response = client.post("/api/v1/payments/create", headers=headers, json={"order_id": order_id})
+    if scenario == "crm_wrong_cash":
+        assert response.status_code == 409 and response.json()["detail"]["code"] == "settlement_pending"
+        assert "crm_calculation" not in _get_order(order_id).checkout_snapshot["settlement_payment"]
+        gateway.assert_not_awaited()
+        crm.amocrm_client.add_lead_note.assert_not_awaited()
+        return
     if scenario == "ambiguous_gateway":
         assert response.status_code >= 500, response.text
         assert _get_order(order_id).payment_invoice_id is None
@@ -241,17 +271,23 @@ def test_balance_checkout_api_uses_only_mocked_external_services(
         assert response.status_code == 503, response.text
         gateway.assert_not_awaited()
         return
-    if scenario in {"wrong_invoice", "balance_changed", "cancelled", "other_open_order"}:
+    if scenario in {"rounded", "wrong_invoice", "balance_changed", "cancelled", "other_open_order"}:
         assert response.status_code == 409, response.text
+        if scenario == "rounded":
+            assert "итогом при оформлении" in response.json()["detail"]
+            assert _get_order(order_id).grand_total == gross - balance
         gateway.assert_not_awaited()
         assert _get_order(order_id).payment_invoice_id is None
         return
     assert response.status_code == 200, response.text
-    fields, document_links = [call.args[1] for call in crm_fields.await_args_list[:2]]
+    fields, = [call.args[1] for call in crm_fields.await_args_list if crm.CF["cash_due"] in call.args[1]]
+    persisted = leads[_get_order(order_id).amocrm_lead_id]["fields"]
     assert client.get(f"/api/v1/users/me/orders/{order_id}", headers=headers).json()["status_code"] != "preparing"
     assert fields[crm.CF["cash_due"]] == float(cash)
     assert fields[crm.CF["balance_spent"]] == display_spent_rubles(applied)
-    assert document_links[crm.CF["ms_invoice_id"]] == str(IID)
+    assert persisted[crm.CF["ms_invoice_id"]] == str(IID) and persisted[crm.CF["ms_order_id"]] == str(OID)
+    assert Decimal(str(persisted[crm.CF["order_budget"]])) == gross
+    assert Decimal(str(persisted[crm.CF["cash_due"]])) == cash
     assert response.json()["order_id"] == order_id
     assert response.json()["awaiting_settlement"] is False
     assert Decimal(str(response.json()["amount_rubles"])) == cash

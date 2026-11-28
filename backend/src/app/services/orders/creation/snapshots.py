@@ -6,6 +6,8 @@ from fastapi import HTTPException
 from starlette import status
 from src.app.services.benefits.money import quantize_money
 from src.database.models import OrderDraft
+from src.integrations.moysklad.app_invoice import assign_invoice_channel, freeze_zero_checkout
+from src.integrations.moysklad.settlement_checkout import money
 
 
 def _json_money(value: Any) -> float:
@@ -26,15 +28,17 @@ def _json_safe_benefits(resolved_benefits: dict[str, Any] | None) -> dict[str, A
         "stacked_discount_amount": _json_money(resolved_benefits.get("stacked_discount_amount")),
         "total_after_discounts": _json_money(resolved_benefits.get("total_after_discounts")),
         "cash_total": _json_money(resolved_benefits["cash_total"]) if resolved_benefits.get("cash_total") is not None else None,
-        "use_bonus_rubles": bool(resolved_benefits.get("use_bonus_rubles")),
-        "balance_redemption_mode": resolved_benefits.get("balance_redemption_mode", "explicit"),
-        "bonus_applied_points": int(resolved_benefits.get("bonus_applied_points") or 0),
-        "bonus_applied_rubles": _json_money(resolved_benefits.get("bonus_applied_rubles")),
+        "use_bonus_rubles": resolved_benefits.get("use_bonus_rubles"),
+        "balance_redemption_mode": resolved_benefits.get("balance_redemption_mode"),
+        "bonus_applied_points": resolved_benefits.get("bonus_applied_points"),
+        "bonus_applied_rubles": (float(money(resolved_benefits["bonus_applied_rubles"]))
+                                 if resolved_benefits.get("bonus_applied_rubles") is not None else None),
         "cashback_percent": str(resolved_benefits.get("cashback_percent") or 0),
         "cashback_earned_points": int(resolved_benefits.get("cashback_earned_points") or 0),
         "cashback_expires_in_days": int(resolved_benefits.get("cashback_expires_in_days") or 0),
         "settlement_counterparty_id": resolved_benefits.get("settlement_counterparty_id"),
-        "settlement_balance_rubles": str(resolved_benefits.get("settlement_balance_rubles") or 0),
+        "settlement_balance_rubles": (str(resolved_benefits["settlement_balance_rubles"])
+                                     if resolved_benefits.get("settlement_balance_rubles") is not None else None),
         "applications": [
             {
                 "source_kind": option.get("source_kind"),
@@ -67,12 +71,19 @@ def _checkout_snapshot_item(item) -> dict[str, Any]:
     }
 
 
-def _build_checkout_snapshot(draft: OrderDraft, *, payment_method: str, selected_delivery_service: str, selected_delivery_payload: dict[str, Any], resolved_benefits: dict[str, Any] | None = None, client_platform: str | None = None, linked_buyer_id=None) -> dict[str, Any]:
+def _build_checkout_snapshot(draft: OrderDraft, *, payment_method: str, selected_delivery_service: str, selected_delivery_payload: dict[str, Any], resolved_benefits: dict[str, Any] | None = None, client_platform: str | None = None, linked_buyer_id=None, catalog_sources=None) -> dict[str, Any]:
     if draft.recipient is None: raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Recipient is required")
     items = [_checkout_snapshot_item(item) for item in draft.items]
+    if catalog_sources is not None:
+        from src.app.services.catalog_merchandising import product_catalog_discount_percent
+        for row in items:
+            price, product = catalog_sources[row["featureId"]]
+            row["catalog_price"] = str(price)
+            row["catalog_discount_percent"] = str(product_catalog_discount_percent(product))
     snapshot = {
         "source": "shop_application",
         "order_export_version": 1,
+        "ms_position_pricing_version": 2,
         "ms_checkout_version": 2,
         "ms_buyer_at_checkout": str(linked_buyer_id) if linked_buyer_id else None,
         "client_platform": client_platform if client_platform in {"ios", "android", "web"} else "unknown",
@@ -92,15 +103,18 @@ def _build_checkout_snapshot(draft: OrderDraft, *, payment_method: str, selected
     }
     benefits = snapshot["benefits"]
     if benefits.get("settlement_counterparty_id") and benefits.get("use_bonus_rubles"):
+        quoted_cash = quantize_money(
+            Decimal(str(benefits["cash_total"])) if benefits.get("cash_total") is not None
+            else Decimal(str(benefits["total_after_discounts"])) + draft.delivery_total)
         snapshot["settlement_payment"] = {
             "version": 1, "status": "awaiting_invoice",
             "mode": benefits.get("balance_redemption_mode", "explicit"),
             "counterparty_id": benefits["settlement_counterparty_id"],
             "maximum_balance_rubles": benefits["bonus_applied_rubles"],
             "requested_balance_rubles": None if benefits.get("balance_redemption_mode") == "automatic" else benefits["bonus_applied_rubles"],
-            "gross_rubles": str(quantize_money(
-                (Decimal(str(benefits["cash_total"])) if benefits.get("cash_total") is not None
-                 else Decimal(str(benefits["total_after_discounts"])) + draft.delivery_total)
-                + Decimal(str(benefits["bonus_applied_rubles"])))),
+            "quoted_cash_rubles": str(quoted_cash),
+            "gross_rubles": str(quantize_money(quoted_cash + Decimal(str(benefits["bonus_applied_rubles"])))),
         }
+    assign_invoice_channel(snapshot)
+    freeze_zero_checkout(snapshot, currency=getattr(draft, "currency", None))
     return snapshot

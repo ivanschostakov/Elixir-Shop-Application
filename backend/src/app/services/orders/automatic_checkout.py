@@ -12,12 +12,15 @@ import config
 from src.database.crud import get_order_by_id
 from src.database.models import IntegrationRun
 from src.integrations.moysklad.order_sync import sync_order_to_moysklad
-from src.integrations.moysklad.settlement_checkout import order_settlement
+from src.integrations.moysklad.app_invoice import owned_channel, direct_zero_checkout
+from src.integrations.moysklad.settlement_checkout import awaiting_quoted_invoice, order_settlement
 from . import payments
+from . import robot_handoff
+from .settlement_payment import RobotInvoicePending
 from .crm import ensure_order_has_amocrm_lead
 from .invoice_preparation import InvoicePreparationPending
 from .checkout_lifecycle import OPERATION, WINDOW, public_issue
-from src.database.models.orders.history import STATUS_LABELS_BY_CODE
+from src.database.models.orders.history import STATUS_LABELS_BY_CODE, get_order_status_code
 
 log = logging.getLogger(__name__)
 
@@ -29,10 +32,16 @@ def _key(order_id):
 def _approved_terms(order):
     settlement = order_settlement(order)
     if not settlement:
-        return {"currency": order.currency, "total": format(order.grand_total, ".2f")}
+        terms = {"currency": order.currency, "total": format(order.grand_total, ".2f")}
+        if direct_zero_checkout(order):
+            terms["direct_zero_checkout"] = dict(order.checkout_snapshot["direct_zero_checkout"])
+        return terms
     # The invoice may legitimately change cash due, but not the original consent.
-    return {"currency": order.currency, "settlement": {key: settlement.get(key) for key in (
-        "counterparty_id", "mode", "gross_rubles", "maximum_balance_rubles", "requested_balance_rubles")}}
+    terms = {key: settlement.get(key) for key in (
+        "counterparty_id", "mode", "gross_rubles", "maximum_balance_rubles", "requested_balance_rubles")}
+    if "quoted_cash_rubles" in settlement:
+        terms["quoted_cash_rubles"] = settlement["quoted_cash_rubles"]
+    return {"currency": order.currency, "settlement": terms}
 
 
 async def stage_checkout(db, order, request, *, prepare_order=False):
@@ -78,7 +87,7 @@ async def claim_payment(db, order):
     # Later status updates or an operator retry cannot reset this fence.
     run = await db.scalar(select(IntegrationRun).where(
         IntegrationRun.idempotency_key == _key(order.id)).with_for_update().execution_options(populate_existing=True))
-    if run is None or run.status != "running" or run.input_json.get("payment_submitted"):
+    if run is None or run.status != "running" or run.input_json.get("payment_submitted") or robot_handoff.ticket(order):
         raise HTTPException(409, "Payment submission requires reconciliation")
     if "terms" in run.input_json and run.input_json["terms"] != _approved_terms(order):
         raise HTTPException(409, "Checkout terms have changed")
@@ -94,7 +103,8 @@ async def bind_checkout_invoice(db, order, invoice_id):
 
 
 def _progress(order, state):
-    return {**payments._payment_status_payload(order), "checkout_progress": state,
+    return {**payments._payment_status_payload(order), "status": state, "checkout_progress": state,
+            "status_code": "processing" if state == "processing" else "checkout_failed",
             "amount_rubles": None, "can_retry": False}
 
 
@@ -103,9 +113,6 @@ def _manager_ack(order, accept_pending_amount):
             and payments.has_exported_reservation(order)):
         if accepted := payments._accepted_manager_order(order, accept_pending_amount):
             return accepted
-        settlement = order_settlement(order)
-        if not settlement or settlement.get("status") == "confirmed":
-            return {**payments._payment_status_payload(order), "payment_status": "pending"}
 
 
 async def checkout_response(db, order, request, *, submit=False, automatic=False, method=None,
@@ -117,11 +124,12 @@ async def checkout_response(db, order, request, *, submit=False, automatic=False
         order = await get_order_by_id(db, order.id)
     if not run and not (automatic and (order.checkout_snapshot or {}).get("ms_checkout_version") == 2):
         return None
-    if method and method != order.payment_method:
+    handoff = robot_handoff.ticket(order)
+    if method and method != order.payment_method and not (handoff and method == handoff.get("method")):
         raise HTTPException(409, "Order payment method has changed")
-    def progress(state):
+    def progress(state, issue_run=run):
         if automatic:
-            return {**_progress(order, state), "checkout_issue": public_issue(run, order)}
+            return {**_progress(order, state), "checkout_issue": public_issue(issue_run, order)}
         if state == "processing":
             raise payments.settlement_pending()
         raise HTTPException(409, {"code": "checkout_needs_review", "message": "Checkout requires reconciliation"})
@@ -140,16 +148,44 @@ async def checkout_response(db, order, request, *, submit=False, automatic=False
         return {**payments._payment_status_payload(order), "payment_status": "canceled", "can_retry": False}
     if order.is_shipped:
         return progress("needs_review")
+    if handoff:
+        if (run and run.status == "success" and robot_handoff.confirmed_handoff(order)
+                and not run.input_json.get("payment_submitted") and run.input_json.get("method") == handoff.get("method")):
+            return {**payments._payment_status_payload(order), "status_code": get_order_status_code(order),
+                    "amount_rubles": None, "awaiting_settlement": False, "manager_review": True, "can_retry": False}
+        return progress("processing" if run and run.status in {"queued", "running", "retrying"} else "needs_review")
     if run and (run.input_json.get("method") != order.payment_method or
                 ("terms" in run.input_json and run.input_json["terms"] != _approved_terms(order))):
         return progress("needs_review")
-    if automatic and run and run.status in {"error", "canceled"} and not order.payment_invoice_id:
+    if run and run.status in {"error", "canceled"}:
         return progress("needs_review")
-    if (automatic and run and run.status in {"queued", "retrying", "running"}
+    if run and run.status == "success" and awaiting_quoted_invoice(order):
+        return progress("needs_review")
+    if (run and run.status in {"queued", "retrying", "running"}
             and order.payment_method == "later"):
         return progress("processing")
-    if accepted := _manager_ack(order, automatic or accept_pending_amount):
-        return accepted
+    accepted = _manager_ack(order, automatic or accept_pending_amount)
+    receipt = (order.checkout_snapshot or {}).get("manager_handoff")
+    if (run and run.status == "success" and order.payment_method == "later"
+            and payments.checkout_ready(order, "later") and order.amocrm_lead_id
+            and payments.has_exported_reservation(order)
+            and not direct_zero_checkout(order)
+            and (not receipt or (not order_settlement(order) and not receipt.get("invoice_id")))):
+        # Older completed jobs have no durable receipt. A later external invoice
+        # can also resolve a previously unknown amount. Neither case authorizes a POST.
+        iid = await payments.verify_manager_handoff(db, order, allow_pending=True, read_only=True)
+        if awaiting_quoted_invoice(order) or (not iid and not (automatic or accept_pending_amount)):
+            raise payments.settlement_pending()
+        accepted = {**payments._payment_status_payload(order), "payment_status": "pending",
+                    "awaiting_settlement": not iid, "amount_rubles": float(order.grand_total) if iid else None}
+    if accepted:
+        if accepted["awaiting_settlement"] and order_settlement(order):
+            preparation = await db.scalar(select(IntegrationRun).where(
+                IntegrationRun.idempotency_key == f"ms:prepare-robot-invoice:{order.id}",
+                IntegrationRun.status.in_(("error", "canceled"))))
+            if preparation:
+                return progress("needs_review", preparation)
+        return {**accepted, "status_code": get_order_status_code(order)}
     if run and run.status == "running" and order.payment_status in {"created", "draft", "pending"}:
         return progress("processing")
     if not order.payment_invoice_id and (order.payment_provider == "intellectmoney" or
@@ -165,7 +201,7 @@ async def checkout_response(db, order, request, *, submit=False, automatic=False
         if (not result["is_paid"] and not (result.get("qr_url") or result.get("qr_image"))
                 and run and result["payment_status"] in {"pending", "created", "error"}):
             return progress("processing" if run.status in {"queued", "retrying"} else "needs_review")
-        return {**result, "can_retry": False}
+        return {**result, "status_code": get_order_status_code(order), "can_retry": False}
     if run:
         if run.status in {"queued", "retrying"} and payments.checkout_ready(order, order.payment_method):
             return progress("processing")
@@ -188,8 +224,12 @@ def _worker_request(ip):
 
 
 def _needs_export(order):
-    return (not payments.has_exported_reservation(order) or
-            (order.payment_method == "sbp" and not order_settlement(order) and not order.moysklad_invoiceout_id))
+    if not payments.has_exported_reservation(order):
+        return True
+    if direct_zero_checkout(order):
+        return False
+    return not order.moysklad_invoiceout_id and (bool(owned_channel(order))
+            or (order.payment_method == "sbp" and not order_settlement(order)))
 
 
 async def _prepare_order(db, order, method, *, from_creation):
@@ -235,9 +275,16 @@ async def complete_checkout(db, order_id, intent):
     try:
         async with payments.settlement_lock(key, payment=True):
             order = await get_order_by_id(db, order_id)
+            if robot_handoff.ticket(order) and not (order.is_canceled or order.is_paid or order.is_shipped):
+                if intent.get("payment_submitted") or intent.get("terms") != _approved_terms(order):
+                    raise HTTPException(409, "Manager handoff terms changed")
+                if not robot_handoff.confirmed_handoff(order):
+                    await robot_handoff.route_delayed_invoice(db, order, method, intent["terms"], resume=True)
+                return {"order_id": order_id, "manager_review": True}
             if not payments.checkout_ready(order, method):
                 if (not order.is_canceled and order.payment_status != "refunded"
-                        and (order.is_paid or order.is_shipped or order.payment_status == "paid")
+                        and not awaiting_quoted_invoice(order)
+                        and (order.is_paid or order.payment_status == "paid")
                         and order.amocrm_lead_id and payments.has_exported_reservation(order)):
                     return {"order_id": order_id}
                 if order.is_canceled or order.is_paid or order.is_shipped or order.payment_status in {"paid", "refunded", "canceled"}:
@@ -264,8 +311,14 @@ async def complete_checkout(db, order_id, intent):
             request = _worker_request(intent.get("ip")) if method == "sbp" else None
             if not order.amocrm_lead_id or not payments.has_exported_reservation(order):
                 raise HTTPException(503, "MoySklad order or CRM handoff not confirmed")
-            receipt = await payments._create_payment_for_order(db, request=request, order=order, payment_method=method,
-                                                    accept_pending_amount=True, automatic=True)
+            try:
+                receipt = await payments._create_payment_for_order(db, request=request, order=order, payment_method=method,
+                                                        accept_pending_amount=True, automatic=True)
+            except RobotInvoicePending:
+                await robot_handoff.route_delayed_invoice(db, order, method, intent.get("terms"))
+                return {"order_id": order_id, "manager_review": True}
+            if method == "later" and not _manager_ack(order, True):
+                raise HTTPException(409, "Manager handoff not verified")
             if method == "sbp":
                 _require_sbp_ready(receipt)
     except HTTPException as exc:

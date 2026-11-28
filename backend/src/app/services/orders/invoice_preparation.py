@@ -14,6 +14,10 @@ class InvoicePreparationPending(RuntimeError):
         self.delay = delay
 
 
+class RobotGracePending(InvoicePreparationPending):
+    """Wake at the handoff deadline rather than backing off from earlier export attempts."""
+
+
 async def queue_invoice_sent(db, order):
     token = sha256(f"{order.id}:{order.payment_invoice_id}".encode()).hexdigest()
     await db.execute(insert(IntegrationRun).values(
@@ -62,6 +66,9 @@ async def prepare_robot_invoice(db, order):
             await db.refresh(order, attribute_names=["is_paid", "is_canceled", "payment_status",
                 "checkout_snapshot", "moysklad_customerorder_id", "moysklad_invoiceout_id", "grand_total"])
             state = order_settlement(order) or {}
+            from .robot_handoff import ticket
+            if ticket(order):
+                return {"skipped": "manager_owns_collection"}
             if (order.is_paid or order.is_canceled or order.payment_status in {"refunded", "canceled"}
                     or not state):
                 return {"skipped": "no_longer_waiting"}

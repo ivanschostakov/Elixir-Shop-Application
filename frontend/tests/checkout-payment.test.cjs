@@ -4,7 +4,7 @@ const loadTs = require("./load-ts.cjs")
 
 const constants = loadTs("screens/checkout/checkout-screen.constants.ts")
 const {
-    buildAvailableRecipients, getProfileRecipientUpdate, getRecipientFormErrors,
+    buildAvailableRecipients, checkoutTotalKopecks, getProfileRecipientUpdate, getRecipientFormErrors,
     getRecipientPickerValue, getSelfRecipient, hasRecipientErrors,
     recipientPickerLabel, resolveRecipientPickerAction, updateSavedRecipientOptions,
 } = loadTs("screens/checkout/checkout-screen.utils.ts", {
@@ -14,6 +14,19 @@ const {
     "@/utils/formatting": {},
     "@/utils/route-params": {},
     "@/utils/errors": {},
+})
+
+test("checkout uses final cash or discounted goods plus delivery; missing amounts are never guessed", () => {
+    const draft = { grand_total: "876.54", delivery_total: "23.46" }
+    assert.equal(checkoutTotalKopecks(draft, false, null), 87654)
+    assert.equal(checkoutTotalKopecks(draft, true, { cash_total: "0.00" }), 0)
+    assert.equal(checkoutTotalKopecks(draft, true, { cash_total: "12.345", total_after_discounts: "123" }), 1235)
+    assert.equal(checkoutTotalKopecks(draft, true, { total_after_discounts: "70.52" }), 9398)
+    assert.equal(checkoutTotalKopecks(draft, true, null), undefined)
+    for (const invalid of [null, undefined, "", "  ", "not money", "Infinity", "-1"]) {
+        assert.equal(checkoutTotalKopecks({ ...draft, grand_total: invalid }, false, null), undefined)
+        assert.equal(checkoutTotalKopecks({ ...draft, delivery_total: invalid }, true, { total_after_discounts: "20" }), undefined)
+    }
 })
 
 test("saved recipients with the same name have distinct labels, even with identical contacts", () => {
@@ -207,7 +220,7 @@ test("history and reopened checkout distinguish reservation, calculation and a f
     assert.equal(resolvePaymentPhase(pending, "later", order), "waiting")
     assert.equal(visibleOrderTotal(order), null)
     order.ms_reservation_confirmed = true
-    const accepted = { ...pending, ms_reservation_confirmed: true, awaiting_settlement: true, amount_rubles: null }
+    const accepted = { ...pending, status_code: "created", ms_reservation_confirmed: true, awaiting_settlement: true, amount_rubles: null }
     assert.equal(laterCheckoutState(order), "calculating")
     assert.equal(laterCheckoutState(order, accepted), "calculating")
     assert.equal(resolvePaymentPhase(accepted, "later", order), "pending")
@@ -239,7 +252,10 @@ test("a legacy manager reservation can be checked without polling or repeating t
         api.PaymentPreparationPendingError)
     assert.deepEqual([posts, reads], [1, 0])
     assert.equal(await api.getPaymentStatus(payload.order_id), state)
-    assert.equal(resolvePaymentPhase(state, "later"), "pending")
+    assert.equal(resolvePaymentPhase(state, "later"), "waiting")
+    assert.equal(resolvePaymentPhase({ ...state, order_id: 42 }, "later", {
+        id: 42, payment_method: "later", payment_status: "pending", payment_provider: "manager",
+    }), "pending")
     assert.equal(resolvePaymentPhase({ ...state, ms_reservation_confirmed: false }, "later"), "waiting")
     assert.equal(resolvePaymentPhase({ ...state, payment_status: "canceled" }, "later"), "failure")
     assert.deepEqual([posts, reads], [1, 1])
@@ -258,11 +274,40 @@ test("only an explicit retry resumes the same exhausted export", async () => {
     assert.equal(resolvePaymentPhase({ payment_status: "pending", invoice_ready: false }, "later"), "waiting")
 })
 
-test("a pending or late QR keeps SBP open while offline payment still closes checkout", () => {
+test("only usable, unexpired SBP artifacts for this order unlock payment", () => {
+    const order = { id: 42, payment_method: "sbp" }
+    const paid = { order_id: 42, payment_method: "sbp", invoice_id: "bank", payment_status: "pending" }
+    for (const fields of [{ qr_url: "  " }, { qr_url: "javascript:alert(1)" }, { qr_image: "invalid" },
+        { qr_image: "https://example.test/qr.png", expires_at: "2000-01-01T00:00:00Z" }]) {
+        assert.equal(resolvePaymentPhase({ ...paid, ...fields }, "sbp", order), "waiting")
+    }
+    for (const fields of [{ qr_url: "https://qr.nspk.ru/test" }, { qr_image: "data:image/png;base64,QUJD" }]) {
+        const state = { ...paid, ...fields }
+        assert.equal(resolvePaymentPhase(state, "sbp", order), "sbp")
+        assert.equal(resolvePaymentPhase({ ...state, order_id: 43 }, "sbp", order), "failure")
+        assert.equal(resolvePaymentPhase({ ...state, checkout_progress: "needs_review" }, "sbp", order), "failure")
+        assert.equal(resolvePaymentPhase({ ...state, checkout_progress: "processing", payment_status: "canceled" }, "sbp", order), "failure")
+    }
+})
+
+test("a reserved draft is not acceptance; a persisted legacy manager handoff is", () => {
+    const order = { id: 42, status_code: "created", payment_status: "pending", payment_method: "later" }
+    const status = { order_id: 42, payment_method: "later", payment_status: "pending" }
+    assert.equal(resolvePaymentPhase(status, "later", order), "waiting")
+    assert.equal(resolvePaymentPhase({ ...status, ms_reservation_confirmed: true }, "later", order), "waiting")
+    assert.equal(resolvePaymentPhase({ ...status, payment_status: "draft", ms_reservation_confirmed: true }, "later", order), "waiting")
+    assert.equal(resolvePaymentPhase(status, "later", { ...order, payment_provider: "manager" }), "pending")
+    assert.equal(resolvePaymentPhase({ ...status, checkout_progress: "processing", ms_reservation_confirmed: true }, "later", order), "waiting")
+    assert.equal(resolvePaymentPhase({ ...status, ms_reservation_confirmed: false }, "later", {
+        ...order, ms_reservation_confirmed: true, payment_provider: "manager", checkout_snapshot: { ms_checkout_version: 2 },
+    }), "waiting")
+})
+
+test("an invoice is not a QR and pending alone is not a manager acknowledgement", () => {
     const pendingSbp = { order_id: 42, invoice_id: "first", payment_method: "sbp", payment_status: "pending",
         is_paid: false, qr_url: null, qr_image: null, expires_at: null }
-    assert.equal(resolvePaymentPhase(pendingSbp, "sbp"), "sbp")
-    assert.equal(resolvePaymentPhase({ ...pendingSbp, payment_method: "later" }, "sbp"), "pending")
+    assert.equal(resolvePaymentPhase(pendingSbp, "sbp"), "waiting")
+    assert.equal(resolvePaymentPhase({ ...pendingSbp, payment_method: "later" }, "sbp"), "waiting")
     const qr = mergePaymentState(pendingSbp, { ...pendingSbp, qr_url: "https://example.test/pay" })
     assert.equal(resolvePaymentPhase(qr, "sbp"), "sbp")
     assert.equal(qr.qr_url, "https://example.test/pay")

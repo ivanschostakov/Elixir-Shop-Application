@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from fastapi import HTTPException
+from redis.asyncio import Redis
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -92,6 +93,36 @@ async def test_shared_redis_pacing_cooldown_and_recovery():
         assert [path for path, _ in calls[2:]] == ["/busy", "/independent"]
         await asyncio.sleep(0.8)
         assert (await api.get("/resumed")).status_code == 200
+
+
+async def test_payment_cooldown_is_shared_scoped_and_expires(monkeypatch):
+    sock = os.environ.get("MOYSKLAD_TEST_REDIS_SOCKET")
+    if not sock:
+        pytest.skip("Set MOYSKLAD_TEST_REDIS_SOCKET to a private local Redis test socket")
+    order_id = uuid4().int
+    key = f"ms:payment:wait:v1:{order_id}:sbp"
+    monkeypatch.setattr(payment_attempt, "_local_deadlines", OrderedDict())
+    async with Redis(unix_socket_path=sock) as worker, Redis(unix_socket_path=sock) as api:
+        cache = SimpleNamespace(client=worker)
+        monkeypatch.setattr(payment_attempt, "get_cache_service", lambda: cache)
+        with pytest.raises(HTTPException):
+            async with payment_attempt.payment_backoff(order_id, "sbp"):
+                raise payment_attempt.settlement_pending(seconds=60)
+        assert not payment_attempt._local_deadlines
+        assert 0 < await api.pttl(key) <= 60_000
+
+        cache.client = api
+        with pytest.raises(HTTPException) as blocked:
+            async with payment_attempt.payment_backoff(order_id, "sbp"):
+                pytest.fail("The second client entered before the payment cooldown expired")
+        assert blocked.value.detail["code"] == "settlement_pending"
+        assert 0 < blocked.value.detail["retry_after_seconds"] <= 60
+        for independent in ((order_id, "later"), (order_id + 1, "sbp")):
+            async with payment_attempt.payment_backoff(*independent):
+                pass
+        assert await worker.pexpireat(key, 1)
+        async with payment_attempt.payment_backoff(order_id, "sbp"):
+            pass
 
 
 async def test_worker_defers_checkout_rate_limit_but_not_review():

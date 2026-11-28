@@ -377,7 +377,7 @@ def test_poll_does_not_mark_paid_with_wrong_invoice_amount(client, registered_us
         "Eshop": {"EshopId": "123"}, "Invoice": {"InvoiceId": payload["PaymentId"],
             "OrderId": payload["OrderId"], "TotalAmount": {"Amount": "0.01", "Currency": "RUB"}}}}))
     result = client.get("/api/v1/payments/status", headers=registered_user["headers"], params={"order_id": oid})
-    assert result.status_code == 200 and not result.json()["is_paid"]
+    assert result.status_code == 409 and "не совпадают" in result.json()["detail"]
     assert not _get_order(oid).is_paid
 
 

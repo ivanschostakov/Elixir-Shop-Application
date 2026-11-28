@@ -222,6 +222,25 @@ def test_robot_readiness_is_read_only(monkeypatch, case, expected):
     moysklad_bonus.get_moysklad_settlement_wallet.assert_not_awaited()
 
 
+@pytest.mark.parametrize("invoice_exists", [False, True])
+def test_repriced_welcome_order_is_not_reported_as_waiting(monkeypatch, invoice_exists):
+    session, order, application, client = setup_confirmation(monkeypatch)
+    settlement = order.checkout_snapshot["settlement_payment"]
+    settlement.update(gross_rubles="2484.10", maximum_balance_rubles="10")
+    order.grand_total = Decimal("2474.10")
+    remote = client.get_customer_order.return_value
+    remote["sum"] = 344930
+    remote["invoicesOut"] = [ref(IID)] if invoice_exists else []
+    for check in (service.robot_invoice_ready(order, settlement, client=client),
+                  service.confirm_settlement_invoice(session, order=order, client=client)):
+        with pytest.raises(service.PaymentRejected, match="изменилась сумма заказа"):
+            run(check)
+    client.get_invoiceout.assert_not_awaited()
+    service.verify_ruble_currency.assert_not_awaited()
+    session.commit.assert_not_awaited()
+    assert application.status == "pending" and order.grand_total == Decimal("2474.10")
+
+
 @pytest.mark.parametrize("case", ["no_invoice", "multiple", "no_balance", "zero_spent", "wrong_customer", "shipped"])
 def test_failed_reconciliation_does_not_change_db(monkeypatch, case):
     session, order, application, client = setup_confirmation(monkeypatch)

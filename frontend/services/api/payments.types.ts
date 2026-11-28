@@ -9,6 +9,7 @@ export type CreatePaymentPayload = {
 }
 
 export type PaymentStatusRead = {
+    manager_review?: boolean
     status_code?: OrderRead["status_code"]
     checkout_issue?: CheckoutIssue | null
     checkout_progress?: "processing" | "needs_review" | null

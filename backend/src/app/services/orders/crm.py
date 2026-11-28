@@ -24,7 +24,9 @@ from .common import _normalize_phone
 from .fulfillment import create_delivery_for_order
 from .fulfillment_payloads import normalize_address_for_cf
 from src.integrations.moysklad.settlement_checkout import order_settlement
+from src.integrations.moysklad.app_invoice import direct_zero_checkout
 from src.integrations.moysklad.order_sync.attributes import customerorder_promo_code
+from src.integrations.moysklad.order_sync.positions import discount_explanation, has_catalog_markdown
 
 log = logging.getLogger(__name__)
 amocrm_client = get_amocrm_client()
@@ -56,7 +58,7 @@ def _checkout_lead_fields(order: Order, address: str) -> dict[int, object]:
     result: dict[int, object] = {
         CF["shipment_address"]: address,
         CF["composition"]: _format_order_items((snapshot.get("checkout_data") or {}).get("items") or []),
-        CF["order_comment"]: order.comment or None,
+        CF["order_comment"]: "\n".join(filter(None, [order.comment, discount_explanation(order)])) or None,
         CF["order_budget"]: float(settlement["gross_rubles"] if settlement else order.grand_total),
         CF["cash_due"]: float(order.grand_total) if not settlement or settlement.get("status") == "confirmed" else None,
         CF["payment_status"]: AmoValue(enum_id=1233115),
@@ -144,6 +146,7 @@ def _format_order_for_amocrm(order_number: str, payload: dict[str, Any], deliver
     if settlement:
         goods_total = Decimal(settlement["gross_rubles"]) - delivery_sum
     discount_total = items_total - goods_total
+    base_label = "после скидок каталога, до скидок заказа" if has_catalog_markdown(payload) else "до скидок"
     discount_lines = []
     for application in benefits.get("applications") or []:
         amount = Decimal(str(application.get("discount_amount") or 0))
@@ -196,7 +199,7 @@ def _format_order_for_amocrm(order_number: str, payload: dict[str, Any], deliver
         f"Cостав заказа:\n"
         f"{items_block}\n\n"
         f"{delivery_line}\n"
-        f"Стоимость товаров до скидок: {items_total:.2f}\n"
+        f"Стоимость товаров {base_label}: {items_total:.2f}\n"
         f"{discounts_block}"
         f"Стоимость товаров после скидок: {goods_total:.2f}\n"
         f"Стоимость доставки: {delivery_sum:.2f}\n"
@@ -210,14 +213,130 @@ def _format_order_for_amocrm(order_number: str, payload: dict[str, Any], deliver
 
 
 async def sync_settlement_amount_to_crm(session: AsyncSession, order: Order) -> None:
+    import asyncio
+    import httpx
+    from src.integrations.moysklad.settlement_checkout import money
+    from src.normalize import coerce_uuid
+    from .payment_attempt import settlement_pending
+    from .payment_rejection import PaymentRejected
+
     settlement = order_settlement(order)
+    quoted = settlement is not None and "quoted_cash_rubles" in settlement
     if not settlement or settlement.get("status") != "confirmed" or not order.amocrm_lead_id:
+        if quoted:
+            raise settlement_pending()
         return
     marker = f"{settlement['invoice_id']}:{settlement['cash_rubles']}:{settlement['balance_rubles']}"
-    if settlement.get("crm_calculation") == marker:
+    cached = settlement.get("crm_calculation")
+    if not quoted and cached == marker:
         return
     price = int(order.grand_total.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-    if (order.checkout_snapshot or {}).get("order_export_version"):
+    if quoted:
+        lead_id = int(order.amocrm_lead_id)
+        oid, iid = order.moysklad_customerorder_id, order.moysklad_invoiceout_id
+        gross, cash = money(settlement["gross_rubles"]), money(settlement["cash_rubles"])
+        if (not oid or not iid or coerce_uuid(settlement["invoice_id"]) != iid
+                or cash != money(settlement["quoted_cash_rubles"]) or cash != money(order.grand_total)):
+            raise PaymentRejected("crm_settlement_changed", "Подтверждённый расчёт заказа изменился. Нужна сверка.")
+
+        async def read_fields():
+            try:
+                lead = await amocrm_client.get_lead(lead_id)
+            except (HTTPException, httpx.HTTPError, TimeoutError, ValueError) as exc:
+                raise settlement_pending() from exc
+            if not isinstance(lead, dict) or not lead.get("id"):
+                raise settlement_pending()
+            if str(lead["id"]) != str(lead_id) or lead.get("is_deleted"):
+                raise PaymentRejected("crm_lead_mismatch", "Не удалось сверить сделку amoCRM.")
+            wanted = {CF[k] for k in ("ms_order_id", "ms_invoice_id", "order_budget", "cash_due")}
+            fields = {}
+            rows = lead.get("custom_fields_values")
+            if not isinstance(rows, list):
+                raise settlement_pending()
+            for row in rows:
+                if not isinstance(row, dict) or not str(row.get("field_id")).isdecimal():
+                    raise settlement_pending()
+                fid = int(row["field_id"])
+                if fid not in wanted:
+                    continue
+                values = row.get("values") or []
+                if (fid in fields or not isinstance(values, list) or len(values) > 1
+                        or values and (not isinstance(values[0], dict) or "value" not in values[0])):
+                    raise PaymentRejected("crm_ambiguous_fields", "Поля сделки amoCRM неоднозначны.")
+                fields[fid] = values[0].get("value") if values else None
+            for fid, expected in ((CF["ms_order_id"], oid), (CF["ms_invoice_id"], iid)):
+                if fields.get(fid) not in (None, "") and coerce_uuid(fields[fid]) != expected:
+                    raise PaymentRejected("crm_document_mismatch", "Сделка amoCRM связана с другим документом МойСклад.")
+            return fields
+
+        def verified(fields):
+            try:
+                # The widget can truncate the reporting budget to rubles. Cash due is never rounded.
+                reported_gross = money(fields.get(CF["order_budget"]))
+                return (coerce_uuid(fields.get(CF["ms_order_id"])) == oid
+                        and coerce_uuid(fields.get(CF["ms_invoice_id"])) == iid
+                        and money(fields.get(CF["cash_due"])) == cash
+                        and reported_gross in (gross, int(gross)))
+            except ValueError:
+                return False
+
+        async def locked_state():
+            await session.refresh(order, attribute_names=["checkout_snapshot", "amocrm_lead_id", "grand_total",
+                "moysklad_customerorder_id", "moysklad_invoiceout_id"], with_for_update=True)
+            current = order_settlement(order) or {}
+            if ((order.amocrm_lead_id, order.moysklad_customerorder_id, order.moysklad_invoiceout_id,
+                 order.grand_total) != (lead_id, oid, iid, cash) or any(current.get(k) != settlement.get(k)
+                    for k in ("status", "invoice_id", "quoted_cash_rubles", "cash_rubles", "gross_rubles",
+                              "balance_rubles", "displayed_spent_rubles"))):
+                raise PaymentRejected("crm_settlement_changed", "Подтверждённый расчёт заказа изменился. Нужна сверка.")
+            return current
+
+        async def persist(field, value):
+            snapshot = deepcopy(order.checkout_snapshot)
+            snapshot["settlement_payment"][field] = value
+            order.checkout_snapshot = snapshot
+            await session.commit()
+
+        attempt = settlement.get("crm_calculation_attempt")
+        fields = await read_fields()
+        if not verified(fields) and not cached and not attempt:
+            if not (fields.get(CF["ms_order_id"]) or fields.get(CF["ms_invoice_id"])):
+                # The exporter must establish document ownership before we publish money.
+                raise settlement_pending()
+            current = await locked_state()
+            if current.get("crm_calculation") or current.get("crm_calculation_attempt"):
+                raise settlement_pending()
+            # A timeout or process restart must never authorize another monetary PATCH.
+            attempt = {"marker": marker, "verify_until": datetime.now(timezone.utc).timestamp() + 120}
+            await persist("crm_calculation_attempt", attempt)
+            update = {CF["order_budget"]: float(gross), CF["cash_due"]: float(cash),
+                      CF["balance_spent"]: int(settlement["displayed_spent_rubles"])}
+            # Do not overwrite the very link used to prove ownership on the GET.
+            if not fields.get(CF["ms_order_id"]):
+                update.update({CF["ms_order_id"]: str(oid),
+                               CF["ms_order_url"]: f"https://online.moysklad.ru/app/#customerorder/edit?id={oid}"})
+            if not fields.get(CF["ms_invoice_id"]):
+                update.update({CF["ms_invoice_id"]: str(iid),
+                               CF["ms_invoice_url"]: f"https://online.moysklad.ru/app/#invoiceout/edit?id={iid}"})
+                if settlement.get("invoice_name"):
+                    update[CF["ms_invoice_number"]] = settlement["invoice_name"]
+            try:
+                await amocrm_client.update_lead_order_fields(lead_id, update, price=price)
+            except (HTTPException, httpx.HTTPError, TimeoutError, ValueError) as exc:
+                raise settlement_pending() from exc
+            fields = await read_fields()
+        if not verified(fields):
+            # A PATCH acknowledgement can precede amo's visible field updates.
+            # Poll through the existing worker/backoff, never reissue the write.
+            if (not cached and isinstance(attempt, dict) and attempt.get("marker") == marker
+                    and datetime.now(timezone.utc).timestamp() < attempt["verify_until"]):
+                raise settlement_pending()
+            raise PaymentRejected("crm_settlement_unverified", "Суммы или документы сделки amoCRM не подтверждены. Оплата не создана.")
+        if (await locked_state()).get("crm_calculation") == marker:
+            return
+        # The note is informational. A lost note response must not duplicate the note.
+        await persist("crm_calculation", marker)
+    elif (order.checkout_snapshot or {}).get("order_export_version"):
         await amocrm_client.update_lead_order_fields(int(order.amocrm_lead_id), {
             CF["order_budget"]: float(settlement["gross_rubles"]),
             CF["cash_due"]: float(settlement["cash_rubles"]),
@@ -226,12 +345,19 @@ async def sync_settlement_amount_to_crm(session: AsyncSession, order: Order) -> 
         await sync_moysklad_document_links(order, invoice_name=settlement.get("invoice_name"))
     else:
         await amocrm_client.update_lead_price(int(order.amocrm_lead_id), price)
-    await amocrm_client.add_lead_note(int(order.amocrm_lead_id),
-        f"Окончательный расчёт по счёту МойСклад {settlement['invoice_id']}\n"
+    note = (f"Окончательный расчёт по счёту МойСклад {settlement['invoice_id']}\n"
         f"Заказ {order.order_code} с доставкой: {settlement['gross_rubles']} руб.\n"
         f"Оплата с баланса: {settlement['balance_rubles']} руб.\n"
         f"Целое поле бонусов (округлено вверх): {settlement['displayed_spent_rubles']}\n"
         f"К оплате через платёжный сервис: {settlement['cash_rubles']} руб.")
+    if quoted:
+        try:
+            async with asyncio.timeout(2):
+                await amocrm_client.add_lead_note(lead_id, note)
+        except Exception:
+            log.warning("Unacknowledged settlement note on verified amo lead %s", lead_id, exc_info=True)
+        return
+    await amocrm_client.add_lead_note(int(order.amocrm_lead_id), note)
     snapshot = deepcopy(order.checkout_snapshot)
     snapshot["settlement_payment"]["crm_calculation"] = marker
     order.checkout_snapshot = snapshot
@@ -249,12 +375,19 @@ async def ensure_order_has_amocrm_lead(session: AsyncSession, order: Order, *, u
     if existing_lead is not None:
         fields = {f["field_id"]: [v.get("value") for v in f.get("values") or [] if v.get("value")]
                   for f in existing_lead.get("custom_fields_values") or []}
+        changes = {}
         if promo and not exported and not fields.get(CF["ms_order_id"]):
             current = fields.get(CF["promo_code"], [])
             if not current:
-                await amocrm_client.update_lead_order_fields(int(existing_lead["id"]), {CF["promo_code"]: promo})
+                changes[CF["promo_code"]] = promo
             elif current != [promo]:
                 raise HTTPException(409, "Промокод в сделке отличается от промокода заказа. Нужна сверка.")
+        if explanation := discount_explanation(order):
+            current_comment = "\n".join(map(str, fields.get(CF["order_comment"], []))) or order.comment or ""
+            if explanation not in current_comment:
+                changes[CF["order_comment"]] = "\n".join(filter(None, [current_comment, explanation]))
+        if changes:
+            await amocrm_client.update_lead_order_fields(int(existing_lead["id"]), changes)
         order.amocrm_lead_id = int(existing_lead["id"])
         await session.flush()
         return int(order.amocrm_lead_id)
@@ -282,12 +415,13 @@ async def ensure_order_has_amocrm_lead(session: AsyncSession, order: Order, *, u
         or ((order.selected_delivery_payload or {}).get("tariff") or {}).get("tariff_name")
         or ((order.selected_delivery_payload or {}).get("tariff") or {}).get("tariff_code")
     )
+    order_fields = _checkout_lead_fields(order, address_str)
     note_text = _format_order_for_amocrm(
         order.order_number,
         order.checkout_snapshot or {},
         order.selected_delivery_service,
         tariff,
-        order.comment or "Не указан",
+        order_fields[CF["order_comment"]] or "Не указан",
         order.delivery_total,
         grand_total=order.grand_total,
         order_date=order.created_at,
@@ -310,7 +444,7 @@ async def ensure_order_has_amocrm_lead(session: AsyncSession, order: Order, *, u
             row.get("source_kind") == "app_welcome" and Decimal(str(row.get("discount_amount") or 0)) > 0
             for row in ((order.checkout_snapshot or {}).get("benefits") or {}).get("applications", [])
         ) else {}),
-        order_fields=_checkout_lead_fields(order, address_str),
+        order_fields=order_fields,
     )
     order.amocrm_lead_id = int(lead["id"])
     await session.flush()
@@ -379,8 +513,12 @@ async def _move_lead_to_payment_result_status(session: AsyncSession, order: Orde
 
 async def apply_amocrm_status_update(session: AsyncSession, *, order: Order, status_id: int) -> Order:
     await session.execute(select(Order.id).where(Order.id == order.id).with_for_update())
-    await session.refresh(order, attribute_names=["is_paid", "is_canceled", "is_shipped", "payment_status", "payment_provider", "status", "delivery_created_at"])
+    await session.refresh(order, attribute_names=["is_paid", "is_canceled", "is_shipped", "payment_status", "payment_provider", "payment_method", "status", "delivery_created_at", "checkout_snapshot", "grand_total", "currency"])
     if order.payment_status == "refunded" and status_id in amocrm_client.PAID_STATUS_IDS:
+        return order
+    direct = direct_zero_checkout(order)
+    if direct and order.payment_method == "sbp" and not order.is_paid and status_id in amocrm_client.PAID_STATUS_IDS:
+        # Only the verified gateway receipt may trigger paid/fulfillment effects for a QR.
         return order
     previous_status = order.status
     patch = _order_state_patch_for_amocrm_status(status_id)
@@ -417,7 +555,8 @@ async def apply_amocrm_status_update(session: AsyncSession, *, order: Order, sta
     if refreshed_order is None: raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to reload order after amoCRM update")
     if status_id in amocrm_client.PAID_STATUS_IDS:
         await sync_moysklad_customerorder_state(refreshed_order, state_name=MOY_SKLAD_STATE_INVOICE_PAID)
-        await sync_moysklad_invoiceout_state(refreshed_order, state_name=MOY_SKLAD_INVOICEOUT_STATE_PAID)
+        if not direct:
+            await sync_moysklad_invoiceout_state(refreshed_order, state_name=MOY_SKLAD_INVOICEOUT_STATE_PAID)
         await sync_paid_order_referral_to_app_safe(session, order=refreshed_order)
     elif refreshed_order.is_canceled:
         user = await session.get(User, refreshed_order.user_id)

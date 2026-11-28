@@ -71,31 +71,37 @@ function nodes(root) {
     return [root, ...(root.props ? nodes(root.props.children) : [])]
 }
 
-function mount(t, page, { guest = false, platform = "ios", params = {}, status, createError, onPost,
-    orderFields, beforeCreate, readOrder, promoBinding, translate = identity } = {}) {
-    const calls = [], pushes = [], links = [], alerts = []
+function mount(t, page, { guest = false, platform = "ios", params = {}, status, createError, onPost, recoverOrder,
+    orderFields, beforeCreate, readOrder, promoBinding, pricing, trackChrome, translate = identity } = {}) {
+    const calls = [], pushes = [], links = [], alerts = [], budgets = []
     const { hooks, render, unmount } = screenHooks()
+    const form = screenHooks()
+    t.after(form.unmount)
     t.after(unmount)
     const appState = { currentState: "active" }
     const email = load("screens/checkout/guest-checkout-email.ts")
     const order = { ...draft, id: 42, order_number: "A42", checkout_snapshot: {}, payment_method: params.paymentMethod ?? "sbp", ...orderFields }
-    const create = async (kind, body) => {
+    const create = async (kind, body, timeoutMs) => {
+        budgets.push(timeoutMs)
         calls.push([kind, body])
-        if (createError) throw createError
+        const error = typeof createError === "function" ? createError() : createError
+        if (error) throw error
         await beforeCreate
-        return kind === "guest" ? { order } : order
+        const created = { ...order, payment_method: body.payment_method }
+        return kind === "guest" ? { order: created } : created
     }
     const api = load("services/api/payments.ts", {
         "@/services/api/request-deadline": load("services/api/request-deadline.ts"),
         "@/services/api/constants": { ENDPOINTS: { PAYMENTS: "/payments" } },
         "@/services/api/client": {
             ApiError,
-            apiGet: async (path, query) => { calls.push([path, query]); return status() },
+            apiGet: async (path, query, opts) => { budgets.push(opts.timeoutMs); calls.push([path, query]); return status() },
             apiPost: async (path, body) => { calls.push([path, body]); return onPost?.() },
         },
     })
     const native = Object.fromEntries(["ActivityIndicator", "Image", "Modal", "Pressable", "ScrollView", "Text", "TextInput", "View"].map(k => [k, k]))
     let footer, tree
+    const navigation = { setParams: patch => Object.assign(params, patch) }
     const mocks = {
         react: hooks,
         "react-native": { ...native, FlatList: "FlatList", useWindowDimensions: () => ({ width: 390 }),
@@ -105,22 +111,23 @@ function mount(t, page, { guest = false, platform = "ios", params = {}, status, 
             Animated: { Value: class { stopAnimation() {} setValue() {} interpolate() {} }, View: "AnimatedView", timing: () => ({ start: noop }) },
             Easing: { out: identity },
         },
-        "expo-router": { useLocalSearchParams: () => params, useFocusEffect: fn => hooks.useEffect(fn, [fn]),
+        "expo-router": { useLocalSearchParams: () => params, useNavigation: () => navigation, useFocusEffect: fn => hooks.useEffect(fn, [fn]),
             router: { push: route => pushes.push(route), replace: route => pushes.push(route), setParams: patch => Object.assign(params, patch) } },
         "expo-clipboard": {}, "lottie-react-native": "Lottie",
         "@react-native-picker/picker": { Picker: { Item: "Item" } },
         "react-native-safe-area-context": { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
         "@/constants/routes": { ROUTES: routes }, "@/constants/stickers": { STICKERS: { cherryCongrats: {}, orderHistoryEmpty: {} } },
-        "@/hooks/basket/use-basket": { useBasket: () => ({ basket }) },
+        "@/hooks/basket/use-basket": { useBasket: () => ({ basket: pricing?.basket ?? basket, reload: pricing?.reloadBasket }) },
         "@/hooks/basket/basket-store": { clearBasketSnapshot: noop },
-        "@/hooks/order-draft/use-order-draft": { useOrderDraft: () => ({ orderDraft: draft }) },
-        "@/providers/auth-provider": { useAuth: () => ({ isReady: true, isAuthenticated: !guest, acceptSession: noop }) },
+        "@/hooks/order-draft/use-order-draft": { useOrderDraft: () => ({ orderDraft: draft, reload: pricing?.reloadDraft }) },
+        "@/providers/auth-provider": { useAuth: () => ({ isReady: true, isAuthenticated: !guest, acceptSession: noop,
+            user: recoverOrder && !guest ? { id: 98 } : undefined }) },
         "@/providers/language-provider": { useLanguage: () => ({ t: translate, language: "ru" }) },
         "@/providers/theme-provider": { useTheme: () => ({ palette: {} }) },
         "@/hooks/use-theme-styles": { useThemeStyles: () => ({}) },
-        "@/components/templates/screen-template.hooks": { useApplyScreenTemplate: (_, chrome) => { footer = chrome?.slots?.footer } },
+        "@/components/templates/screen-template.hooks": { useApplyScreenTemplate: (_, chrome, enabled = true) => { if (enabled) footer = chrome?.slots?.footer } },
         "@/hooks/basket/use-basket-mutations": { useBasketMutations: () => ({}) },
-        "@/hooks/basket/use-order-benefits": { useOrderBenefits: () => ({ data: guest ? null : { stacked_discount_options: [] } }) },
+        "@/hooks/basket/use-order-benefits": { useOrderBenefits: () => ({ data: guest ? null : { stacked_discount_options: [], ...pricing?.quote } }) },
         "@/hooks/products/use-infinite-product-catalog": { useInfiniteProductCatalog: () => ({ products: [] }) },
         "@/hooks/recommendations/use-recommendations": { useRecommendations: () => ({ products: [] }) },
         "@/hooks/shared/use-async-data": { useAsyncData: () => ({ data: null, reload: noop }) },
@@ -128,8 +135,16 @@ function mount(t, page, { guest = false, platform = "ios", params = {}, status, 
         "@/screens/checkout/guest-checkout-email": email,
         "@/screens/checkout/use-checkout-recipient-selection": { useCheckoutRecipientSelection: (_, recipient) => ({ recipient }) },
         "@/services/api/client": { ApiError }, "@/services/api/payments": api,
-        "@/services/api/guest": { createGuestOrder: async body => create("guest", body), isGuestPhoneExistsError: () => false },
-        "@/services/api/orders": { createOrder: async body => create("member", body), getOrder: async () => readOrder?.() ?? order },
+        "@/services/api/guest": { createGuestOrder: async (body, ms) => create("guest", body, ms), isGuestPhoneExistsError: () => false },
+        "@/utils/uuid": load("utils/uuid.ts"),
+        "@/screens/payment/payment-qr-svg": load("screens/payment/payment-qr-svg.ts", { "qrcode-generator": { default: require("qrcode-generator") } }),
+        "react-native-svg": { SvgXml: "SvgXml" },
+        "@/services/api/orders": { createOrder: async (body, ms) => create("member", body, ms), getOrder: async () => readOrder?.() ?? order,
+            getOrderByRequest: async key => {
+                calls.push(["recover", key])
+                if (!recoverOrder) throw new Error("Not committed")
+                return recoverOrder(key, order)
+            } },
         "@/services/auth/session": { getAuthTokens: () => null },
         "@/services/guest-cart": { clearGuestCart: async () => {} },
         "@/services/notifications/startup-notices": { queueStartupNotice: noop },
@@ -163,22 +178,45 @@ function mount(t, page, { guest = false, platform = "ios", params = {}, status, 
             ? { data: profile, setData: update => { profile = update(profile) }, reload: noop }
             : { data: null, reload: noop } }
     }
+    let chromeWrites = 0
+    const chromeHooks = runtime => load("components/templates/screen-template.hooks.ts", {
+        react: { ...runtime, useLayoutEffect: runtime.useEffect },
+        "@/providers/screen-template-provider": { useScreenTemplate: () => ({ setScreenTemplate: noop }) },
+        "@/providers/screen-chrome-template-provider": { useScreenChromeTemplate: () => ({ setScreenChromeTemplate: publish }) },
+    })
+    function publish(template) { chromeWrites++; footer = template?.slots?.footer }
+    const formMocks = { ...mocks, react: form.hooks }
+    if (trackChrome) {
+        const styles = {}, benefits = { stacked_discount_options: [], cash_total: "59.75", welcome_balance_rubles: "100.00" }
+        formMocks["@/hooks/basket/use-order-benefits"] = { useOrderBenefits: () => ({ data: benefits }) }
+        formMocks["@/hooks/use-theme-styles"] = mocks["@/hooks/use-theme-styles"] = { useThemeStyles: () => styles }
+        mocks["@/hooks/order-draft/use-order-draft"] = { useOrderDraft: () => ({ orderDraft: draft, reload: async () => draft }) }
+        mocks["@/components/templates/screen-template.hooks"] = chromeHooks(hooks)
+        formMocks["@/components/templates/screen-template.hooks"] = chromeHooks(form.hooks)
+    }
+    const CheckoutForm = page === "checkout" && load("screens/checkout/checkout-screen.tsx", formMocks).default
     const screen = load(page === "history" ? "screens/profile/profile-history-screen.tsx"
-        : "screens/" + page + "/" + page + "-screen.tsx", mocks).default
+        : "screens/payment/payment-screen.tsx", mocks).default
     return {
-        render() { tree = render(screen) },
+        render() {
+            tree = render(() => screen({ CheckoutForm }))
+            const child = CheckoutForm && nodes(tree).find(n => n.type === CheckoutForm)
+            if (child) tree = form.render(() => CheckoutForm(child.props))
+        },
+        chromeWrites: () => chromeWrites,
         elements: () => nodes(tree),
         historyCard() {
             const list = nodes(tree).find(n => n.type === "FlatList")
             const card = list.props.renderItem({ item: list.props.data[0] }).props.children
             return nodes(render(() => card.type(card.props)))
         },
+        footer: () => nodes(footer),
         cta() {
             const buttons = nodes(footer).filter(n => n.props?.accessibilityRole === "button")
             assert.equal(buttons.length, 1, "one checkout footer action")
             return buttons[0].props
         },
-        calls, pushes, links, alerts, email, appState,
+        calls, pushes, links, alerts, email, appState, budgets,
     }
 }
 
@@ -197,9 +235,9 @@ test("applying a code directly in checkout binds before choosing payment or crea
     assert.deepEqual(app.pushes, [])
 })
 
-test("native checkout waits for the method alert, can be cancelled, and proceeds only once", t => {
+test("native checkout waits for the method alert, can be cancelled, and submits the selected method only once", async t => {
     for (const platform of ["android", "ios"]) for (const guest of [true, false]) {
-        const app = mount(t, "checkout", { guest, platform })
+        const app = mount(t, "checkout", { guest, platform, status: () => ({ order_id: 42, checkout_progress: "processing" }) })
         app.render()
         assert.equal(app.elements().some(n => n.props?.accessibilityRole === "radio"), false)
         assert.deepEqual(app.pushes, [])
@@ -239,20 +277,29 @@ test("native checkout waits for the method alert, can be cancelled, and proceeds
         button.onPress()
         button.onPress()
         app.cta().onPress()
-        assert.deepEqual(app.pushes, [{ pathname: routes.payment, params: { paymentMethod: method } }])
-        assert.equal(app.email.getGuestCheckoutEmail(), guest ? "buyer@example.test" : "")
+        await tick()
+        app.render()
+        assert.deepEqual(app.pushes, [])
+        assert.deepEqual(app.calls.map(([path]) => path), [guest ? "guest" : "member", "/payments/status"])
+        assert.equal(app.calls[0][1].payment_method, method)
+        assert.equal(app.cta().disabled, true)
+        assert.ok(app.elements().includes("checkout.positionsTitle"))
     }
 })
 
-test("web checkout keeps an inline method selector", t => {
-    const app = mount(t, "checkout", { platform: "web" })
+test("web checkout keeps an inline method selector", async t => {
+    const app = mount(t, "checkout", { platform: "web", status: () => ({ order_id: 42, checkout_progress: "processing" }) })
     app.render()
     const radios = app.elements().filter(n => n.props?.accessibilityRole === "radio")
     assert.equal(radios.length, 2)
     radios[1].props.onPress()
     app.render()
     app.cta().onPress()
-    assert.deepEqual(app.pushes, [{ pathname: routes.payment, params: { paymentMethod: "later" } }])
+    await tick()
+    app.render()
+    assert.deepEqual(app.pushes, [])
+    assert.equal(app.calls[0][1].payment_method, "later")
+    assert.equal(app.cta().accessibilityLabel, "payment.processingOrder")
     assert.deepEqual(app.alerts, [])
 })
 
@@ -272,6 +319,7 @@ test("new checkout schedules work on order creation; background/foreground recov
         assert.equal(app.calls[0][0], guest ? "guest" : "member")
         const body = app.calls[0][1]
         assert.equal(body.automatic_checkout, true)
+        assert.ok(!Object.hasOwn(body, "expected_total_kopecks"), "legacy route has no displayed checkout quote")
         assert.equal(body.payment_method, method)
         if (guest) {
             assert.equal(body.buyer_email, "buyer@example.test")
@@ -280,18 +328,18 @@ test("new checkout schedules work on order creation; background/foreground recov
         }
         const query = { order_id: 42, automatic_checkout: true, accept_pending_amount: true }
         assert.deepEqual(app.calls.slice(1), [["/payments/status", query]])
-        assert.equal(app.cta().accessibilityLabel, "route.profileHistory")
+        assert.equal(app.cta().accessibilityLabel, "payment.processingOrder")
         app.appState.currentState = "background"
-        t.mock.timers.tick(30_000)
+        t.mock.timers.tick(4_000)
         await tick()
         assert.equal(app.calls.length, 2)
         app.appState.currentState = "active"
-        t.mock.timers.tick(30_000)
+        t.mock.timers.tick(4_000)
         await tick()
         app.render()
-        Object.assign(state, { checkout_progress: null, ms_reservation_confirmed: true, invoice_id: "ready",
+        Object.assign(state, { checkout_progress: null, status_code: "created", ms_reservation_confirmed: true, invoice_id: method === "sbp" ? "ready" : null,
             qr_url: method === "sbp" ? "https://example.test/pay" : null })
-        t.mock.timers.tick(30_000)
+        t.mock.timers.tick(4_000)
         await tick()
         app.render()
         assert.deepEqual(app.calls.slice(1), Array.from({ length: 3 }, () => ["/payments/status", query]))
@@ -304,7 +352,7 @@ test("new checkout schedules work on order creation; background/foreground recov
             app.cta().onPress()
             await tick()
             assert.deepEqual(app.links, [state.qr_url])
-            assert.ok(app.alerts.flat().includes("payment.bankLinkFailed"))
+            assert.ok(app.alerts.flat().includes("payment.linkOnlyFailed"))
         }
     }
 })
@@ -317,24 +365,32 @@ test("a fresh order is not submitted again even when the status read has no job 
     app.render()
     await tick()
     app.render()
-    t.mock.timers.tick(30_000)
+    t.mock.timers.tick(4_000)
     await tick()
     app.render()
     assert.deepEqual(app.calls.map(([path]) => path), ["member", "/payments/status", "/payments/status"])
     assert.ok(app.calls.slice(1).every(([, query]) => query.order_id === 42))
 })
 
-test("unknown create outcome directs the buyer to history without offering another submit", async t => {
+test("unknown member create outcome checks the request without offering another submit", async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] })
     const app = mount(t, "payment", { params: { paymentMethod: "sbp" }, createError: new TypeError("Disconnected") })
     app.render()
     await tick()
     app.render()
-    assert.ok(app.elements().includes("payment.checkHistoryOnDisconnect"))
+    await tick()
+    t.mock.timers.tick(20_000)
+    app.render()
+    await tick()
+    app.render()
+    assert.ok(app.elements().includes("payment.lostOrderReceipt"))
     assert.notEqual(app.cta().accessibilityLabel, "payment.retry")
     app.cta().onPress()
     await tick()
     app.render()
-    assert.deepEqual(app.calls.map(c => c[0]), ["member"])
+    assert.equal(app.calls[0][0], "member")
+    assert.ok(app.calls.slice(1).length >= 2)
+    assert.ok(app.calls.slice(1).every(c => c[0] === "recover" && c[1] === app.calls[0][1].checkout_request_id))
 })
 
 test("history adopts an old unscheduled draft once, but stored jobs, review and bank failures never auto-submit", async t => {
@@ -373,6 +429,7 @@ test("all three checkout dictionaries have distinct recovery guidance and no man
     for (const [index, lang] of ["ru", "en", "kz"].entries()) {
         assert.equal(translate("checkout.payCta", lang), ["Оформить", "Place order", "Тапсырыс беру"][index])
         for (const key of ["payment.checkoutReview", "payment.checkHistoryOnDisconnect", "payment.bankLinkFailed",
+            "payment.checkoutUnconfirmed", "payment.qrLoadFailed", "payment.linkOnlyFailed",
             "payment.pendingLaterTitle", "payment.pendingLaterMessage", "payment.tapToPayPlaceholder",
             "payment.settlementWaitingTimeout", "payment.invoiceStillPreparing", "payment.checkInvoice", "checkout.automaticBalanceHint"]) {
             const value = translate(key, lang)
@@ -395,29 +452,30 @@ const issue = {
 }
 const reason = issue.code + ": " + issue.message
 
-test("only a received order number unlocks history and the processing notification, even before the first status read", async t => {
+test("checkout keeps its form and one disabled indicator while create or status is outstanding", async t => {
     const receipt = deferred(), status = deferred()
-    const app = mount(t, "payment", {
-        params: { paymentMethod: "later" }, beforeCreate: receipt.promise, orderFields: { status_code: "processing" },
-        status: () => status.promise, translate: key => translate(key, "ru"),
+    const app = mount(t, "checkout", {
+        platform: "web", beforeCreate: receipt.promise, orderFields: { status_code: "processing" }, status: () => status.promise,
     })
-    const notice = "Заказ обрабатывается. Вы можете покинуть эту страницу. Мы отправим уведомление, когда обработка завершится."
     app.render()
+    const place = app.cta().onPress
+    place()
+    place()
     app.render()
+    assert.equal(app.cta().accessibilityLabel, "payment.processingOrder")
     assert.equal(app.cta().disabled, true)
-    assert.ok(!app.elements().includes(notice))
-    assert.ok(!app.elements().includes("#A42"))
+    assert.ok(app.elements().includes("checkout.positionsTitle"))
     receipt.resolve()
     await tick()
     app.render()
-    assert.ok(app.elements().includes("#A42"))
-    assert.ok(app.elements().includes(notice))
-    assert.equal(app.cta().disabled, false)
-    app.cta().onPress()
-    assert.deepEqual(app.pushes, [routes.profileHistory])
-    status.resolve({ order_id: 42, status_code: "processing", payment_status: "pending" })
+    assert.ok(app.elements().includes("checkout.positionsTitle"))
+    assert.ok(!app.elements().includes("profile.history.statusMessage.processing"))
+    assert.deepEqual(app.pushes, [])
+    status.resolve({ order_id: 42, status_code: "checkout_failed", checkout_issue: { ...issue, retrying: false } })
     await tick()
     app.render()
+    assert.ok(app.elements().includes("payment.checkoutReview"))
+    assert.equal(app.cta().accessibilityLabel, "route.profileHistory")
     assert.deepEqual(app.calls.map(c => c[0]), ["member", "/payments/status"])
 })
 
@@ -448,7 +506,7 @@ test("history cards keep the number, untruncated reason and code together in eve
     }
 })
 
-test("reopened processing orders only read status: transient failures and retries never post and terminal reasons persist", async t => {
+test("reopened processing orders only read status: transient failures and retries never post and a terminal rejection stops polling", async t => {
     t.mock.timers.enable({ apis: ["setTimeout"] })
     let read = 0
     const app = mount(t, "payment", {
@@ -466,16 +524,15 @@ test("reopened processing orders only read status: transient failures and retrie
     await tick()
     app.render()
     for (let i = 0; i < 2; i++) {
-        assert.ok(app.elements().includes("#A42"))
-        assert.ok(app.elements().includes(reason))
-        assert.ok(app.elements().includes("profile.history.statusMessage.processing"))
-        assert.equal(app.cta().accessibilityLabel, "route.profileHistory")
-        t.mock.timers.tick(30_000)
+        assert.ok(!app.elements().includes(reason))
+        assert.ok(!app.elements().includes("profile.history.statusMessage.processing"))
+        assert.equal(app.cta().accessibilityLabel, "payment.processingOrder")
+        t.mock.timers.tick(4_000)
         await tick()
         app.render()
     }
-    assert.ok(app.elements().includes(reason))
-    assert.ok(app.elements().includes("profile.history.statusMessage.checkout_failed"))
+    assert.ok(!app.elements().includes(reason))
+    assert.ok(app.elements().includes("payment.checkoutReview"))
     assert.ok(!app.elements().includes("profile.history.retryUntil"))
     assert.equal(app.cta().accessibilityLabel, "route.profileHistory")
     t.mock.timers.tick(3_600_000)
@@ -489,8 +546,10 @@ test("a completed status replaces stale processing and clears the reason without
         let state = "processing"
         const app = mount(t, "payment", {
             params: { orderId: "42" }, readOrder: () => ({ ...draft, id: 42, order_number: "A42", payment_method: "later",
-                status_code: state, checkout_issue: state === "processing" ? issue : null }),
+                status_code: state, payment_provider: state === "created" ? "manager" : null, payment_status: "pending",
+                checkout_issue: state === "processing" ? issue : null }),
             status: () => ({ order_id: 42, payment_method: "later", payment_status: "pending", can_retry: false,
+                ms_reservation_confirmed: state === "created",
                 ...(paymentHasStatusCode ? { status_code: state } : {}),
                 checkout_progress: state === "processing" ? "processing" : null, checkout_issue: state === "processing" ? issue : null }),
         })
@@ -499,9 +558,9 @@ test("a completed status replaces stale processing and clears the reason without
         app.render()
         await tick()
         app.render()
-        assert.ok(app.elements().includes(reason))
+        assert.ok(!app.elements().includes(reason))
         state = "created"
-        t.mock.timers.tick(30_000)
+        t.mock.timers.tick(4_000)
         await tick()
         app.render()
         assert.ok(app.elements().includes("profile.history.status.created"))
@@ -522,10 +581,9 @@ test("payment-only lifecycle markers prevent legacy adoption and bank retry, eve
         app.render()
         await tick()
         app.render()
-        assert.ok(app.elements().includes("#A42"))
-        assert.ok(app.elements().includes(reason))
+        assert.ok(!app.elements().includes(reason))
         assert.ok(!app.elements().includes("profile.history.status.created"))
-        assert.equal(app.cta().accessibilityLabel, "route.profileHistory")
+        assert.equal(app.cta().accessibilityLabel, code === "processing" ? "payment.processingOrder" : "route.profileHistory")
         assert.deepEqual(app.calls.map(c => c[0]), ["/payments/status"])
     }
 })
@@ -547,7 +605,7 @@ test("retry guidance uses the supplied cutoff, falls back to one hour, and disap
 test("a confirmed created order without an invoice is not adopted as an unscheduled draft", async t => {
     const app = mount(t, "payment", {
         params: { orderId: "42" }, orderFields: { status_code: "created", payment_method: "later" },
-        status: () => ({ order_id: 42, status_code: "created", payment_method: "later", payment_status: "pending" }),
+        status: () => ({ order_id: 42, status_code: "created", payment_method: "later", payment_status: "pending", ms_reservation_confirmed: true }),
     })
     app.render()
     await tick()
@@ -577,15 +635,349 @@ test("recovering a legacy status read can adopt once; losing the POST response n
     app.render()
     await tick()
     app.render()
-    for (let poll = 0; poll < 3; poll++) {
-        t.mock.timers.tick(30_000)
+    for (const delay of [3_000, 6_000, 7_000]) {
+        t.mock.timers.tick(delay)
         await tick()
         app.render()
     }
     assert.deepEqual(app.calls.map(c => c[0]), ["/payments/status", "/payments/status", "/payments/create",
         "/payments/status", "/payments/status"])
     assert.deepEqual(app.calls[2][1], { order_id: 42, payment_method: "sbp", automatic_checkout: true })
+    assert.equal(app.cta().accessibilityLabel, "payment.processingOrder")
+})
+
+test("Android checkout with delivery, recipient and welcome settles chrome context renders before and after submit", async t => {
+    const first = deferred()
+    const app = mount(t, "checkout", { trackChrome: true, platform: "android", status: () => first.promise })
+    function settleChrome() {
+        // Publishing a footer rerenders both context consumers, just as the provider does.
+        for (let render = 0; render < 8; render++) {
+            const before = app.chromeWrites()
+            app.render()
+            if (before === app.chromeWrites()) return
+        }
+        assert.fail("checkout continuously republishes its own chrome")
+    }
+    settleChrome()
+    assert.equal(app.cta().accessibilityLabel, "checkout.payCta")
+    app.cta().onPress()
+    app.alerts[0][2][2].onPress()
+    await tick()
+    settleChrome()
+    assert.equal(app.cta().disabled, true)
+    first.resolve({ order_id: 42, payment_method: "sbp", qr_url: "https://qr.nspk.ru/test" })
+    await tick()
+    settleChrome()
+    assert.equal(app.cta().accessibilityLabel, "payment.tapToPayPlaceholder")
+    app.cta().onPress()
+    await tick()
+    assert.deepEqual(app.links, ["https://qr.nspk.ru/test"])
+})
+
+test("native confirmation pins precisely the displayed quote even if prices change while the alert is open", async t => {
+    const pricing = { quote: { cash_total: "93.47" } }
+    const app = mount(t, "checkout", { pricing, status: () => ({ order_id: 42, checkout_progress: "processing" }) })
+    app.render()
+    app.cta().onPress()
+    assert.equal(app.alerts[0][1], "93.47")
+    pricing.quote.cash_total = "101.10"
+    app.render()
+    app.alerts[0][2][2].onPress()
+    await tick()
+    assert.equal(app.calls[0][1].expected_total_kopecks, 9347)
+})
+
+test("a changed total refreshes the correct source; only a new confirmation submits the new price", async t => {
+    for (const source of ["guest", "basket", "draft"]) {
+        const guest = source === "guest"
+        let rejected = false, refreshes = 0
+        const pricing = { quote: { cash_total: "99.05" }, basket: { ...basket, grand_total: "99.05" } }
+        pricing[source === "draft" ? "reloadDraft" : "reloadBasket"] = async () => {
+            refreshes++
+            pricing.quote = { cash_total: "103.52" }
+            pricing.basket = { ...pricing.basket, grand_total: "103.52" }
+            return source === "draft" ? draft : pricing.basket
+        }
+        const app = mount(t, "checkout", { guest, platform: "web", pricing,
+            params: source === "draft" ? { draftId: "11" } : {},
+            createError: () => {
+                if (rejected) return null
+                rejected = true
+                return Object.assign(new ApiError("changed"), { status: 409, body: { detail: { code: "checkout_total_changed" } } })
+            },
+            status: () => ({ order_id: 42, checkout_progress: "processing" }),
+        })
+        app.render()
+        if (guest) {
+            app.elements().find(n => n.props?.accessibilityLabel === "payment.recoveryEmail").props.onChangeText("buyer@example.test")
+            app.render()
+        }
+        app.cta().onPress()
+        app.render()
+        await tick()
+        app.render()
+        assert.equal(refreshes, 1)
+        assert.deepEqual(app.calls.map(c => c[0]), [guest ? "guest" : "member"])
+        assert.equal(app.calls[0][1].expected_total_kopecks, 9905)
+        assert.ok(app.footer().includes("checkout.reviewChangedTotal"))
+        assert.ok(app.footer().includes("103.52"))
+        assert.equal(app.cta().disabled, false)
+        app.cta().onPress()
+        await tick()
+        app.render()
+        assert.deepEqual(app.calls.map(c => c[0]), [guest ? "guest" : "member", guest ? "guest" : "member", "/payments/status"])
+        assert.equal(app.calls[1][1].expected_total_kopecks, 10352)
+    }
+})
+
+test("an authoritative conflict total can be confirmed even before the delivery preview catches up", async t => {
+    let attempts = 0
+    const app = mount(t, "checkout", { platform: "web",
+        pricing: { quote: { cash_total: "120.50" }, reloadBasket: async () => basket },
+        createError: () => ++attempts === 1 ? Object.assign(new ApiError("changed"), {
+            status: 409, body: { detail: { code: "checkout_total_changed", total_kopecks: 12575 } },
+        }) : null,
+        status: () => ({ order_id: 42, checkout_progress: "processing" }),
+    })
+    app.render()
+    app.cta().onPress()
+    await tick()
+    app.render()
+    assert.deepEqual(app.calls.map(c => c[0]), ["member"])
+    assert.ok(app.footer().includes("125.75"))
+    assert.ok(!app.footer().includes("checkout.deliveryCostLabel"))
+    app.cta().onPress()
+    await tick()
+    assert.deepEqual(app.calls.filter(c => c[0] === "member").map(c => c[1].expected_total_kopecks), [12050, 12575])
+})
+
+test("after a price conflict a stale or failed refresh can only refresh, never submit", async t => {
+    let reloads = 0
+    const app = mount(t, "checkout", { platform: "web", pricing: {
+        quote: { cash_total: "0.00" }, reloadBasket: async () => ++reloads === 1 ? null : basket,
+    }, createError: Object.assign(new ApiError("changed"), { status: 409, body: { detail: { code: "checkout_total_changed" } } }) })
+    app.render()
+    app.cta().onPress()
+    app.render()
+    await tick()
+    app.render()
+    assert.equal(app.calls[0][1].expected_total_kopecks, 0)
+    for (let i = 0; i < 2; i++) {
+        assert.equal(app.cta().accessibilityLabel, "checkout.refreshTotal")
+        app.cta().onPress()
+        await tick()
+        app.render()
+    }
+    assert.equal(reloads, 3)
+    assert.deepEqual(app.calls.map(c => c[0]), ["member"])
+})
+
+test("checkout leaves its form only for a bank link or a verified manager handoff", async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] })
+    for (const method of ["sbp", "later"]) {
+        let ready = false
+        const app = mount(t, "checkout", { platform: "web", status: () => ({
+            order_id: 42, payment_status: "pending", payment_method: method,
+            invoice_id: method === "sbp" ? "bank" : null, ms_reservation_confirmed: true,
+            status_code: ready ? "created" : undefined, amount_rubles: null,
+            qr_url: ready && method === "sbp" ? "https://qr.nspk.ru/test" : null,
+        }) })
+        app.render()
+        app.elements().filter(n => n.props?.accessibilityRole === "radio")[Number(method === "later")].props.onPress()
+        app.render()
+        app.cta().onPress()
+        await tick()
+        app.render()
+        assert.equal(app.cta().disabled, true)
+        assert.ok(app.elements().includes("checkout.positionsTitle"))
+        assert.ok(!app.elements().includes("payment.pendingLaterTitle"))
+        ready = true
+        t.mock.timers.tick(3_000)
+        await tick()
+        app.render()
+        assert.equal(app.cta().accessibilityLabel, method === "sbp" ? "payment.tapToPayPlaceholder" : "route.profileHistory")
+        assert.equal(app.elements().includes("payment.pendingLaterTitle"), method === "later")
+        assert.ok(!app.elements().includes("checkout.grandTotalLabel"))
+        assert.deepEqual(app.calls.map(c => c[0]), ["member", "/payments/status", "/payments/status"])
+    }
+})
+
+test("an SBP checkout handed to a manager ends without a QR, payable amount or second checkout", async t => {
+    const app = mount(t, "checkout", { platform: "web", status: () => ({
+        order_id: 42, payment_status: "pending", payment_method: "later", manager_review: true,
+        ms_reservation_confirmed: true, status_code: "created", amount_rubles: null, invoice_id: null,
+    }) })
+    app.render()
+    app.elements().filter(n => n.props?.accessibilityRole === "radio")[0].props.onPress()
+    app.render()
+    app.cta().onPress()
+    await tick()
+    app.render()
+    assert.equal(app.calls[0][1].payment_method, "sbp")
+    assert.deepEqual(app.calls.map(c => c[0]), ["member", "/payments/status"])
+    assert.ok(app.elements().includes("payment.managerBalanceReview"))
+    assert.ok(!app.elements().includes("checkout.grandTotalLabel"))
     assert.equal(app.cta().accessibilityLabel, "route.profileHistory")
+})
+
+test("one deadline includes creation and a stalled status read; checking again recovers only the saved order", async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] })
+    const receipt = deferred(), firstRead = deferred()
+    const params = {}
+    let reads = 0
+    const app = mount(t, "checkout", { platform: "web", params, beforeCreate: receipt.promise,
+        status: () => ++reads === 1 ? firstRead.promise : {
+            order_id: 42, payment_method: "sbp", invoice_id: "bank", qr_url: "https://example.test/pay",
+        } })
+    app.render()
+    app.cta().onPress()
+    app.render()
+    t.mock.timers.tick(12_000)
+    receipt.resolve()
+    await tick()
+    app.render()
+    assert.equal(params.orderId, "42")
+    assert.deepEqual(app.budgets, [20_000, 8_000])
+    t.mock.timers.tick(8_000)
+    app.render()
+    assert.ok(app.elements().includes("payment.settlementWaitingTimeout"))
+    assert.equal(app.cta().accessibilityLabel, "payment.checkInvoice")
+    firstRead.resolve({ order_id: 42, is_paid: true })
+    await tick()
+    app.render()
+    assert.ok(!app.elements().includes("payment.successTitle"))
+    t.mock.timers.tick(90_000)
+    assert.equal(reads, 1)
+    app.cta().onPress()
+    app.render()
+    await tick()
+    app.render()
+    assert.equal(app.cta().accessibilityLabel, "payment.tapToPayPlaceholder")
+    assert.deepEqual(app.calls.map(c => c[0]), ["member", "/payments/status", "/payments/status"])
+})
+
+test("lost member receipt resolves the original order by request ID, without another create", async t => {
+    const params = {}
+    const app = mount(t, "checkout", { platform: "web", params, createError: new TypeError("Offline"),
+        recoverOrder: (key, stored) => {
+            assert.equal(key, app.calls[0][1].checkout_request_id)
+            return { ...stored, user_id: 98 }
+        },
+        status: () => ({ order_id: 42, is_paid: false, payment_method: "sbp", payment_status: "pending",
+            invoice_id: "bank", qr_url: "https://example.test/pay", status_code: "invoice_sent" }),
+    })
+    app.render()
+    app.cta().onPress()
+    for (let i = 0; i < 6; i++) { await tick(); app.render() }
+    assert.equal(params.orderId, "42")
+    assert.equal(app.cta().accessibilityLabel, "payment.tapToPayPlaceholder")
+    assert.ok(app.elements().some(n => n.props?.testID === "sbp-local-qr"))
+    assert.deepEqual(app.calls.map(c => c[0]), ["member", "recover", "/payments/status"])
+})
+
+test("an order still committing after a disconnect is recovered automatically with reads only", async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] })
+    const params = {}
+    let lookups = 0
+    const app = mount(t, "checkout", { platform: "web", params, createError: new TypeError("offline"),
+        recoverOrder: (_, stored) => {
+            if (++lookups === 1) throw Object.assign(new ApiError("not committed yet"), { status: 404 })
+            return { ...stored, user_id: 98 }
+        },
+        status: () => ({ order_id: 42, payment_method: "sbp", invoice_id: "bank", payment_status: "pending",
+            qr_url: "https://example.test/pay", status_code: "invoice_sent" }),
+    })
+    app.render()
+    app.cta().onPress()
+    for (let i = 0; i < 3; i++) { await tick(); app.render() }
+    assert.ok(app.elements().includes("checkout.positionsTitle"))
+    assert.equal(lookups, 1)
+    t.mock.timers.tick(750)
+    for (let i = 0; i < 6; i++) { await tick(); app.render() }
+    assert.equal(params.orderId, "42")
+    assert.equal(app.cta().accessibilityLabel, "payment.tapToPayPlaceholder")
+    assert.deepEqual(app.calls.map(c => c[0]), ["member", "recover", "recover", "/payments/status"])
+})
+
+test("request lookup neither recovers another user's order nor grants guest access", async t => {
+    const key = "23124fd4-1ed7-4631-9739-14fd58b2c73b"
+    for (const guest of [false, true]) {
+        const params = { requestId: key, submitted: "1" }
+        const app = mount(t, "checkout", { guest, params, recoverOrder: (_, stored) => ({ ...stored, user_id: 99 }) })
+        for (let i = 0; i < 4; i++) { app.render(); await tick() }
+        assert.equal(params.orderId, undefined)
+        assert.deepEqual(app.calls, guest ? [] : [["recover", key]])
+    }
+})
+
+test("unknown creation times out without replay, including on reload; a late receipt is recoverable", async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] })
+    const receipt = deferred(), params = {}
+    const app = mount(t, "checkout", { platform: "web", params, beforeCreate: receipt.promise,
+        status: () => assert.fail("no status read after timeout") })
+    app.render()
+    app.cta().onPress()
+    app.render()
+    t.mock.timers.tick(20_000)
+    app.render()
+    assert.ok(app.elements().includes("payment.lostOrderReceipt"))
+    const reopened = mount(t, "checkout", { params: { ...params } })
+    reopened.render()
+    reopened.render()
+    assert.ok(reopened.elements().includes("payment.lostOrderReceipt"))
+    assert.deepEqual(reopened.calls, [["recover", params.requestId]])
+    receipt.resolve()
+    await tick()
+    app.render()
+    assert.equal(params.orderId, "42")
+    assert.equal(app.cta().accessibilityLabel, "payment.checkInvoice")
+    assert.deepEqual(app.calls.map(c => c[0]), ["member", "recover"])
+
+    const saved = mount(t, "checkout", { params: { ...params }, status: () => ({
+        order_id: 42, payment_status: "draft", payment_method: "sbp",
+    }) })
+    saved.render()
+    await tick()
+    saved.render()
+    await tick()
+    saved.render()
+    assert.deepEqual(saved.calls.map(c => c[0]), ["/payments/status"])
+    t.mock.timers.tick(20_000)
+    await tick()
+    saved.render()
+    assert.ok(saved.elements().includes("payment.settlementWaitingTimeout"))
+    assert.ok(saved.calls.every(([path, query]) => path === "/payments/status" && query.order_id === 42))
+})
+
+test("a broken image without a payment link gives a failure, and an expired QR stops being payable", async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] })
+    for (const broken of [true, false]) {
+        const app = mount(t, "payment", { params: { orderId: "42", submitted: "1" }, status: () => ({
+            order_id: 42, payment_method: "sbp", payment_status: "pending", invoice_id: "bank",
+            expires_at: new Date(Date.now() + 1_000).toISOString(),
+            qr_image: "https://example.test/media/qr.png", qr_url: broken ? null : "https://example.test/pay",
+        }) })
+        app.render()
+        await tick()
+        app.render()
+        await tick()
+        app.render()
+        const image = app.elements().find(n => n.type === "Image" && n.props.onError)
+        assert.ok(image)
+        if (broken) {
+            image.props.onError()
+            app.render()
+            assert.ok(app.elements().includes("payment.qrLoadFailed"))
+        } else {
+            const open = app.cta().onPress
+            t.mock.timers.tick(1_000)
+            open()
+            app.render()
+            assert.deepEqual(app.links, [])
+            assert.ok(!app.elements().some(n => n.props?.source?.uri === "https://example.test/media/qr.png"))
+        }
+        assert.deepEqual(app.calls.map(c => c[0]), ["/payments/status"])
+    }
 })
 
 test("legacy preparing is localized in history without displaying an unconfirmed total", t => {

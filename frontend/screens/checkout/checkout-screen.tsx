@@ -28,14 +28,14 @@ import {
     setSelectedDeliveryAddress,
 } from "@/hooks/delivery/delivery-address-selection-store"
 import { clearBasketSnapshot, setBasketSnapshot } from "@/hooks/basket/basket-store"
-import { useBasket } from "@/hooks/basket/use-basket"
+import type { useBasket } from "@/hooks/basket/use-basket"
 import { useOrderBenefits } from "@/hooks/basket/use-order-benefits"
 import { setBasketDraftEditingId } from "@/hooks/basket/basket-draft-editing-store"
 import { useBasketMutations } from "@/hooks/basket/use-basket-mutations"
 import { setSelectedDeliveryCountry } from "@/hooks/delivery/delivery-country-selection-store"
 import { setSelectedDeliveryPoint } from "@/hooks/delivery/delivery-point-selection-store"
 import { setOrderDraftSnapshot } from "@/hooks/order-draft/order-draft-store"
-import { useOrderDraft } from "@/hooks/order-draft/use-order-draft"
+import type { useOrderDraft } from "@/hooks/order-draft/use-order-draft"
 import { useInfiniteProductCatalog } from "@/hooks/products/use-infinite-product-catalog"
 import { useRecommendations } from "@/hooks/recommendations/use-recommendations"
 import { useAsyncData } from "@/hooks/shared/use-async-data"
@@ -66,8 +66,8 @@ import {
     buildAvailableAddresses,
     calculateDeliveryForSavedAddress,
     buildAvailableRecipients,
-    buildCheckoutDraftFromBasket,
     buildDraftPayloadFromOrderDraft,
+    checkoutTotalKopecks,
     createEmptyRecipientForm,
     formatMoney,
     recipientPickerLabel,
@@ -105,12 +105,30 @@ import { formatAppliedDiscount } from "@/utils/discount-display"
 import { getQuotedItemPrice } from "@/utils/quoted-item-price"
 import { CheckoutAddressPicker } from "@/screens/checkout/checkout-address-picker"
 
+type RejectedQuote = { rejected?: number; preview?: number; serverTotal?: number; scope: string }
+
 const radioStyles = StyleSheet.create({
     ring: { width: 22, height: 22, borderRadius: 11, borderWidth: 1.5, alignItems: "center", justifyContent: "center" },
     dot: { width: 12, height: 12, borderRadius: 6 },
 })
 
-export default function CheckoutScreen() {
+export type CheckoutSelection = {
+    method: "sbp" | "later"
+    expectedTotalKopecks?: number
+    draft: OrderDraftRead
+    code: string | null
+    rewardMode: "cashback" | "promo"
+}
+
+export type CheckoutFormProps = {
+    busy: boolean
+    orderDraft: OrderDraftRead | null
+    basketSource: ReturnType<typeof useBasket>
+    draftSource: ReturnType<typeof useOrderDraft>
+    onSubmit: (selection: CheckoutSelection) => Promise<{ totalKopecks?: number } | void>
+}
+
+export default function CheckoutScreen({ busy, orderDraft, basketSource, draftSource, onSubmit }: CheckoutFormProps) {
     const contentStyles = useThemeStyles(createContentStyles)
     const checkoutScreenStyles = useThemeStyles(createCheckoutScreenStyles)
     const { palette } = useTheme()
@@ -126,16 +144,12 @@ export default function CheckoutScreen() {
     const params = useLocalSearchParams<{ code?: string | string[], draftId?: string | string[] }>()
     const draftId = parseDraftId(params.draftId)
     const routePromoCode = normalizeTextInputValue((Array.isArray(params.code) ? params.code[0] : params.code) ?? "")
-    const { basket, error: basketLoadError, loading: basketLoading, reload: reloadBasket } = useBasket()
+    const { basket, error: basketLoadError, loading: basketLoading, reload: reloadBasket } = basketSource
     const { error: basketError, restoreDraft, updating: isRestoringDraft } = useBasketMutations()
     const isBasketCheckout = draftId === null
     const needsBuyerEmail = !isAuthenticated && isBasketCheckout
     const invalidBuyerEmail = showEmailError && !isValidEmail(buyerEmail)
-    const { orderDraft: savedOrderDraft, error, loading, reload } = useOrderDraft(draftId)
-    const orderDraft = useMemo(
-        () => (isBasketCheckout && basket ? buildCheckoutDraftFromBasket(basket) : savedOrderDraft),
-        [basket, isBasketCheckout, savedOrderDraft],
-    )
+    const { error, loading, reload } = draftSource
     const recommendationsSurface = isBasketCheckout ? "cart" : "draft"
     const recommendationsDraftId = isBasketCheckout ? null : orderDraft?.id ?? null
     const shouldLoadRecommendations = Boolean(
@@ -288,10 +302,15 @@ export default function CheckoutScreen() {
     const hasUnappliedPromoCode = Boolean(isAuthenticated && !programLocked && !hasAttachedPromoCode && normalizedPromoCode && normalizedPromoCode !== appliedPromoCode)
     const isPromoRewardReady = programLocked || !normalizedPromoCode || hasAttachedPromoCode || Boolean(appliedPromoCode)
     const activeEnteredPromoCode = !programLocked && !hasAttachedPromoCode ? appliedPromoCode : null
+    const [quoteRevision, setQuoteRevision] = useState(0)
+    const [priceReview, setPriceReview] = useState<(RejectedQuote & {
+        state: "refreshing" | "failed" | "ready"
+    }) | null>(null)
+    const refreshingPrice = useRef(false)
     const quoteSource = { use_basket: isBasketCheckout, draft_id: isBasketCheckout ? null : orderDraft?.id }
     const needsQuote = Boolean(orderDraft?.items.length && isAuthenticated)
     const { data: benefitCheck, error: quoteError, reload: reloadQuote } = useOrderBenefits(
-        [user?.id, milestones?.programRevision, attachedPromoCode, orderDraft?.id, orderDraft?.delivery_total, orderDraft?.currency,
+        [quoteRevision, user?.id, milestones?.programRevision, attachedPromoCode, orderDraft?.id, orderDraft?.delivery_total, orderDraft?.currency,
             orderDraft?.items.map(item => [item.variant_id, item.quantity, item.line_total])],
         needsQuote && referralProfile !== null,
         { ...quoteSource, code: activeEnteredPromoCode, reward_mode: activeEnteredPromoCode ? "order_referral" : undefined },
@@ -299,7 +318,7 @@ export default function CheckoutScreen() {
     const rewardMode = benefitCheck?.reward_mode
     const pricingError = needsQuote && (referralError || quoteError)
     const waitingForPricing = needsQuote && !pricingError && !benefitCheck
-    const waitingForCheckout = !isReady || waitingForPricing || Boolean(orderDraft && optionsLoading && !checkoutOptions)
+    const waitingForCheckout = !busy && (!isReady || waitingForPricing || Boolean(orderDraft && optionsLoading && !checkoutOptions))
 
     useEffect(() => {
         if (!routePromoCode || appliedRoutePromoCodeRef.current === routePromoCode) {
@@ -310,6 +329,10 @@ export default function CheckoutScreen() {
         setPromoCode(routePromoCode)
         setAppliedPromoCode(routePromoCode)
     }, [routePromoCode])
+
+    useEffect(() => {
+        if (!busy) navigating.current = false
+    }, [busy])
 
     useFocusEffect(
         useCallback(() => {
@@ -345,16 +368,31 @@ export default function CheckoutScreen() {
     const basketSubtotal = orderDraft
         ? formatMoney(Number(orderDraft.basket_subtotal), orderDraft.currency)
         : null
-    const grandTotal = orderDraft
-        ? formatMoney(
-            benefitCheck
-                ? (benefitCheck.cash_total != null
-                    ? Number(benefitCheck.cash_total)
-                    : Number(benefitCheck.total_after_discounts) + Number(orderDraft.delivery_total))
-                : Number(orderDraft.grand_total),
-            orderDraft.currency,
-        )
-        : null
+    const preview = checkoutTotalKopecks(orderDraft, needsQuote, benefitCheck)
+    const quoteScope = JSON.stringify([user?.id, orderDraft?.id, orderDraft?.currency, orderDraft?.delivery_address,
+        orderDraft?.items.map(item => [item.variant_id, item.quantity]), attachedPromoCode, activeEnteredPromoCode, rewardMode])
+    // A tariff recalculated by order creation can be newer than the basket preview.
+    const serverTotal = priceReview?.state === "ready" && priceReview.scope === quoteScope && priceReview.preview === preview
+        ? priceReview.serverTotal : undefined
+    const expectedTotalKopecks = serverTotal ?? preview
+    const breakdownMatches = serverTotal === undefined || serverTotal === preview
+    const grandTotal = expectedTotalKopecks === undefined ? null : formatMoney(expectedTotalKopecks / 100, orderDraft?.currency)
+    const needsPriceRefresh = priceReview && (priceReview.state === "failed" || expectedTotalKopecks === undefined ||
+        (priceReview.scope === quoteScope && expectedTotalKopecks === priceReview.rejected))
+    const refreshPrice = useCallback(async (quote: RejectedQuote) => {
+        if (refreshingPrice.current) return
+        refreshingPrice.current = true
+        setPriceReview({ ...quote, state: "refreshing" })
+        try {
+            const fresh = await (isBasketCheckout ? reloadBasket() : reload())
+            if (fresh) setQuoteRevision(revision => revision + 1)
+            setPriceReview({ ...quote, state: fresh ? "ready" : "failed" })
+        } catch {
+            setPriceReview({ ...quote, state: "failed" })
+        } finally {
+            refreshingPrice.current = false
+        }
+    }, [isBasketCheckout, reloadBasket, reload])
     const activeAddressId = orderDraft?.delivery_address?.id
     const hasDeliveryAddress = Boolean(orderDraft?.delivery_address)
     const hasRecipient = Boolean(currentRecipient)
@@ -369,7 +407,8 @@ export default function CheckoutScreen() {
             : needsRecipientCorrection
                 ? recipientCorrectionLabel
                 : t("checkout.payCta")
-    const checkoutFooterCtaLabel = isCheckingPromoCode
+    const checkoutFooterCtaLabel = priceReview?.state === "refreshing" ? t("common.loading")
+        : needsPriceRefresh ? t("checkout.refreshTotal") : busy ? t("payment.processingOrder") : isCheckingPromoCode
         ? t("checkout.promoCodeChecking")
         : hasUnappliedPromoCode
             ? t("checkout.applyPromoCode")
@@ -377,7 +416,7 @@ export default function CheckoutScreen() {
                 ? t("checkout.enterPromoCode")
                 : paymentFooterCtaLabel
     const isCheckoutFooterCtaDisabled =
-        isCheckingPromoCode
+        busy || priceReview?.state === "refreshing" || isCheckingPromoCode
         || isSavingRecipient
         || (!hasUnappliedPromoCode && !isPromoRewardReady)
     const [isUpdatingPositions, setIsUpdatingPositions] = useState(false)
@@ -411,7 +450,7 @@ export default function CheckoutScreen() {
         }
     }, [appliedPromoCode])
     const handlePressPay = useCallback(() => {
-        if (navigating.current || methodAlertOpen.current || !orderDraft || !hasDeliveryAddress || !hasRecipient || needsRecipientCorrection || waitingForCheckout || pricingError || optionsError) {
+        if (busy || navigating.current || methodAlertOpen.current || !orderDraft || !hasDeliveryAddress || !hasRecipient || needsRecipientCorrection || waitingForCheckout || pricingError || optionsError) {
             return
         }
         if (needsBuyerEmail && !isValidEmail(buyerEmail)) {
@@ -424,14 +463,12 @@ export default function CheckoutScreen() {
             navigating.current = true
             methodAlertOpen.current = false
             setGuestCheckoutEmail(needsBuyerEmail ? buyerEmail : "")
-            router.push({
-                pathname: ROUTES.payment,
-                params: {
-                    paymentMethod,
-                    ...(isBasketCheckout ? {} : { draftId: String(orderDraft.id) }),
-                    ...(activeEnteredPromoCode ? { code: activeEnteredPromoCode } : {}),
-                    ...(rewardMode ? { rewardMode } : {}),
-                },
+            void onSubmit({ method: paymentMethod, draft: orderDraft, code: activeEnteredPromoCode ?? null,
+                rewardMode: rewardMode === "promo" ? "promo" : "cashback", expectedTotalKopecks }).then(result => {
+                if (result) {
+                    navigating.current = false
+                    void refreshPrice({ scope: quoteScope, preview, rejected: expectedTotalKopecks, serverTotal: result.totalKopecks })
+                }
             })
         }
         if (Platform.OS === "web") {
@@ -440,12 +477,12 @@ export default function CheckoutScreen() {
         }
         methodAlertOpen.current = true
         const dismiss = () => { methodAlertOpen.current = false }
-        Alert.alert(t("checkout.paymentMethodTitle"), undefined, [
+        Alert.alert(t("checkout.paymentMethodTitle"), grandTotal ?? undefined, [
             { text: t("checkout.paymentMethodCancel"), style: "cancel", onPress: dismiss },
             { text: t("payment.methodLaterTitle"), onPress: () => proceed("later") },
             { text: t("payment.methodSbpTitle"), onPress: () => proceed("sbp") },
         ], { cancelable: true, onDismiss: dismiss })
-    }, [activeEnteredPromoCode, buyerEmail, hasDeliveryAddress, hasRecipient, isBasketCheckout, webMethod,
+    }, [activeEnteredPromoCode, buyerEmail, busy, expectedTotalKopecks, preview, quoteScope, grandTotal, hasDeliveryAddress, hasRecipient, onSubmit, refreshPrice, webMethod,
         needsBuyerEmail, needsRecipientCorrection, optionsError, orderDraft, pricingError, rewardMode, t, waitingForCheckout])
     const handleOpenPicker = useCallback((section: Exclude<ExpandedSection, null>) => {
         Keyboard.dismiss()
@@ -473,6 +510,11 @@ export default function CheckoutScreen() {
     }, [])
 
     const handleCheckoutFooterCtaPress = useCallback(() => {
+        if (busy || refreshingPrice.current) return
+        if (needsPriceRefresh && priceReview) {
+            void refreshPrice(priceReview)
+            return
+        }
         if (hasUnappliedPromoCode) {
             void handleApplyPromoCode()
             return
@@ -491,7 +533,7 @@ export default function CheckoutScreen() {
 
         handlePressPay()
     }, [
-        handleApplyPromoCode, handleOpenPicker, handleOpenRecipientEditor, handlePressPay,
+        busy, needsPriceRefresh, priceReview, refreshPrice, handleApplyPromoCode, handleOpenPicker, handleOpenRecipientEditor, handlePressPay,
         hasDeliveryAddress, hasRecipient, hasUnappliedPromoCode, isPromoRewardReady,
         isSavingRecipient, isSelfSelected, needsRecipientCorrection, orderDraft,
         selectedRecipientErrors, selectedRecipientForm,
@@ -511,8 +553,11 @@ export default function CheckoutScreen() {
         }
     }, [hasMoreRecommendationRail, loadMoreRecommendationRail, recommendationRailLoadingMore])
 
+    // Chrome is itself a context update. A new handler must not republish identical footer UI.
+    const footerPress = useRef(handleCheckoutFooterCtaPress)
+    footerPress.current = handleCheckoutFooterCtaPress
     const checkoutChromeTemplate = useMemo(() => {
-        if (!orderDraft || waitingForCheckout || pricingError || optionsError) {
+        if (!orderDraft || (!busy && (waitingForCheckout || pricingError || optionsError))) {
             return null
         }
 
@@ -521,20 +566,23 @@ export default function CheckoutScreen() {
             slots: {
                 footer: (
                     <View style={checkoutScreenStyles.footerActionStack}>
+                        {priceReview ? <Text accessibilityRole="alert" style={checkoutScreenStyles.totalLabelStrong}>
+                            {t(needsPriceRefresh && priceReview.state !== "refreshing" ? "checkout.totalNotUpdated" : "checkout.reviewChangedTotal")}
+                        </Text> : null}
                         <View style={checkoutScreenStyles.footerTotalsList}>
-                            {basketSubtotal ? (
+                            {breakdownMatches && basketSubtotal ? (
                                 <View style={checkoutScreenStyles.totalRow}>
                                     <Text style={checkoutScreenStyles.totalLabel}>{t("checkout.basketSubtotalLabel")}</Text>
                                     <Text style={checkoutScreenStyles.totalValue}>{basketSubtotal}</Text>
                                 </View>
                             ) : null}
-                            {deliveryCost ? (
+                            {breakdownMatches && deliveryCost ? (
                                 <View style={checkoutScreenStyles.totalRow}>
                                     <Text style={checkoutScreenStyles.totalLabel}>{t("checkout.deliveryCostLabel")}</Text>
                                     <Text style={checkoutScreenStyles.totalValue}>{deliveryCost}</Text>
                                 </View>
                             ) : null}
-                            {benefitCheck?.stacked_discount_options.filter(option => Number(option.applied_discount_amount) > 0).map((option) => (
+                            {breakdownMatches && benefitCheck?.stacked_discount_options.filter(option => Number(option.applied_discount_amount) > 0).map((option) => (
                                 <View
                                     key={`${option.source_kind}-${option.source_record_id ?? option.code ?? option.sequence}`}
                                     style={checkoutScreenStyles.totalRow}
@@ -558,21 +606,23 @@ export default function CheckoutScreen() {
                         <Pressable
                             accessibilityLabel={checkoutFooterCtaLabel}
                             accessibilityRole="button"
+                            accessibilityState={{ busy, disabled: isCheckoutFooterCtaDisabled }}
                             disabled={isCheckoutFooterCtaDisabled}
-                            onPress={handleCheckoutFooterCtaPress}
+                            onPress={() => footerPress.current()}
                             style={({ pressed }) => [
                                 checkoutScreenStyles.footerCtaButton,
                                 isCheckoutFooterCtaDisabled && checkoutScreenStyles.footerCtaButtonDisabled,
                                 pressed && !isCheckoutFooterCtaDisabled && checkoutScreenStyles.footerCtaButtonPressed,
                             ]}
                         >
+                            {busy ? <ActivityIndicator size="small" color={palette.primary} /> : null}
                             <Text
                                 style={[
                                     checkoutScreenStyles.footerCtaButtonText,
                                     isCheckoutFooterCtaDisabled && checkoutScreenStyles.footerCtaButtonTextDisabled,
                                 ]}
                             >
-                                {checkoutFooterCtaLabel}
+                                {busy ? t("checkout.payCta") : checkoutFooterCtaLabel}
                             </Text>
                         </Pressable>
                     </View>
@@ -581,15 +631,19 @@ export default function CheckoutScreen() {
         }
     }, [
         basketSubtotal,
+        breakdownMatches,
+        busy,
         benefitCheck,
         checkoutScreenStyles,
         checkoutFooterCtaLabel,
         deliveryCost,
         grandTotal,
-        handleCheckoutFooterCtaPress,
         isCheckoutFooterCtaDisabled,
         orderDraft,
         optionsError,
+        palette.primary,
+        needsPriceRefresh,
+        priceReview,
         pricingError,
         t,
         waitingForCheckout,
@@ -661,7 +715,7 @@ export default function CheckoutScreen() {
         )
     }
 
-    if ((checkoutError && !orderDraft) || pricingError || optionsError) {
+    if (!busy && ((checkoutError && !orderDraft) || pricingError || optionsError)) {
         return renderStateScreen(
             <>
                 <Text style={checkoutScreenStyles.sectionTitle}>{t("checkout.loadFailedTitle")}</Text>

@@ -23,6 +23,15 @@ from src.database.limits import (
 from src.database.mixins import IdPkMixin, TimestampMixin
 
 
+class OrderCheckoutRequest(Base):
+    __tablename__ = "order_checkout_requests"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), unique=True)
+    terms: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
 class Order(Base, IdPkMixin, TimestampMixin):
     __tablename__ = "orders"
 

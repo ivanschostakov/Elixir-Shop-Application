@@ -27,19 +27,27 @@ def checkout(monkeypatch):
         return {"meta": {"type": kind, "href": f"https://ms.test/entity/{kind}/{key}", "mediaType": "application/json"}}
     line = SimpleNamespace(variant_id=1, product_name="Item", quantity=1, unit_price=Decimal(10), line_total=Decimal(10))
     buyer_row = SimpleNamespace(id=1, moysklad_counterparty_id=buyer)
-    order = SimpleNamespace(id=22, order_code="EP-TEST", items=[line], basket_subtotal=Decimal(10),
+    order = SimpleNamespace(id=22, user_id=1, currency="RUB", order_code="EP-TEST", items=[line], basket_subtotal=Decimal(10),
         grand_total=Decimal(10), delivery_total=Decimal(0), recipient=None, delivery_address=None,
         delivery_string=None, selected_delivery_payload={}, selected_delivery_service="CDEK", comment=None,
         checkout_snapshot={"order_export_version": 1, "ms_checkout_version": 2, "ms_buyer_at_checkout": str(buyer),
             "benefits": {"applications": []}, "stock_reservation": {"status": "held", "quantities": {"1": 1}}},
         payment_method="later", payment_provider="manager", is_canceled=False, created_at=datetime.now(timezone.utc),
+        is_shipped=False, is_paid=False, payment_invoice_id=None, payment_status="draft",
         amocrm_lead_id=None, moysklad_customerorder_id=None, moysklad_invoiceout_id=None)
     db = SimpleNamespace(execute=AsyncMock(), refresh=AsyncMock(), flush=AsyncMock(), commit=AsyncMock())
     state = SimpleNamespace(calls=[], posted=None, first_response=200, missing=False, invoice=False,
-        wrong_buyer=False, wrong_sum=False, reserve_ok=True, inline=True, linked_invoice_id=iid)
+        wrong_buyer=False, wrong_sum=False, reserve_ok=True, inline=True, linked_invoice_id=iid,
+        db=db, buyer=buyer_row, balance=0, app_invoice=None, lose_invoice_reply=False)
     def respond(request):
         path = request.url.path
         state.calls.append((request.method, path))
+        if path == f"/entity/counterparty/{buyer}":
+            from src.app.services.benefits.settlement import PROGRAM_ATTRIBUTE_ID
+            return httpx.Response(200, json={"id": str(buyer), "salesAmount": 0,
+                "attributes": [{"id": PROGRAM_ATTRIBUTE_ID, "value": {"name": "Бонусная"}}]})
+        if path == f"/report/counterparty/{buyer}":
+            return httpx.Response(200, json={"counterparty": {"id": str(buyer)}, "balance": state.balance})
         if path == f"/entity/currency/{sku}":
             return httpx.Response(200, json={"id":str(sku), "isoCode":"RUB", "code":"643"})
         if request.method == "POST" and path == "/entity/customerorder":
@@ -59,10 +67,21 @@ def checkout(monkeypatch):
             "attributes": [], "customerOrder": ref("customerorder", oid), "agent": ref("counterparty", buyer),
             "organization": ref("organization", org)}
         invoice["meta"]["href"] += "?expand=state"
+        if path == "/entity/invoiceout":
+            if request.method == "GET":
+                return httpx.Response(200, json={"rows": [state.app_invoice] if state.app_invoice else []})
+            assert not state.app_invoice and order.checkout_snapshot["ms_invoice_post_status"] == "submitted"
+            state.app_invoice = {**invoice, **json.loads(request.content)}
+            state.invoice = True
+            if state.lose_invoice_reply:
+                raise httpx.ReadTimeout("lost invoice response", request=request)
+            return httpx.Response(200, json=state.app_invoice)
+        invoice = state.app_invoice or invoice
         if path == f"/entity/invoiceout/{iid}":
             return httpx.Response(200, json=invoice)
         assert path == f"/entity/customerorder/{oid}"
-        data = {**state.posted, "rate": invoice["rate"], "payedSum": 0, "invoicesOut": [invoice if state.inline else ref("invoiceout", iid)] if state.invoice else []}
+        data = {**state.posted, "rate": invoice["rate"], "payedSum": 0, "shippedSum": 0,
+            "invoicesOut": [invoice if state.inline else ref("invoiceout", iid)] if state.invoice else []}
         if request.url.params.get("fields") == "stock":
             for row in data["positions"]["rows"]:
                 row["stock"] = {"quantity": 4, "reserve": 1}
@@ -89,6 +108,130 @@ def checkout(monkeypatch):
     return state, order, export, client
 
 
+def set_owned(monkeypatch, state, order, *, zero):
+    import config
+    from src.integrations.moysklad.app_invoice import assign_invoice_channel
+    monkeypatch.setattr(config, "MOY_SKLAD_APP_INVOICE_CHANNEL_ID", str(UUID(int=10)))
+    snapshot = order.checkout_snapshot
+    snapshot["benefits"].update(use_bonus_rubles=zero, settlement_balance_rubles="0", stacked_discount_amount=0)
+    if zero:
+        snapshot["settlement_payment"] = {"version": 1, "mode": "automatic", "status": "awaiting_invoice",
+            "counterparty_id": str(state.buyer.moysklad_counterparty_id), "gross_rubles": "10",
+            "maximum_balance_rubles": "0", "requested_balance_rubles": None}
+    assign_invoice_channel(snapshot)
+    assert snapshot["app_invoice_channel_id"] == str(UUID(int=10))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("zero", [False, True])
+@pytest.mark.parametrize("scenario", ["later", "sbp", "wrong_purchase"])
+async def test_exclusive_channel_full_price_without_robot(monkeypatch, checkout, zero, scenario):
+    import config
+    from src.app.services.orders import payments, settlement_payment
+    state, order, export, ms = checkout
+    method = "later" if scenario == "later" else "sbp"
+    order.order_number, order.amocrm_lead_id = "test", 33
+    order.payment_method, order.payment_provider = method, None
+    set_owned(monkeypatch, state, order, zero=zero)
+    monkeypatch.setattr(config, "MOY_SKLAD_ORDER_SYNC_ENABLED", True)
+    monkeypatch.setattr(payments, "MOY_SKLAD_ORDER_SYNC_ENABLED", True)
+    monkeypatch.setattr("src.app.services.orders.crm.sync_settlement_amount_to_crm", AsyncMock())
+    monkeypatch.setattr("src.integrations.moysklad.client.get_moysklad_client", lambda: ms)
+    monkeypatch.setattr(settlement_payment, "get_moysklad_client", lambda: ms)
+    state.db.get = AsyncMock(return_value=state.buyer)
+    application = SimpleNamespace(calculation_snapshot={})
+    state.db.execute.return_value = SimpleNamespace(scalar_one=lambda: application)
+    await export()
+    await export()
+    assert state.calls.count(("POST", "/entity/invoiceout")) == 1
+    assert not any("processed" in a or a.get("value") is True for a in state.app_invoice["attributes"])
+    async def update(_, row, patch, **kwargs):
+        for key, value in patch.model_dump(exclude_unset=True).items():
+            setattr(row, key, value)
+        return row
+    monkeypatch.setattr(payments, "update_order", update)
+    if method == "later":
+        receipt = await payments._create_payment_for_order(state.db, order=order, request=None)
+        assert receipt["amount_rubles"] == 10 and not receipt["awaiting_settlement"] and not receipt["is_paid"]
+        assert receipt["payment_status"] == "pending" and order.payment_provider == "manager"
+    else:
+        from fastapi import Request
+        order.recipient = SimpleNamespace(name="Test", surname="Buyer", email="test@example.test")
+        request = Request({"type": "http", "scheme": "https", "server": ("example.test", 443), "headers": [],
+                           "path": "/", "query_string": b"", "client": ("127.0.0.1", 1)})
+        gateway = payments.intellectmoney
+        monkeypatch.setattr(gateway, "shop_id", "test")
+        monkeypatch.setattr(gateway, "create_invoice", AsyncMock(return_value={"InvoiceId": "gw-id"}))
+        monkeypatch.setattr(gateway, "get_purchase_info", AsyncMock(return_value={"Result": {
+            "Invoice": {"InvoiceId": "gw-id", "OrderId": order.order_number,
+                        "TotalAmount": {"Amount": "10.01" if scenario == "wrong_purchase" else "10.00",
+                                        "Currency": "RUB"}}, "Eshop": {"EshopId": "test"}}}))
+        qr = {"Result": {"PaymentStep": "Created", "Form3DS": '{"SbpQrCodeUrl":"https://example.test/pay"}'}}
+        monkeypatch.setattr(gateway, "sbp_payment", AsyncMock(return_value=qr))
+        monkeypatch.setattr(gateway, "get_bank_card_payment_state", AsyncMock(return_value=qr))
+        monkeypatch.setattr(payments, "_move_lead_to_pending_payment", AsyncMock(return_value=order))
+        monkeypatch.setattr(payments, "_record_invoice_sent", AsyncMock())
+        monkeypatch.setattr(payments, "_resolve_payment_qr_image", AsyncMock(return_value=None))
+        if scenario == "wrong_purchase":
+            for _ in range(2):
+                with pytest.raises(HTTPException):
+                    await payments._create_payment_for_order(state.db, order=order, request=request)
+            gateway.create_invoice.assert_awaited_once()
+            gateway.sbp_payment.assert_not_awaited()
+            assert not order.is_paid and order.payment_invoice_id == "gw-id"
+            await ms.aclose()
+            return
+        receipt = await payments._create_payment_for_order(state.db, order=order, request=request)
+        assert receipt["qr_url"] == "https://example.test/pay" and not receipt["is_paid"]
+        assert gateway.create_invoice.await_args.kwargs["amount_rub"] == Decimal("10.00")
+        gateway.get_purchase_info.assert_awaited_once_with(invoice_id="gw-id")
+        gateway.sbp_payment.assert_awaited_once()
+    if zero:
+        assert application.discount_amount == 0 and application.external_reference == str(order.moysklad_invoiceout_id)
+        assert state.calls.count(("GET", f"/report/counterparty/{state.buyer.moysklad_counterparty_id}")) >= 2
+    assert order.grand_total == Decimal(10)
+    await ms.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("case", ["balance_changed", "foreign_invoice", "late_invoice", "lost_response",
+                                  "lost_invisible", "balance_after_export"])
+async def test_exclusive_channel_never_replaces_or_reprices(monkeypatch, checkout, case):
+    from src.app.services.orders.settlement_payment import confirm_settlement_invoice
+    state, order, export, ms = checkout
+    set_owned(monkeypatch, state, order, zero=True)
+    state.balance = 1 if case == "balance_changed" else 0
+    state.invoice = case == "foreign_invoice"
+    state.lose_invoice_reply = case.startswith("lost")
+    if case == "late_invoice":
+        get = ms.get_customer_order
+        async def race(*args, **kwargs):
+            if kwargs.get("include_stock"):
+                state.invoice = True
+            return await get(*args, **kwargs)
+        monkeypatch.setattr(ms, "get_customer_order", race)
+    if case == "balance_after_export":
+        await export()
+        state.balance = 1
+        state.db.get = AsyncMock(return_value=state.buyer)
+        with pytest.raises(HTTPException, match="не совпадает"):
+            await confirm_settlement_invoice(state.db, order=order, client=ms)
+    else:
+        with pytest.raises((ValueError, HTTPException, httpx.ReadTimeout)):
+            await export()
+        assert not order.moysklad_invoiceout_id
+        if case == "lost_response":
+            await export()
+            assert order.moysklad_invoiceout_id
+        elif case == "lost_invisible":
+            state.app_invoice, state.invoice = None, False
+            with pytest.raises(HTTPException, match="reconciliation"):
+                await export()
+    assert state.calls.count(("POST", "/entity/invoiceout")) == int(case.startswith("lost") or case == "balance_after_export")
+    assert order.grand_total == Decimal(10) and order.checkout_snapshot["settlement_payment"]["status"] != "confirmed"
+    await ms.aclose()
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("method,invoice,inline,count", [
     ("later", False, False, 2), ("sbp", True, True, 2), ("sbp", True, False, 3)])
@@ -101,6 +244,28 @@ async def test_export_call_budget_and_optional_invoice(checkout, method, invoice
     assert state.calls[0] == ("POST", "/entity/customerorder")
     assert order.checkout_snapshot["stock_reservation"]["status"] == "exported"
     assert order.moysklad_invoiceout_id == (state.linked_invoice_id if invoice else None)
+    await client.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("lost", [False, True])
+async def test_standard_v2_sbp_issues_one_invoice_without_channel_or_robot(checkout, monkeypatch, lost):
+    import config
+    state, order, export, client = checkout
+    monkeypatch.setattr(config, "MOY_SKLAD_APP_INVOICE_CHANNEL_ID", None)
+    order.payment_method, order.payment_provider = "sbp", None
+    state.lose_invoice_reply = lost
+    assert not state.invoice and not order.checkout_snapshot.get("settlement_payment")
+    if lost:
+        with pytest.raises(httpx.ReadTimeout):
+            await export()
+        assert order.moysklad_invoiceout_id is None
+    await export()
+    await export()
+    assert order.moysklad_invoiceout_id == state.linked_invoice_id
+    assert state.calls.count(("POST", "/entity/customerorder")) == 1
+    assert state.calls.count(("POST", "/entity/invoiceout")) == 1
+    assert not any(path.startswith("/report") for _, path in state.calls)
     await client.aclose()
 
 
@@ -194,7 +359,9 @@ async def test_changed_order_never_acknowledged(checkout, change):
 @pytest.mark.anyio
 async def test_invoice_post_guard_survives_loss_of_response():
     db = SimpleNamespace(execute=AsyncMock(), refresh=AsyncMock(), commit=AsyncMock())
-    order = SimpleNamespace(id=7, is_canceled=False, moysklad_invoiceout_id=None,
+    order = SimpleNamespace(id=7, is_canceled=False, moysklad_invoiceout_id=None, grand_total=Decimal(10),
+                            moysklad_customerorder_id=uuid4(), is_paid=False, is_shipped=False,
+                            payment_method="later", payment_provider=None, payment_status="draft", payment_invoice_id=None,
                             checkout_snapshot={"stock_reservation": {"status": "exported"}})
     await service._claim_invoice_post(db, order)
     db.commit.assert_awaited_once()

@@ -4,6 +4,8 @@ from sqlalchemy.dialects.postgresql import insert
 
 from src.database.models import IntegrationRun, Order, User
 from src.database.models.orders.history import STATUS_LABELS_BY_CODE
+from src.integrations.moysklad.settlement_checkout import awaiting_quoted_invoice
+from .robot_handoff import confirmed_handoff
 
 
 OPERATION = "complete_mobile_checkout"
@@ -77,6 +79,9 @@ async def record_state(db, run, state):
     order = await db.get(Order, int(run.target_id), with_for_update=True)
     if not order or order.is_canceled or order.payment_status == "refunded":
         return
+    if state == "created" and awaiting_quoted_invoice(order) and not confirmed_handoff(order):
+        run.status, run.error = "error", "Checkout invoice amount is not confirmed"
+        state = "checkout_failed"
     # Preserve later fulfillment states set by the CRM.
     if not order.is_shipped and not order.is_paid and order.status in {
         STATUS_LABELS_BY_CODE[k][0] for k in ("created", "processing", "checkout_failed")
@@ -104,11 +109,15 @@ async def notify_result(db, order_id, state):
     if not order or order.is_canceled:
         return {"sent": False}
     ok = state == "created"
+    if ok and awaiting_quoted_invoice(order) and not confirmed_handoff(order):
+        return {"sent": False, "reason": "invoice_unconfirmed"}
     if ok:
         from .checkout_readiness import record_created_when_ready
         await record_created_when_ready(db, order, verified_checkout=True)
     title = f"Заказ №{order.order_number}"
     body = "Заказ оформлен." if ok else "Не удалось завершить оформление. Причина указана в истории заказов."
+    if ok and confirmed_handoff(order):
+        body = "Заказ у менеджера. Он сверит бонусы и свяжется с вами по оплате. Оформлять заново не нужно."
     sent = await send_push_to_user(db, user_id=order.user_id, title=title, body=body, checkout_result=True,
         data={"type": "order_status_changed", "order_id": order.id, "order_number": order.order_number,
               "status_code": state, "history_bucket": "active"})

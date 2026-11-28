@@ -29,7 +29,7 @@ def anyio_backend():
 @pytest.fixture
 async def case(monkeypatch):
     remote, invoice = documents("123.45", "123.45", 0)
-    remote.update(invoicesOut=[ref(IID)], positions={"meta": {"size": 1}, "rows": [
+    remote.update(payedSum=0, shippedSum=0, invoicesOut=[ref(IID)], positions={"meta": {"size": 1}, "rows": [
         {"quantity": 1, "reserve": 1, "stock": {"quantity": 3, "reserve": 1},
          "assortment": {"meta": {"type": "product", "href": HREF}}}]})
     rows = {ORDER: remote, INVOICE: invoice, CURRENCY_PATH: {"id": str(CURRENCY), "isoCode": "RUB", "code": "643"}}
@@ -51,7 +51,7 @@ async def case(monkeypatch):
         monkeypatch.setattr(payment_attempt, "get_cache_service", lambda: SimpleNamespace(client=None))
         monkeypatch.setattr(payment_attempt, "_local_deadlines", OrderedDict())
         monkeypatch.setattr(payment_attempt, "monotonic", lambda: clock[0])
-        order = SimpleNamespace(id=123, user_id=5, payment_method="sbp", payment_status="draft",
+        order = SimpleNamespace(id=123, user_id=5, currency="RUB", amocrm_lead_id=42, is_shipped=False, payment_method="sbp", payment_status="draft",
             payment_provider=None, payment_invoice_id=None, is_paid=False, is_canceled=False,
             moysklad_customerorder_id=OID, moysklad_invoiceout_id=IID, order_code="T1", order_number="T1",
             grand_total=Decimal("123.45"), delivery_total=Decimal(0), recipient=SimpleNamespace(name="A", surname="B", email="a@example.test"),
@@ -59,7 +59,7 @@ async def case(monkeypatch):
                 "stock_reservation": {"status": "exported", "remote_quantities": {HREF: 1}},
                 "moysklad_document_identity": {"counterparty_id": str(CID), "organization_id": str(ORG)}})
         session = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(moysklad_counterparty_id=CID)),
-            execute=AsyncMock(), commit=AsyncMock())
+            execute=AsyncMock(), refresh=AsyncMock(), commit=AsyncMock())
         async def update(session, order, patch, *, commit):
             for k, v in patch.model_dump(exclude_unset=True).items():
                 setattr(order, k, v)
@@ -158,7 +158,7 @@ async def test_429_blocks_repeated_clicks_until_retry_after(case, path):
 
 
 @pytest.mark.parametrize("hold", ["no_link", "missing", "held", "released", "empty", "exported"])
-async def test_v2_manager_ack_requires_durable_link_and_hold_no_remote_get(case, hold):
+async def test_v2_manager_ack_requires_durable_link_and_verified_handoff(case, hold):
     order = case.order
     order.payment_method, order.payment_status, order.moysklad_invoiceout_id = "later", "pending", None
     reservation = order.checkout_snapshot["stock_reservation"]
@@ -168,6 +168,7 @@ async def test_v2_manager_ack_requires_durable_link_and_hold_no_remote_get(case,
     else: reservation["status"] = hold
     if hold == "exported":
         assert (await case.create())["payment_status"] == "pending"
+        assert order.moysklad_invoiceout_id == IID
         assert (await case.status())["is_paid"] is False
     else:
         for call in (case.create, case.status):
@@ -178,7 +179,7 @@ async def test_v2_manager_ack_requires_durable_link_and_hold_no_remote_get(case,
                 assert error.value.detail["code"] == "settlement_pending"
         assert order.payment_provider is None
     case.gateway.assert_not_awaited()
-    assert case.calls == []
+    assert bool(case.calls) == (hold == "exported")
 
 
 def add_settlement(case):
@@ -192,31 +193,38 @@ async def test_later_unconfirmed_balance_yields_no_amount_and_retries_without_ms
     case.order.payment_method, case.order.payment_status = "later", "pending"
     add_settlement(case)
     case.order.checkout_snapshot["settlement_payment"]["maximum_balance_rubles"] = "10.00"
+    case.order.grand_total = Decimal("113.45")
+    case.order.moysklad_invoiceout_id = None
     case.rows[ORDER]["invoicesOut"] = []
     for call in (case.create, case.create, case.status):
         with pytest.raises(HTTPException) as err:
             await call()
         assert err.value.detail["code"] == "settlement_pending"
         assert "amount_rubles" not in err.value.detail
-    assert [p for p, _ in case.calls] == [ORDER, CURRENCY_PATH]
+    assert [p for p, _ in case.calls] == [ORDER]
     assert case.order.payment_provider is None
     case.gateway.assert_not_awaited()
 
 
 @pytest.mark.parametrize("opt_in", [False, True])
-async def test_reserved_manager_order_with_zero_allowance_needs_no_invoice_or_payment_lock(case, monkeypatch, opt_in):
+async def test_manager_zero_allowance_is_not_proof_of_final_amount(case, opt_in):
     order = case.order
     order.payment_method, order.payment_status, order.moysklad_invoiceout_id = "later", "pending", None
     add_settlement(case)
     case.rows[ORDER]["invoicesOut"] = []
-    monkeypatch.setattr(payments, "settlement_lock", lambda *a, **kw: pytest.fail("unexpected payment lock"))
-    for call in (payments.create_payment_for_order, payments.get_payment_status_for_order, payments.create_payment_for_order):
-        result = await call(case.session, request=None, order=order, accept_pending_amount=opt_in)
+    if opt_in:
+        result = await payments._create_payment_for_order(case.session, request=None, order=order, accept_pending_amount=True)
         assert result["ms_reservation_confirmed"] and result["payment_status"] == "pending"
-        assert result["amount_rubles"] == 123.45 and not result["awaiting_settlement"]
+        assert result["amount_rubles"] is None and result["awaiting_settlement"]
         assert not result["is_paid"] and result["invoice_id"] is None
+        assert await payments.get_payment_status_for_order(case.session, request=None, order=order, accept_pending_amount=True) == result
+    else:
+        with pytest.raises(HTTPException) as err:
+            await case.create()
+        assert err.value.detail["code"] == "settlement_pending"
+        assert order.payment_provider is None
     assert order.checkout_snapshot["settlement_payment"]["status"] == "awaiting_invoice"
-    assert not case.calls
+    assert case.calls[0] == (ORDER, FULL_PARAMS)
     case.gateway.assert_not_awaited()
     case.session.commit.assert_not_awaited()
 
@@ -232,7 +240,7 @@ async def test_unverified_manager_amount_is_never_published(case, changes):
     add_settlement(case)
     order.checkout_snapshot["settlement_payment"].update(changes)
     assert payments._accepted_manager_order(order, False) is None
-    assert payments._accepted_manager_order(order, True)["amount_rubles"] is None
+    assert payments._accepted_manager_order(order, True) is None
 
 
 async def test_sbp_opt_in_never_substitutes_for_document_verification(case, monkeypatch):
@@ -281,3 +289,29 @@ async def test_settlement_rechecks_stock_after_commit_and_crm(case, monkeypatch)
     assert [p for p, _ in case.calls] == [ORDER, CURRENCY_PATH, INVOICE, ORDER]
     assert case.calls[-1][1]["fields"] == "stock"
     case.gateway.assert_not_awaited()
+
+
+async def test_quoted_manager_rechecks_documents_after_crm_before_handoff(case, monkeypatch):
+    add_settlement(case)
+    order = case.order
+    order.payment_method = "later"
+    order.checkout_snapshot["settlement_payment"].update(quoted_cash_rubles="123.45")
+    case.session.execute.return_value = SimpleNamespace(scalar_one=lambda: SimpleNamespace(calculation_snapshot={}))
+    async def reprice(*_args):
+        case.rows[INVOICE]["sum"] += 1
+    monkeypatch.setattr(crm, "sync_settlement_amount_to_crm", reprice)
+    with pytest.raises(HTTPException):
+        await payments._create_payment_for_order(case.session, request=None, order=order, accept_pending_amount=True)
+    assert not order.payment_provider and not order.checkout_snapshot.get("manager_handoff")
+    assert order.grand_total == Decimal("123.45")
+    case.gateway.assert_not_awaited()
+
+
+async def test_old_manager_receipt_cannot_publish_replaced_quote(case):
+    order = case.order
+    order.payment_method, order.payment_provider, order.payment_status = "later", "manager", "pending"
+    order.grand_total = Decimal("3449.30")
+    order.checkout_snapshot.update(manager_handoff={"lead": str(order.amocrm_lead_id), "order": str(OID)},
+        settlement_payment={"version": 1, "status": "confirmed", "invoice_id": str(IID),
+                            "cash_rubles": "3449.30", "quoted_cash_rubles": "2474.10"})
+    assert payments._accepted_manager_order(order, True) is None

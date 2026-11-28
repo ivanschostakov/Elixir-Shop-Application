@@ -832,7 +832,7 @@ def test_repeat_order_rejects_active_order_without_creating_draft(
     assert _get_order_draft_count(registered_user["user_id"]) == draft_count_before
 
 
-def test_create_payment_later_marks_order_pending(client: TestClient, registered_user, variant_factory, stub_amocrm):
+def test_create_payment_later_marks_order_pending(client: TestClient, registered_user, variant_factory, stub_amocrm, monkeypatch):
     catalog = variant_factory(stock=5, price=Decimal("15.00"))
     draft = _create_ready_draft(client, registered_user["headers"], catalog["variant_id"])
 
@@ -852,22 +852,8 @@ def test_create_payment_later_marks_order_pending(client: TestClient, registered
     ):
         assert response.status_code == 409 and response.json()["detail"]["code"] == "settlement_pending"
     assert _get_order(order_id).payment_provider is None
-    snapshot["stock_reservation"].update(status="exported", remote_quantities={"test-product": 2})
-    _update_order(order_id, moysklad_customerorder_id=uuid.uuid4(), checkout_snapshot=snapshot)
-    payment_response = client.post(
-        "/api/v1/payments/create",
-        headers=registered_user["headers"],
-        json={"order_id": order_id},
-    )
-
-    assert payment_response.status_code == 200, payment_response.text
-    payload = payment_response.json()
-    assert payload["order_id"] == order_id
-    assert payload["payment_method"] == "later"
-    assert payload["payment_status"] == "pending"
-
-    # The legacy POST already handed off the delayed payment. Acknowledging an
-    # exported reservation does not have to wait for the worker's local update.
+    other = _create_order_for_history(client, registered_user["headers"], variant_factory()["variant_id"])
+    _stub_sbp_export(monkeypatch, order_id)
     from src.app.services.admin.jobs import execute_integration_run
     from src.database.models import IntegrationRun
     with Session(sync_engine) as db:
@@ -877,14 +863,17 @@ def test_create_payment_later_marks_order_pending(client: TestClient, registered
     stored_order = _get_order(order_id)
     assert stored_order.payment_provider == "manager"
     assert stored_order.payment_status == "pending"
+    response = client.post("/api/v1/payments/create", headers=registered_user["headers"], json={"order_id": order_id})
+    assert response.status_code == 200 and response.json()["amount_rubles"] == float(stored_order.grand_total)
 
     # A different order was submitted with an as-yet-unconfirmed settlement.
-    other = _create_order_for_history(client, registered_user["headers"], variant_factory()["variant_id"])
     order_id = other["id"]
-    snapshot = other["checkout_snapshot"]
-    snapshot["stock_reservation"].update(status="exported", remote_quantities={"test-product": 2})
-    snapshot["settlement_payment"] = {"version": 1, "status": "awaiting_invoice", "counterparty_id": str(uuid.uuid4())}
-    _update_order(order_id, checkout_snapshot=snapshot, moysklad_customerorder_id=uuid.uuid4())
+    ms = _stub_sbp_export(monkeypatch, order_id)
+    ms.get_customer_order.return_value["invoicesOut"] = []
+    snapshot = _get_order(order_id).checkout_snapshot
+    snapshot["settlement_payment"] = {"version": 1, "status": "awaiting_invoice",
+        **snapshot["moysklad_document_identity"], "gross_rubles": other["grand_total"], "maximum_balance_rubles": "0"}
+    _update_order(order_id, checkout_snapshot=snapshot, moysklad_invoiceout_id=None)
     headers = registered_user["headers"]
     params = {"order_id": order_id, "accept_pending_amount": True}
     read = client.get(f"/api/v1/users/me/orders/{order_id}", headers=headers).json()
@@ -914,7 +903,7 @@ def _stub_sbp_export(monkeypatch, order_id):
     snapshot["stock_reservation"] = {**snapshot["stock_reservation"], "status": "exported", "remote_quantities": {href: 2}}
     snapshot["moysklad_document_identity"] = {"counterparty_id": str(CID), "organization_id": str(ORG)}
     remote, invoice = documents(str(order.grand_total), str(order.grand_total), 0)
-    remote.update(invoicesOut=[ref(IID)], positions={"meta": {"size": 1}, "rows": [{"quantity": 2, "reserve": 2,
+    remote.update(payedSum=0, invoicesOut=[ref(IID)], positions={"meta": {"size": 1}, "rows": [{"quantity": 2, "reserve": 2,
         "stock": {"quantity": 5, "reserve": 2}, "assortment": {"meta": {"href": href, "type": "product"}}}]})
     ms = SimpleNamespace(get_customer_order=AsyncMock(return_value=remote), get_invoiceout=AsyncMock(return_value=invoice),
         get_currency_identity=AsyncMock(return_value={"id": str(CURRENCY), "isoCode": "RUB", "code": "643"}))
@@ -922,6 +911,7 @@ def _stub_sbp_export(monkeypatch, order_id):
     monkeypatch.setattr("src.app.services.orders.payments.MOY_SKLAD_ORDER_SYNC_ENABLED", True)
     monkeypatch.setattr("config.MOY_SKLAD_ORDER_SYNC_ENABLED", True)
     _update_order(order_id, moysklad_customerorder_id=OID, moysklad_invoiceout_id=IID, checkout_snapshot=snapshot)
+    return ms
 
 
 def test_create_payment_sbp_returns_qr_payload(client: TestClient, registered_user, variant_factory, stub_amocrm, monkeypatch):
@@ -1045,7 +1035,7 @@ def test_create_payment_reuses_active_intellectmoney_invoice(client: TestClient,
     assert calls == {"create_invoice": 1, "sbp_payment": 1, "status": 2}
 
 
-def test_create_payment_replaces_only_provider_confirmed_dead_invoice(client: TestClient, registered_user, variant_factory, stub_amocrm, monkeypatch):
+def test_v2_explicit_retry_does_not_replace_provider_confirmed_dead_invoice(client: TestClient, registered_user, variant_factory, stub_amocrm, monkeypatch):
     catalog = variant_factory(stock=5, price=Decimal("25.00"))
     draft = _create_ready_draft(client, registered_user["headers"], catalog["variant_id"])
     order_response = client.post(
@@ -1092,9 +1082,9 @@ def test_create_payment_replaces_only_provider_confirmed_dead_invoice(client: Te
     assert first_response.status_code == 200, first_response.text
     assert retry_response.status_code == 200, retry_response.text
     retry_payload = retry_response.json()
-    assert retry_payload["payment_status"] == "pending"
-    assert retry_payload["invoice_id"] == "invoice-2"
-    assert calls == {"create_invoice": 2, "sbp_payment": 2, "status": 3}
+    assert retry_payload["payment_status"] == "error" and not retry_payload["can_retry"]
+    assert retry_payload["invoice_id"] == "invoice-1"
+    assert calls == {"create_invoice": 1, "sbp_payment": 1, "status": 2}
 
 
 def test_retry_payment_can_switch_method_after_intellectmoney_payment_dies(client: TestClient, registered_user, variant_factory, stub_amocrm, monkeypatch):

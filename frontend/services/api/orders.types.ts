@@ -88,6 +88,8 @@ export type OrderRead = {
 }
 
 export type CreateOrderPayload = {
+    checkout_request_id?: string
+    expected_total_kopecks?: number
     automatic_checkout?: boolean
     draft_id?: number | null
     payment_method: "later" | "sbp"

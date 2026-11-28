@@ -1,3 +1,5 @@
+from src.database.models.orders.order import OrderCheckoutRequest
+from src.app.services.orders.request_recovery import bind_checkout_request
 from decimal import Decimal
 from types import SimpleNamespace
 from fastapi import HTTPException, Request
@@ -18,6 +20,7 @@ from src.integrations.moysklad.order_sync import sync_order_to_moysklad_safe
 from src.app.services.orders.common import _delivery_string, validate_checkout_recipient
 from src.app.services.orders.recipients import is_profile_recipient
 from src.app.services.orders.automatic_checkout import commit_created_order
+from src.app.services.orders.creation.quote import verify_checkout_total
 from src.app.services.orders.crm import ensure_order_has_amocrm_lead
 from src.app.services.orders.fulfillment_payloads import normalize_address_for_cf
 from src.app.services.orders.settlement_payment import serialized_settlement_checkout
@@ -29,7 +32,7 @@ from .payloads import _build_order_create_data, _build_order_item_from_basket_ro
 
 
 @serialized_settlement_checkout
-async def create_order_from_basket_for_user(session: AsyncSession, *, user: User, payment_method: str, checkout_request: Request | None = None, entered_code: str | None = None, use_bonus_rubles: bool = False, bonus_rubles_to_use: Decimal | None = None, reward_mode: str | None = None, client_platform: str | None = None, mobile_welcome: bool = False) -> Order:
+async def create_order_from_basket_for_user(session: AsyncSession, *, user: User, payment_method: str, checkout_request: Request | None = None, expected_total_kopecks: int | None = None, entered_code: str | None = None, use_bonus_rubles: bool = False, bonus_rubles_to_use: Decimal | None = None, reward_mode: str | None = None, client_platform: str | None = None, mobile_welcome: bool = False, recovery_key: OrderCheckoutRequest | None = None) -> Order:
     user_id = int(user.__dict__.get("id") or user.id)
     basket = await get_basket_by_user_id(session, user_id, lock=True)
     if basket is None or not basket.items: raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Basket is empty")
@@ -95,14 +98,16 @@ async def create_order_from_basket_for_user(session: AsyncSession, *, user: User
         mobile_welcome=mobile_welcome,
     )
     grand_total = (quantize_money(resolved_benefits["cash_total"]) if resolved_benefits.get("cash_total") is not None else (quantize_money(resolved_benefits["total_after_discounts"]) or Decimal("0.00")) + basket.delivery_total)
+    verify_checkout_total(grand_total, expected_total_kopecks)
     from src.app.services.discounts import get_non_discountable_product_ids
     resolved_benefits["discount_excluded_product_ids"] = sorted(await get_non_discountable_product_ids(session, [item.product_id for item in basket.items]))
-    checkout_snapshot = _build_checkout_snapshot(checkout_source, client_platform=client_platform, payment_method=payment_method, selected_delivery_service=selected_delivery_service, selected_delivery_payload=selected_delivery_payload, resolved_benefits=resolved_benefits, linked_buyer_id=user.moysklad_counterparty_id)
+    checkout_snapshot = _build_checkout_snapshot(checkout_source, client_platform=client_platform, payment_method=payment_method, selected_delivery_service=selected_delivery_service, selected_delivery_payload=selected_delivery_payload, resolved_benefits=resolved_benefits, linked_buyer_id=user.moysklad_counterparty_id, catalog_sources={item.variant_id: (item.variant.price, item.product) for item in basket.items})
     delivery_string = _delivery_string(selected_delivery_service, normalize_address_for_cf(selected_delivery_payload.get("address")))
 
     order_code = await _generate_order_code(session)
     order_create = _build_order_create_data(user_id=user_id, delivery_address_id=basket.delivery_address_id, recipient_id=basket.recipient_id, order_code=order_code, items_count=len(order_item_rows), total_quantity=total_quantity, basket_subtotal=basket_subtotal, delivery_total=basket.delivery_total, grand_total=grand_total, currency=basket.currency, delivery_period_min=basket.delivery_period_min, delivery_period_max=basket.delivery_period_max, comment=None, delivery_string=delivery_string, selected_delivery_service=selected_delivery_service, selected_delivery_payload=selected_delivery_payload, checkout_snapshot=checkout_snapshot, payment_method=payment_method,)
     order = await create_order(session, order_create, commit=False)
+    await bind_checkout_request(session, order, recovery_key)
     order_items = [_build_order_item_from_basket_row(user_id=user_id, order_id=order.id, row=row) for row in order_item_rows]
     session.add_all(order_items)
     await session.flush()
@@ -110,7 +115,7 @@ async def create_order_from_basket_for_user(session: AsyncSession, *, user: User
     from src.app.services.orders.stock_reservations import reserve_order_stock
     await reserve_order_stock(session, order)
     for item, _, _ in order_item_rows: await record_purchase(session, user_id=user_id, product_id=item.product_id, quantity=item.quantity, commit=False)
-    if checkout_request is None:
+    if checkout_request is None and recovery_key is None:
         await ensure_order_has_amocrm_lead(session, order, user=user)
     await session.execute(delete(BasketItem).where(BasketItem.basket_id == basket.id))
     basket.delivery_address_id = None
@@ -125,6 +130,10 @@ async def create_order_from_basket_for_user(session: AsyncSession, *, user: User
     if created_order is None: raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load created order")
     if checkout_request is not None:
         return created_order
+    if recovery_key is not None:
+        # Commit identity before the first irreversible external operation.
+        await ensure_order_has_amocrm_lead(session, created_order, user=user)
+        await session.commit()
     created_order_id = int(order.__dict__.get("id") or created_order.__dict__.get("id") or created_order.id)
     await redeem_order_bonus_safe(session, order=created_order, user=user)
     created_order = await get_order_by_id(session, created_order_id, user_id=user_id)

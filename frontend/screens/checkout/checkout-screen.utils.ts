@@ -6,6 +6,7 @@ import type {
     OrderDraftCheckoutOptionsRead,
     OrderDraftRead,
 } from "@/services/api/order-drafts.types"
+import type { BenefitCheckResponse } from "@/services/api/benefits.types"
 import type { AuthUser, PersonalDataUpdatePayload } from "@/services/auth/auth.types"
 import type { BasketRead } from "@/types/basket"
 import {
@@ -25,6 +26,30 @@ import type {
 export { formatMoney, formatSavedCartDraftName } from "@/utils/formatting"
 export { parseDraftId } from "@/utils/route-params"
 export { getErrorMessage as getDraftUpdateErrorMessage } from "@/utils/errors"
+
+function rubles(value: string | number | null | undefined) {
+    if (value == null || (typeof value === "string" && !value.trim())) return undefined
+    const amount = Number(value)
+    return Number.isFinite(amount) && amount >= 0 ? amount : undefined
+}
+
+export function checkoutTotalKopecks(draft: OrderDraftRead | null, needsQuote: boolean, quote: BenefitCheckResponse | null) {
+    if (!draft) return undefined
+    let total
+    if (!needsQuote) {
+        total = rubles(draft.grand_total)
+    } else if (quote?.cash_total != null) {
+        total = rubles(quote.cash_total)
+    } else {
+        // Older quotes supply the discounted goods and delivery separately.
+        const goods = rubles(quote?.total_after_discounts)
+        const delivery = rubles(draft.delivery_total)
+        if (goods !== undefined && delivery !== undefined) total = goods + delivery
+    }
+    if (total === undefined) return undefined
+    const kopecks = Math.round(total * 100)
+    return Number.isSafeInteger(kopecks) ? kopecks : undefined
+}
 
 export function createEmptyRecipientForm(): RecipientFormState {
     return {

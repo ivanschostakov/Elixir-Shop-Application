@@ -1,3 +1,5 @@
+from src.database.models.orders.order import OrderCheckoutRequest
+from src.app.services.orders.request_recovery import bind_checkout_request
 from decimal import Decimal
 from src.app.services.catalog_access import require_catalog_products
 from fastapi import HTTPException, Request
@@ -17,6 +19,7 @@ from src.integrations.moysklad.order_sync import sync_order_to_moysklad_safe
 from src.app.services.orders.common import _delivery_string, validate_checkout_recipient
 from src.app.services.orders.recipients import is_profile_recipient
 from src.app.services.orders.automatic_checkout import commit_created_order
+from src.app.services.orders.creation.quote import verify_checkout_total
 from src.app.services.orders.crm import ensure_order_has_amocrm_lead
 from src.app.services.orders.fulfillment_payloads import normalize_address_for_cf
 from src.app.services.orders.settlement_payment import serialized_settlement_checkout
@@ -28,7 +31,7 @@ from .payloads import _build_order_create_data, _build_order_item_from_draft_ite
 
 
 @serialized_settlement_checkout
-async def create_order_from_draft_for_user(session: AsyncSession, *, user: User, draft_id: int, payment_method: str, checkout_request: Request | None = None, entered_code: str | None = None, use_bonus_rubles: bool = False, bonus_rubles_to_use: Decimal | None = None, reward_mode: str | None = None, client_platform: str | None = None, mobile_welcome: bool = False) -> Order:
+async def create_order_from_draft_for_user(session: AsyncSession, *, user: User, draft_id: int, payment_method: str, checkout_request: Request | None = None, expected_total_kopecks: int | None = None, entered_code: str | None = None, use_bonus_rubles: bool = False, bonus_rubles_to_use: Decimal | None = None, reward_mode: str | None = None, client_platform: str | None = None, mobile_welcome: bool = False, recovery_key: OrderCheckoutRequest | None = None) -> Order:
     user_id = int(user.__dict__.get("id") or user.id)
     draft = await get_order_draft_by_id(session, draft_id, user_id=user_id, lock=True)
     if draft is None: raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order draft not found")
@@ -37,6 +40,8 @@ async def create_order_from_draft_for_user(session: AsyncSession, *, user: User,
 
     existing_order = await get_order_by_draft_id(session, draft.id, user_id=user_id)
     if existing_order is not None:
+        if recovery_key is not None:
+            raise HTTPException(409, "Draft already has an order with different checkout terms")
         await _clear_order_draft_references(session, draft_id=draft.id)
         await delete_order_draft(session, draft, commit=False)
         await session.commit()
@@ -110,14 +115,16 @@ async def create_order_from_draft_for_user(session: AsyncSession, *, user: User,
         mobile_welcome=mobile_welcome,
     )
     grand_total = (quantize_money(resolved_benefits["cash_total"]) if resolved_benefits.get("cash_total") is not None else (quantize_money(resolved_benefits["total_after_discounts"]) or Decimal("0.00")) + draft.delivery_total)
+    verify_checkout_total(grand_total, expected_total_kopecks)
     from src.app.services.discounts import get_non_discountable_product_ids
     resolved_benefits["discount_excluded_product_ids"] = sorted(await get_non_discountable_product_ids(session, [item.product_id for item in draft.items]))
-    checkout_snapshot = _build_checkout_snapshot(draft, client_platform=client_platform, payment_method=payment_method, selected_delivery_service=selected_delivery_service, selected_delivery_payload=selected_delivery_payload, resolved_benefits=resolved_benefits, linked_buyer_id=user.moysklad_counterparty_id)
+    checkout_snapshot = _build_checkout_snapshot(draft, client_platform=client_platform, payment_method=payment_method, selected_delivery_service=selected_delivery_service, selected_delivery_payload=selected_delivery_payload, resolved_benefits=resolved_benefits, linked_buyer_id=user.moysklad_counterparty_id, catalog_sources={vid: (v.price, v.product) for vid, v in variants_by_id.items()})
     delivery_string = _delivery_string(selected_delivery_service, normalize_address_for_cf(selected_delivery_payload.get("address")))
 
     order_code = await _generate_order_code(session)
     order_create = _build_order_create_data(user_id=user_id, delivery_address_id=draft.delivery_address_id, recipient_id=draft.recipient_id, order_code=order_code, items_count=draft.items_count, total_quantity=draft.total_quantity, basket_subtotal=draft.basket_subtotal, delivery_total=draft.delivery_total, grand_total=grand_total, currency=draft.currency, delivery_period_min=draft.delivery_period_min, delivery_period_max=draft.delivery_period_max, comment=draft.comment, delivery_string=delivery_string, selected_delivery_service=selected_delivery_service, selected_delivery_payload=selected_delivery_payload, checkout_snapshot=checkout_snapshot, payment_method=payment_method,)
     order = await create_order(session, order_create, commit=False)
+    await bind_checkout_request(session, order, recovery_key)
     order_items = [_build_order_item_from_draft_item(user_id=user_id, order_id=order.id, item=item) for item in draft.items]
     session.add_all(order_items)
     await session.flush()
@@ -125,7 +132,7 @@ async def create_order_from_draft_for_user(session: AsyncSession, *, user: User,
     from src.app.services.orders.stock_reservations import reserve_order_stock
     await reserve_order_stock(session, order)
     for item in draft.items: await record_purchase(session, user_id=user_id, product_id=item.product_id, quantity=item.quantity, commit=False)
-    if checkout_request is None:
+    if checkout_request is None and recovery_key is None:
         await ensure_order_has_amocrm_lead(session, order, user=user)
     await _clear_order_draft_references(session, draft_id=draft.id)
     await delete_order_draft(session, draft, commit=False)
@@ -135,6 +142,10 @@ async def create_order_from_draft_for_user(session: AsyncSession, *, user: User,
     if created_order is None: raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load created order")
     if checkout_request is not None:
         return created_order
+    if recovery_key is not None:
+        # Commit identity before the first irreversible external operation.
+        await ensure_order_has_amocrm_lead(session, created_order, user=user)
+        await session.commit()
     created_order_id = int(order.__dict__.get("id") or created_order.__dict__.get("id") or created_order.id)
     await redeem_order_bonus_safe(session, order=created_order, user=user)
     created_order = await get_order_by_id(session, created_order_id, user_id=user_id)

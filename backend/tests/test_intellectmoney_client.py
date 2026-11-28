@@ -1,6 +1,26 @@
 import pytest
+from unittest.mock import AsyncMock
 
 from src.integrations.intellectmoney.client import AsyncIntellectMoney
+from src.integrations.intellectmoney import IntellectMoneyError
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("operation", ["create_invoice", "sbp_payment"])
+async def test_ambiguous_gateway_error_cannot_repeat_a_write(monkeypatch, operation):
+    client = AsyncIntellectMoney()
+    client.secret_key, client.sign_secret_key = "first", "second"
+    post = AsyncMock(side_effect=IntellectMoneyError("Invalid hash"))
+    monkeypatch.setattr(client, "_post_form", post)
+    args = dict(success_url="https://example.test/ok", fail_url="https://example.test/no")
+    if operation == "create_invoice":
+        args.update(order_id="test", service_name="test", amount_rub=1, user_name="Buyer", email="test@example.test",
+                    back_url=args["fail_url"], result_url=args["success_url"])
+    else:
+        args.update(invoice_id="known", ip_address="127.0.0.1")
+    with pytest.raises(IntellectMoneyError):
+        await getattr(client, operation)(**args)
+    post.assert_awaited_once()
 
 
 @pytest.mark.anyio

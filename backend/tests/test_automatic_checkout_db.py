@@ -1,5 +1,6 @@
 """Real order commits, worker sessions, advisory locks and recovery; external I/O is stubbed."""
 import asyncio
+from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -19,6 +20,7 @@ from test_guest_checkout_api import _build_guest_order_payload, guest_email, reg
 from test_orders_api import (
     _build_pickup_payload, _create_ready_draft, _get_order, _update_order, sync_engine, variant_factory,
 )
+from test_settlement_checkout import CURRENCY, IID, OID, ORG, CID, documents, ref
 
 
 def _run(order_id):
@@ -55,6 +57,9 @@ def checkout(client, registered_user, guest_email, variant_factory, stub_amocrm,
     monkeypatch.setattr(auto, "sync_order_to_moysklad", exporter)
     verify = AsyncMock()
     monkeypatch.setattr(payments, "_verify_sbp_documents", verify)
+    async def verify_manager(db, order, *, allow_pending):
+        return order.moysklad_invoiceout_id
+    monkeypatch.setattr(payments, "verify_manager_handoff", verify_manager)
     invoice = AsyncMock(return_value={"InvoiceId": "test-invoice"})
     state = {"Result": {"PaymentStep": "Created", "Form3DS": '{"SbpQrCodeUrl":"https://example.test/pay"}'}}
     sbp = AsyncMock(return_value=state)
@@ -216,6 +221,28 @@ def test_lost_invoice_reply_and_replay_require_review(client, checkout):
     checkout.sbp.assert_not_awaited()
 
 
+def test_concurrent_exporters_can_claim_only_one_ms_invoice_post(client, checkout):
+    from src.integrations.moysklad.order_sync.service import _claim_invoice_post
+    oid, _ = checkout.submit()
+    row = _get_order(oid)
+    _update_order(oid, moysklad_customerorder_id=uuid4(), checkout_snapshot={
+        **row.checkout_snapshot, "stock_reservation": {"status": "exported", "remote_quantities": {"sku": 1}}})
+
+    async def attempt():
+        async with SessionLocal() as db:
+            order = await db.get(Order, oid, with_for_update=True)
+            try:
+                await _claim_invoice_post(db, order)
+                return "post"
+            except HTTPException as exc:
+                assert "reconciliation" in exc.detail
+                return "lookup_only"
+    async def race():
+        return await asyncio.gather(attempt(), attempt())
+    assert sorted(client.portal.call(race)) == ["lookup_only", "post"]
+    assert _get_order(oid).checkout_snapshot["ms_invoice_post_status"] == "submitted"
+
+
 @pytest.mark.parametrize("patch", [
     {"is_canceled": True}, {"payment_method": "later"}, {"payment_invoice_id": "newer"},
     {"grand_total": 999}, {"payment_provider": "intellectmoney", "payment_status": "created"},
@@ -250,7 +277,7 @@ def test_ambiguous_sbp_with_known_invoice_can_recover_qr_without_resubmission(cl
     checkout.sbp.assert_awaited_once()
 
 
-def test_automatic_manager_ack_waits_for_handoff_legacy_keeps_its_contract(client, checkout):
+def test_automatic_manager_ack_waits_for_handoff_on_both_interfaces(client, checkout):
     oid, headers = checkout.submit(method="later")
     run = _run(oid)
     with Session(sync_engine) as db:
@@ -269,11 +296,128 @@ def test_automatic_manager_ack_waits_for_handoff_legacy_keeps_its_contract(clien
         if automatic:
             assert res.is_success and res.json()["checkout_progress"] == "processing"
             continue
-        assert res.is_success and res.json()["checkout_progress"] is None
-        assert res.json()["ms_reservation_confirmed"] and res.json()["amount_rubles"] > 0
-        assert not res.json()["awaiting_settlement"] and not res.json()["is_paid"]
+        assert res.status_code == 409 and res.json()["detail"]["code"] == "settlement_pending"
     checkout.export.assert_not_awaited()
     checkout.invoice.assert_not_awaited()
+
+
+@pytest.mark.parametrize("reprice_order", [True, False])
+def test_quoted_manager_waits_then_fails_without_completion_or_amount(client, checkout, monkeypatch, reprice_order):
+    from src.app.services.orders import settlement_payment
+    oid, headers = checkout.submit(method="later")
+    rid = _run(oid).id
+    remote, invoice = documents("2484.10", "3449.30", 0)
+    remote.update(invoicesOut=[], payedSum=0, positions={"rows": [{
+        "quantity": 1, "reserve": 1, "stock": {"quantity": 4, "reserve": 1},
+        "assortment": {"meta": {"type": "product", "href": "sku"}}}]})
+    ms = SimpleNamespace(get_customer_order=AsyncMock(return_value=remote), get_invoiceout=AsyncMock(return_value=invoice),
+        get_currency_identity=AsyncMock(return_value={"id": str(CURRENCY), "isoCode": "RUB", "code": "643"}))
+    monkeypatch.setattr("src.integrations.moysklad.client.get_moysklad_client", lambda: ms)
+    monkeypatch.setattr(settlement_payment, "get_moysklad_client", lambda: ms)
+    monkeypatch.setattr(payments, "verify_manager_handoff", settlement_payment.verify_manager_handoff)
+    with Session(sync_engine) as db:
+        order = db.get(Order, oid)
+        db.get(User, order.user_id).moysklad_counterparty_id = CID
+        order.grand_total, order.amocrm_lead_id = Decimal("2474.10"), 123
+        order.moysklad_customerorder_id = OID
+        identity = {"counterparty_id": str(CID), "organization_id": str(ORG)}
+        order.checkout_snapshot = {**order.checkout_snapshot, "stock_reservation": {"status": "exported",
+            "remote_quantities": {"sku": 1}}, "moysklad_document_identity": identity, "settlement_payment": {
+            **identity, "version": 1, "mode": "automatic", "status": "awaiting_invoice", "quoted_cash_rubles": "2474.10",
+            "gross_rubles": "2484.10", "maximum_balance_rubles": "10"}}
+        job = db.get(IntegrationRun, rid)
+        job.input_json = {**job.input_json, "terms": auto._approved_terms(order)}
+        db.commit()
+    def verify_progress(expected, state):
+        client.portal.call(jobs.execute_integration_run, rid)
+        assert _run(oid).status == expected, _run(oid).error
+        params = {"order_id": oid, "automatic_checkout": True, "accept_pending_amount": True}
+        response = client.get("/api/v1/payments/status", params=params, headers=headers).json()
+        assert response["checkout_progress"] == state and response["amount_rubles"] is None
+        assert response["status"] == state and not response["is_paid"]
+        saved = _get_order(oid)
+        assert not saved.is_paid and saved.grand_total == Decimal("2474.10")
+        assert "manager_handoff" not in saved.checkout_snapshot and saved.payment_provider is None
+        with Session(sync_engine) as db:
+            assert db.scalar(select(IntegrationRun.id).where(
+                IntegrationRun.idempotency_key == f"app:checkout-notice:{rid}:created")) is None
+
+    verify_progress("retrying", "processing")
+    remote["invoicesOut"] = [ref(IID)]
+    if reprice_order:
+        remote["sum"] = 344930
+    payment_attempt._local_deadlines.clear()
+    _due(rid)
+    verify_progress("error", "needs_review")
+    checkout.invoice.assert_not_awaited()
+    checkout.sbp.assert_not_awaited()
+
+
+@pytest.mark.parametrize("crm_case", ["lost_reply", "wrong_link", "crm_closed"])
+def test_robot_delay_handoff_is_recoverable_without_a_second_collection(client, checkout, monkeypatch, crm_case):
+    from src.app.services.orders import robot_handoff as handoff, invoice_preparation
+    from src.integrations.amocrm.constants import CF, CHECKOUT_PAYMENT_ENUMS, STATUS_IDS
+    oid, headers = checkout.submit(method="sbp")
+    rid = _run(oid).id
+    with Session(sync_engine) as db:
+        row = db.get(Order, oid)
+        row.moysklad_customerorder_id, row.amocrm_lead_id = OID, 123
+        row.checkout_snapshot = {**row.checkout_snapshot, "stock_reservation": {
+            "status": "exported", "remote_quantities": {"sku": 1}}, "settlement_payment": {
+            "version": 1, "counterparty_id": str(CID), "organization_id": str(ORG), "mode": "automatic",
+            "status": "awaiting_invoice", "maximum_balance_rubles": "10",
+            "gross_rubles": str(row.grand_total + 10), "quoted_cash_rubles": str(row.grand_total)}}
+        job = db.get(IntegrationRun, rid)
+        job.input_json = {**job.input_json, "terms": auto._approved_terms(row)}
+        db.commit()
+    checkout.verify.side_effect = auto.RobotInvoicePending()
+    live = AsyncMock(return_value=None)
+    monkeypatch.setattr(handoff, "verify_manager_handoff", live)
+    lead = {"id": 123, "status_id": STATUS_IDS["won" if crm_case == "crm_closed" else "main"],
+            "_embedded": {"tags": []}, "custom_fields_values": [
+                {"field_id": CF["ms_order_id"], "values": [{"value": str(uuid4() if crm_case == "wrong_link" else OID)}]}]}
+    async def write(lead_id, fields, *, add_tag):
+        assert lead_id == 123 and set(fields) == {CF["payment"], CF["checkout_payment_method"]}
+        lead["_embedded"]["tags"].append({"name": add_tag})
+        lead["custom_fields_values"].append({"field_id": CF["checkout_payment_method"],
+                                           "values": [{"enum_id": CHECKOUT_PAYMENT_ENUMS["later"]}]})
+        raise TimeoutError("CRM applied the patch but the reply was lost")
+    patch = AsyncMock(side_effect=write)
+    monkeypatch.setattr(handoff.crm, "amocrm_client", SimpleNamespace(get_lead=AsyncMock(return_value=lead),
+                                                                   update_lead_order_fields=patch))
+    client.portal.call(jobs.execute_integration_run, rid)
+    assert _run(oid).status == "retrying" and not handoff.ticket(_get_order(oid))
+    live.assert_not_awaited()
+    monkeypatch.setattr(handoff, "GRACE", timedelta(0))
+    payment_attempt._local_deadlines.clear()
+    _due(rid)
+    client.portal.call(jobs.execute_integration_run, rid)
+    assert handoff.ticket(_get_order(oid))["state"] == "sending"
+    if crm_case == "lost_reply":
+        assert _run(oid).status == "retrying"
+        _due(rid)
+        client.portal.call(jobs.execute_integration_run, rid)
+        assert _run(oid).status == "success", _run(oid).error
+        patch.assert_awaited_once()
+        params = {"order_id": oid, "automatic_checkout": True}
+        status = client.get("/api/v1/payments/status", params=params, headers=headers).json()
+        assert status["manager_review"] and status["payment_method"] == "later" and status["amount_rubles"] is None
+        assert not status["is_paid"] and not status["can_retry"] and not status["invoice_id"]
+        replay = client.post("/api/v1/payments/create", json={**params, "payment_method": "sbp"}, headers=headers)
+        assert replay.is_success and replay.json() == status
+        async def late_robot():
+            async with SessionLocal() as db:
+                return await invoice_preparation.prepare_robot_invoice(db, await db.get(Order, oid))
+        assert client.portal.call(late_robot)["skipped"] == "manager_owns_collection"
+        followup = client.get(f"/api/v1/users/me/orders/{oid}", headers=headers).json()
+        assert followup["status_code"] == "created" and followup["payment_provider"] == "manager"
+    else:
+        patch.assert_not_awaited()
+        assert _run(oid).status == "error" and not handoff.confirmed_handoff(_get_order(oid))
+    assert _get_order(oid).moysklad_customerorder_id == OID and not _get_order(oid).is_paid
+    checkout.export.assert_not_awaited()
+    checkout.invoice.assert_not_awaited()
+    checkout.sbp.assert_not_awaited()
 
 
 def test_one_hour_deadline_preserves_concrete_safe_reason_and_one_notice(client, checkout, monkeypatch):

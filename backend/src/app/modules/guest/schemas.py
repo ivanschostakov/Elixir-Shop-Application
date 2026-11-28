@@ -59,6 +59,7 @@ class GuestDeliveryAddressPayload(BaseModel):
 
 class GuestOrderPayload(BaseModel):
     automatic_checkout: bool = False
+    expected_total_kopecks: int | None = Field(default=None, strict=True, ge=0, le=999_999_999_999)
     buyer_email: EmailStr
     items: list[GuestBasketItemPayload] = Field(min_length=1, max_length=100)
     delivery_address: GuestDeliveryAddressPayload

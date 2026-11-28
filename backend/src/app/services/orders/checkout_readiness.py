@@ -4,7 +4,10 @@ import uuid
 
 import config
 from src.database.models.orders.history import get_order_status_code
-from src.integrations.moysklad.settlement_checkout import order_settlement
+from src.integrations.moysklad.app_invoice import direct_zero_checkout
+from src.integrations.moysklad.settlement_checkout import awaiting_quoted_invoice, order_settlement
+from .robot_handoff import confirmed_handoff
+from .stock_reservations import has_exported_reservation
 
 
 def checkout_preparing(order) -> bool:
@@ -13,7 +16,22 @@ def checkout_preparing(order) -> bool:
         return False
     if order.is_paid or order.is_canceled or order.is_shipped or get_order_status_code(order) not in {"created", "invoice_sent"}:
         return False
-    if not order.amocrm_lead_id or not order.moysklad_customerorder_id or not order.moysklad_invoiceout_id:
+    if not order.amocrm_lead_id or not order.moysklad_customerorder_id:
+        return True
+    if confirmed_handoff(order):
+        return False
+    direct = direct_zero_checkout(order)
+    if direct and not has_exported_reservation(order):
+        return True
+    if order.payment_method == "later" and snapshot.get("ms_checkout_version") == 2:
+        receipt = snapshot.get("manager_handoff") or {}
+        if direct and (receipt.get("direct_zero") != snapshot["direct_zero_checkout"]
+                       or order.moysklad_invoiceout_id or order.payment_invoice_id):
+            return True
+        return awaiting_quoted_invoice(order) or not (receipt.get("lead") == str(order.amocrm_lead_id)
+                    and receipt.get("order") == str(order.moysklad_customerorder_id)
+                    and order.payment_provider == "manager" and order.payment_status == "pending")
+    if not order.moysklad_invoiceout_id and not direct:
         return True
     settlement = order_settlement(order)
     if settlement and settlement.get("status") != "confirmed":

@@ -31,11 +31,11 @@ export function checkGuestPhone(phone_number: string): Promise<GuestPhoneCheckRe
     )
 }
 
-export function createGuestOrder(payload: GuestOrderPayload): Promise<GuestOrderResponse> {
+export function createGuestOrder(payload: GuestOrderPayload, timeoutMs?: number): Promise<GuestOrderResponse> {
     return apiPost<GuestOrderResponse, GuestOrderPayload>(
         guestPath("/orders"),
         payload,
-        PUBLIC_REQUEST_OPTIONS,
+        { ...PUBLIC_REQUEST_OPTIONS, timeoutMs },
     )
 }
 

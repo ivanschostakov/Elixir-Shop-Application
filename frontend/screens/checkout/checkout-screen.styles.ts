@@ -580,6 +580,8 @@ export const createCheckoutScreenStyles = (colors: ThemePalette) => StyleSheet.c
     },
     footerCtaButton: {
         alignItems: "center",
+        flexDirection: "row",
+        gap: spacing.sm,
         backgroundColor: colors.primary,
         borderRadius: 16,
         justifyContent: "center",

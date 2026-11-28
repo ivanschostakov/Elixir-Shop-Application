@@ -18,8 +18,24 @@ def order_settlement(order) -> dict | None:
     return value if isinstance(value, dict) and value.get("version") == 1 else None
 
 
+def awaiting_quoted_invoice(order) -> bool:
+    settlement = order_settlement(order) or {}
+    if "quoted_cash_rubles" not in settlement:
+        return False
+    try:
+        return not (settlement.get("status") == "confirmed" and order.moysklad_invoiceout_id
+                    and settlement.get("invoice_id") == str(order.moysklad_invoiceout_id)
+                    and money(settlement.get("cash_rubles")) == money(order.grand_total) == money(settlement["quoted_cash_rubles"]))
+    except ValueError:
+        return True
+
+
 class SettlementNotReady(RuntimeError):
     pass
+
+
+class RobotNotCalculated(SettlementNotReady):
+    """The order exists, but the robot has not produced a calculated invoice."""
 
 
 def money(value: Any) -> Decimal:
@@ -121,7 +137,7 @@ def validate_settlement_invoice(
     if money(invoice.get("payedSum", 0)) > 0:
         raise ValueError("Settlement invoice already has payments; manual reconciliation required")
     if attributes(invoice).get(INVOICE_PROCESSED_ATTRIBUTE) is not True:
-        raise SettlementNotReady("MoySklad has not calculated this invoice yet")
+        raise RobotNotCalculated("MoySklad has not calculated this invoice yet")
     cash = money(invoice.get("sum")) / 100
     if cash > gross_rubles:
         raise ValueError("Settlement invoice exceeds the order amount")
@@ -140,7 +156,8 @@ def validate_settlement_invoice(
         # points and store a whole-ruble label separately. Authorize the exact
         # invoice difference, tolerating only that known rounding envelope.
         tolerance = gross_rubles / Decimal("10000") + Decimal("1") + Decimal(max(1, position_count)) / 100
-        if label > display_spent_rubles(maximum_balance_rubles) or not -Decimal("1") < Decimal(label) - spent <= tolerance:
+        if (maximum_balance_rubles - spent > tolerance or label > display_spent_rubles(maximum_balance_rubles)
+                or not -Decimal("1") < Decimal(label) - spent <= tolerance):
             raise ValueError("Automatic settlement spending exceeds robot rounding")
         shown = label
     elif label != shown:

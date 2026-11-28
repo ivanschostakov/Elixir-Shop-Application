@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from src.database.models import IntegrationRun
+from src.integrations.moysklad.app_invoice import direct_zero_checkout
 
 async def queue_payment_effects(db, order):
     if order.payment_status not in {"paid", "refunded", "canceled", "error", "hold", "partial"}:
@@ -36,10 +37,14 @@ async def apply_payment_effects(db, order, expected):
     await _move_lead_to_payment_result_status(db, order, payment_status=order.payment_status)
     await db.execute(select(Order.id).where(Order.id == order.id).with_for_update())
     await db.refresh(order)
-    if order.payment_status != expected.get("payment_status"):
+    if order.payment_status != expected.get("payment_status") or order.payment_invoice_id != expected.get("invoice_id"):
         return {"skipped": "superseded"}
     if order.payment_status == "paid":
+        direct = direct_zero_checkout(order)
+        if direct and order.moysklad_invoiceout_id:
+            raise ValueError("Unexpected invoice on paid zero-spend order; reconciliation required")
         await sync_moysklad_customerorder_state(order, state_name=MOY_SKLAD_STATE_INVOICE_PAID, strict=True)
-        await sync_moysklad_invoiceout_state(order, state_name=MOY_SKLAD_INVOICEOUT_STATE_PAID, strict=True)
+        if not direct:
+            await sync_moysklad_invoiceout_state(order, state_name=MOY_SKLAD_INVOICEOUT_STATE_PAID, strict=True)
     await db.commit()
     return {"order_id": order.id, "payment_status": order.payment_status}

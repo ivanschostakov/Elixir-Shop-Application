@@ -16,9 +16,11 @@ from sqlalchemy import select, text
 from src.database import engine
 from src.database.models import Order, OrderBenefitApplication, User
 from src.integrations.moysklad.client import get_moysklad_client
+from src.integrations.moysklad.app_invoice import owned_channel, verify_owned_document, verify_owned_order
 from src.integrations.moysklad.client.utils import moysklad_retry_after_seconds
 from src.integrations.moysklad.settlement_checkout import (
-    SOURCE_KIND, SettlementNotReady, entity_id, has_unapproved_balance, money, order_bonus_consent, order_settlement,
+    INVOICE_PROCESSED_ATTRIBUTE, SOURCE_KIND, SettlementInvoice, SettlementNotReady, RobotNotCalculated, attributes,
+    awaiting_quoted_invoice, entity_id, has_unapproved_balance, money, order_bonus_consent, order_settlement,
     validate_settlement_invoice, check_open_settlement_orders, verify_ruble_currency,
 )
 from src.normalize import coerce_uuid
@@ -27,6 +29,11 @@ from .payment_attempt import PaymentDocuments, settlement_pending
 from .payment_rejection import PaymentRejected
 
 logger = logging.getLogger(__name__)
+
+
+class RobotInvoicePending(HTTPException):
+    def __init__(self):
+        super().__init__(409, settlement_pending().detail)
 
 
 def serialized_settlement_checkout(function):
@@ -127,13 +134,14 @@ async def check_balance_use(session, *, counterparty_id, amount, exclude_order_i
         raise HTTPException(503, "Не удалось проверить списание в МойСкладе. Повторите через несколько секунд.") from exc
 
 
-async def _read_robot_invoice(order, settlement, client, *, attempts=1, readiness_only=False):
+async def _read_robot_invoice(order, settlement, client, *, attempts=1, readiness_only=False, live_documents=None):
     counterparty_id = coerce_uuid(settlement.get("counterparty_id"))
     if not order.moysklad_customerorder_id:
         raise SettlementNotReady("Order export pending")
     currency_id = None
+    robot_pending = False
     for attempt in range(attempts):
-        documents = PaymentDocuments(client, expand_invoices=(order.checkout_snapshot or {}).get("ms_checkout_version") == 2)
+        documents = live_documents or PaymentDocuments(client, expand_invoices=(order.checkout_snapshot or {}).get("ms_checkout_version") == 2)
         remote = await documents.order(order.moysklad_customerorder_id)
         if not remote:
             raise ValueError("Settlement order missing in MoySklad")
@@ -142,7 +150,33 @@ async def _read_robot_invoice(order, settlement, client, *, attempts=1, readines
             raise ValueError("Settlement order is not active")
         if money(remote.get("shippedSum", 0)) > 0:
             raise ValueError("Settlement order has already been shipped; manual reconciliation required")
+        expected_gross = money(settlement["gross_rubles"])
+        remote_gross = money(remote.get("sum")) / 100
+        if remote_gross != expected_gross:
+            logger.warning("Settlement order repriced order_id=%s expected=%s actual=%s",
+                           order.id, expected_gross, remote_gross)
+            raise PaymentRejected("settlement_order_repriced",
+                "В МойСкладе изменилась сумма заказа. Оплата не создана. "
+                "Сообщите поддержке номер заказа из истории.")
         refs = remote.get("invoicesOut") or []
+        if (settlement.get("status") == "confirmed"
+                and str(order.moysklad_invoiceout_id) not in {str(entity_id(r)) for r in refs}):
+            raise ValueError("Confirmed MoySklad invoice is no longer linked")
+        if ((order.checkout_snapshot or {}).get("ms_checkout_version") == 2
+                and settlement.get("status") == "awaiting_invoice"
+                and money(order.grand_total) != expected_gross - money(settlement["maximum_balance_rubles"])):
+            raise ValueError("Local checkout amount no longer matches the approved settlement")
+        if money(remote.get("payedSum", 0)) > 0:
+            raise ValueError("Settlement order already has payments")
+        if owned_channel(order):
+            # The channel contract, not a simulated robot flag, authorizes exactly zero.
+            if not order.moysklad_invoiceout_id and not refs:
+                raise SettlementNotReady("App invoice export pending")
+            iid = await verify_standard_sbp_invoice(order, documents=documents, discover_linked=True)
+            if not iid or iid != order.moysklad_invoiceout_id:
+                raise ValueError("App invoice submission is not confirmed")
+            invoice = await documents.invoice(iid)
+            return SettlementInvoice(iid, expected_gross, expected_gross, Decimal("0.00"), 0), invoice
         # An empty readiness probe needs no currency read. Confirmation still
         # validates the order currency before waiting for, or reading, any invoice.
         if currency_id is None and (refs or not readiness_only):
@@ -159,28 +193,33 @@ async def _read_robot_invoice(order, settlement, client, *, attempts=1, readines
                 invoices.append(invoice)
         if len(invoices) > 1:
             raise ValueError("Multiple active MoySklad invoices; manual reconciliation required")
+        robot_pending = not refs
         if invoices:
             try:
                 result = validate_settlement_invoice(remote, invoices[0],
                     order_id=order.moysklad_customerorder_id, counterparty_id=counterparty_id,
                     organization_id=coerce_uuid(settlement.get("organization_id")),
                     currency_id=currency_id,
-                    gross_rubles=money(settlement["gross_rubles"]),
+                    gross_rubles=expected_gross,
                     maximum_balance_rubles=money(settlement["maximum_balance_rubles"]),
                     requested_balance_rubles=money(settlement["requested_balance_rubles"]) if settlement.get("requested_balance_rubles") is not None else None,
                     automatic_balance=settlement.get("mode") == "automatic",
                     position_count=max(1, len(getattr(order, "items", ())) * 2 + (1 if order.delivery_total else 0)))
                 return result, invoices[0]
+            except RobotNotCalculated:
+                robot_pending = True
             except SettlementNotReady:
                 pass
         if attempt + 1 < attempts:
             await asyncio.sleep(2)
-    raise SettlementNotReady("МойСклад ещё рассчитывает оплату с баланса. Повторите через несколько секунд.")
+    exc_type = RobotNotCalculated if robot_pending else SettlementNotReady
+    raise exc_type("МойСклад ещё рассчитывает оплату с баланса. Повторите через несколько секунд.")
 
 
 async def robot_invoice_ready(order, settlement, *, client=None):
     try:
-        await _read_robot_invoice(order, settlement, client or get_moysklad_client(), readiness_only=True)
+        result, _ = await _read_robot_invoice(order, settlement, client or get_moysklad_client(), readiness_only=True)
+        _check_frozen_invoice(order, settlement, result)
         return True
     except SettlementNotReady:
         return False
@@ -191,6 +230,34 @@ async def robot_invoice_ready(order, settlement, *, client=None):
     except (ValueError, ArithmeticError) as exc:
         logger.warning("Settlement invoice inconsistent order_id=%s: %s", order.id, exc)
         raise PaymentRejected("invoice_not_verified", "Не удалось сверить счёт с МойСклад. Оплата не создана; обратитесь в поддержку.") from exc
+
+
+def _check_frozen_invoice(order, settlement, result):
+    if ("quoted_cash_rubles" in settlement
+            and money(settlement["quoted_cash_rubles"]) != result.cash_rubles):
+        raise PaymentRejected("settlement_quote_mismatch",
+            "Сумма счёта не совпала с итогом при оформлении. Оплата не создана.")
+    if (order.moysklad_invoiceout_id and order.moysklad_invoiceout_id != result.invoice_id
+            or settlement.get("status") == "confirmed" and (
+                settlement.get("invoice_id") != str(result.invoice_id)
+                or money(settlement.get("cash_rubles")) != result.cash_rubles
+                or money(order.grand_total) != result.cash_rubles
+                or money(settlement.get("balance_rubles")) != result.balance_rubles
+                or settlement.get("displayed_spent_rubles") != result.displayed_spent_rubles)):
+        raise PaymentRejected("settlement_changed", "Подтверждённый счёт изменился. Нужна сверка.")
+
+
+async def recheck_settled_invoice(order, documents):
+    settlement = order_settlement(order)
+    try:
+        result, _ = await _read_robot_invoice(order, settlement, documents.client, live_documents=documents)
+        _check_frozen_invoice(order, settlement, result)
+    except (SettlementNotReady, ValueError, ArithmeticError) as exc:
+        raise PaymentRejected("settlement_changed", "Подтверждённый счёт изменился. Нужна сверка.") from exc
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 429:
+            raise settlement_pending(rate_limit=exc.response) from exc
+        raise
 
 
 async def confirm_settlement_invoice(session, *, order, attempts=1, client=None):
@@ -214,6 +281,7 @@ async def confirm_settlement_invoice(session, *, order, attempts=1, client=None)
     client = client or get_moysklad_client()
     automatic = settlement.get("mode") == "automatic"
     result, invoice = await _read_robot_invoice(order, settlement, client, attempts=attempts)
+    _check_frozen_invoice(order, settlement, result)
 
     if result.balance_rubles > 0:
         await check_balance_use(session, counterparty_id=counterparty_id, amount=result.balance_rubles,
@@ -271,6 +339,8 @@ async def prepare_settlement_payment(session, *, order):
         await confirm_settlement_invoice(session, order=order)
         from .crm import sync_settlement_amount_to_crm
         await sync_settlement_amount_to_crm(session, order)
+    except RobotNotCalculated as exc:
+        raise RobotInvoicePending() from exc
     except SettlementNotReady as exc:
         raise settlement_pending() from exc
     except HTTPException:
@@ -316,7 +386,7 @@ async def verify_no_unapproved_balance(order, *, client=None, documents=None):
         raise PaymentRejected("unauthorized_invoice_change", "В МойСклад сумма счёта изменилась без согласия на списание бонусов. Оплата не создана; обратитесь в поддержку.")
 
 
-async def verify_standard_sbp_invoice(order, *, client=None, documents=None, discover_linked=False):
+async def verify_standard_sbp_invoice(order, *, client=None, documents=None, discover_linked=False, gross=None):
     from config import MOY_SKLAD_ORDER_SYNC_ENABLED
     if (not MOY_SKLAD_ORDER_SYNC_ENABLED or
             (order.checkout_snapshot or {}).get("order_export_version") != 1):
@@ -329,7 +399,7 @@ async def verify_standard_sbp_invoice(order, *, client=None, documents=None, dis
     try:
         remote = await documents.order(order_id)
         if discover_linked and not invoice_id:
-            # A manager's invoice is created by the external workflow. Never create a second one.
+            # Discovery is read-only regardless of which system issued the invoice.
             if entity_id(remote) != order_id:
                 raise PaymentRejected("invoice_mismatch", "Не удалось подтвердить заказ в МойСклад.")
             linked = remote.get("invoicesOut") or []
@@ -345,18 +415,23 @@ async def verify_standard_sbp_invoice(order, *, client=None, documents=None, dis
             raise settlement_pending(rate_limit=exc.response) from exc
         raise HTTPException(503, "Не удалось проверить счёт в МойСклад. Оплата не создана.") from exc
     try:
-        expected = money(order.grand_total) * 100
+        if owned_channel(order):
+            verify_owned_document(order, invoice, invoice=True)
+            currency_id = await verify_owned_order(order, remote, documents.client)
+        else:
+            currency_id = await verify_ruble_currency(documents.client, remote)
+        expected = money(order.grand_total if gross is None else gross) * 100
         identity = (order.checkout_snapshot or {}).get("moysklad_document_identity") or {}
         expected_agent = coerce_uuid(identity.get("counterparty_id"))
         expected_org = coerce_uuid(identity.get("organization_id"))
         if expected_agent is None or expected_org is None:
             raise ValueError("Expected MoySklad identities are missing; export must be verified")
-        currency_id = await verify_ruble_currency(documents.client, remote)
         if entity_id((invoice.get("rate") or {}).get("currency")) != currency_id:
             raise ValueError("Currency mismatch")
         linked = {entity_id(ref) for ref in (remote.get("invoicesOut") or [])}
         if (entity_id(remote) != order_id or entity_id(invoice) != invoice_id
-                or linked != {invoice_id} or entity_id(invoice.get("customerOrder")) != order_id
+                or linked != {invoice_id} or len(remote.get("invoicesOut") or []) != 1
+                or money(remote.get("shippedSum", 0)) > 0 or entity_id(invoice.get("customerOrder")) != order_id
                 or any(entity_id(remote.get(field)) != entity_id(invoice.get(field)) for field in ("agent", "organization"))
                 or any(entity_id(row.get("agent")) != expected_agent or entity_id(row.get("organization")) != expected_org
                        or money((row.get("rate") or {}).get("value", 1)) != 1 for row in (remote, invoice))
@@ -372,3 +447,66 @@ async def verify_standard_sbp_invoice(order, *, client=None, documents=None, dis
     except (AttributeError, ValueError) as exc:
         raise PaymentRejected("invoice_mismatch", "Сумма или связь счёта в МойСклад не совпадает с заказом. Оплата не создана; обратитесь в поддержку.") from exc
     return invoice_id
+
+
+async def verify_manager_handoff(session, order, *, allow_pending, read_only=False, robot_review=False):
+    """A reserve can be handed to a manager without promising an unverified cash total."""
+    from .stock_reservations import verify_remote_reservation
+
+    documents = PaymentDocuments(with_stock=True, expand_invoices=True)
+    await verify_remote_reservation(order, documents=documents)
+    remote = await documents.order(order.moysklad_customerorder_id)
+    settlement = order_settlement(order)
+    identity = order.checkout_snapshot.get("moysklad_document_identity") or {}
+    # A frozen cash quote requires invoice confirmation even for manager handoff.
+    allow_pending = allow_pending and (not awaiting_quoted_invoice(order) or (robot_review and read_only))
+    agent, org = (coerce_uuid(identity.get(k)) for k in ("counterparty_id", "organization_id"))
+    gross = money(settlement["gross_rubles"] if settlement else order.grand_total)
+    if (not agent or not org or entity_id(remote.get("agent")) != agent
+            or entity_id(remote.get("organization")) != org or order.currency != "RUB"
+            or money(remote.get("sum")) != gross * 100 or money(remote.get("payedSum")) != 0
+            or money(remote.get("shippedSum", 0)) != 0 or money((remote.get("rate") or {}).get("value", 1)) != 1
+            or settlement and (coerce_uuid(settlement.get("counterparty_id")) != agent
+                               or coerce_uuid(settlement.get("organization_id")) != org)):
+        raise PaymentRejected("manager_order_mismatch", "Не удалось подтвердить реквизиты или сумму заказа в МойСкладе.")
+    if (settlement and settlement.get("status") == "awaiting_invoice"
+            and money(order.grand_total) != gross - money(settlement.get("maximum_balance_rubles"))):
+        raise PaymentRejected("manager_amount_mismatch", "Сумма заказа изменилась. Нужна сверка.")
+    if remote.get("invoicesOut") or order.moysklad_invoiceout_id:
+        if settlement:
+            refs = remote.get("invoicesOut") or []
+            if (allow_pending and not owned_channel(order) and not order.moysklad_invoiceout_id
+                    and settlement.get("status") == "awaiting_invoice" and len(refs) == 1 and entity_id(refs[0])):
+                invoice = await documents.invoice(entity_id(refs[0]))
+                if (invoice and attributes(invoice).get(INVOICE_PROCESSED_ATTRIBUTE) in (None, False)
+                        and not has_unapproved_balance(remote, [invoice])):
+                    await verify_standard_sbp_invoice(order, documents=documents, discover_linked=True, gross=gross)
+                    return None
+            if read_only:
+                if settlement.get("status") == "confirmed":
+                    await recheck_settled_invoice(order, documents)
+                    return order.moysklad_invoiceout_id
+                # Only the worker can finalize the benefit and publish its amount.
+                await robot_invoice_ready(order, settlement, client=documents.client)
+                if not allow_pending or robot_review:
+                    raise settlement_pending()
+                return None
+            await prepare_settlement_payment(session, order=order)
+            # Confirmation commits and calls CRM. Verify the same financial
+            # document and reservation once more before publishing the handoff.
+            final_documents = PaymentDocuments(with_stock=True, expand_invoices=True)
+            await verify_remote_reservation(order, documents=final_documents)
+            await recheck_settled_invoice(order, final_documents)
+        else:
+            await verify_no_unapproved_balance(order, documents=documents)
+            return await verify_standard_sbp_invoice(order, documents=documents, discover_linked=True)
+        return order.moysklad_invoiceout_id
+    if (settlement and not allow_pending and not owned_channel(order)
+            and settlement.get("status") == "awaiting_invoice" and money(settlement["maximum_balance_rubles"]) > 0):
+        raise RobotInvoicePending()
+    if owned_channel(order) or settlement and not allow_pending:
+        raise settlement_pending()
+    await verify_ruble_currency(documents.client, remote)
+    if has_unapproved_balance(remote, []):
+        raise PaymentRejected("invoice_missing", "В заказе указано списание без подтверждённого счёта.")
+    return None

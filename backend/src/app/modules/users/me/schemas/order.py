@@ -2,8 +2,9 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, UUID4
 from src.database.schemas.orders.order import CheckoutIssue
+from src.database.models.orders.history import OrderStatusCode
 
 from src.database.limits import EXTERNAL_ID_MAX_LENGTH, ORDER_CODE_MAX_LENGTH, PAYMENT_METHOD_MAX_LENGTH, PAYMENT_STATUS_MAX_LENGTH, PROMO_CODE_MAX_LENGTH
 
@@ -11,7 +12,9 @@ PaymentMethod = Literal["later", "sbp"]
 
 
 class CreateOrderPayload(BaseModel):
+    checkout_request_id: UUID4 | None = None
     automatic_checkout: bool = False
+    expected_total_kopecks: int | None = Field(default=None, strict=True, ge=0, le=999_999_999_999)
     draft_id: int | None = Field(default=None, ge=1)
     payment_method: PaymentMethod
     code: str | None = Field(default=None, max_length=PROMO_CODE_MAX_LENGTH)
@@ -29,6 +32,7 @@ class CreatePaymentPayload(BaseModel):
 
 
 class PaymentStatusRead(BaseModel):
+    status_code: OrderStatusCode | None = None
     checkout_issue: CheckoutIssue | None = None
     checkout_progress: Literal["processing", "needs_review"] | None = None
     status: str = "success"
@@ -46,6 +50,7 @@ class PaymentStatusRead(BaseModel):
     is_paid: bool
     can_retry: bool
     awaiting_settlement: bool = False
+    manager_review: bool = False
     ms_reservation_confirmed: bool = False
     invoice_ready: bool | None = None
     export_retry_available: bool = False

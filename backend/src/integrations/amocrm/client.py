@@ -157,10 +157,13 @@ class AsyncAmoCRM:
     async def update_lead_price(self, lead_id: int, price: int) -> dict[str, Any]:
         return await self._patch(f"/api/v4/leads/{lead_id}", json={"price": price})
 
-    async def update_lead_order_fields(self, lead_id: int, fields: dict[int, object], *, price: int | None = None) -> dict[str, Any]:
+    async def update_lead_order_fields(self, lead_id: int, fields: dict[int, object], *, price: int | None = None,
+                                       add_tag: str | None = None) -> dict[str, Any]:
         payload = {"custom_fields_values": [self.transport.dump_payload(field) for field in build_lead_custom_fields(fields)]}
         if price is not None:
             payload["price"] = price
+        if add_tag:
+            payload["tags_to_add"] = [{"name": add_tag}]
         return await self._patch(f"/api/v4/leads/{lead_id}", json=payload)
 
     async def link_contact_to_lead(self, lead_id: int, contact_id: int) -> dict[str, Any]:

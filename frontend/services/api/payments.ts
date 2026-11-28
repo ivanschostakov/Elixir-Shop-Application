@@ -6,35 +6,37 @@ import type { CreatePaymentPayload, PaymentStatusRead } from "@/services/api/pay
 const paymentsEndpoint = ENDPOINTS.PAYMENTS
 type CheckoutRequest = Pick<CreatePaymentPayload, "order_id" | "payment_method">
 
-export function readSubmittedOrder(orderId: number): Promise<PaymentStatusRead> {
+export function readSubmittedOrder(orderId: number, timeoutMs?: number): Promise<PaymentStatusRead> {
     return apiGet<PaymentStatusRead>(`${paymentsEndpoint}/status`,
         { order_id: orderId, automatic_checkout: true, accept_pending_amount: true },
-        { appIntegrityAction: "payments:status" })
+        { appIntegrityAction: "payments:status", timeoutMs })
 }
 
 // Only a reopened order can adopt an unscheduled legacy draft.
-async function readCheckoutForResume(orderId: number): Promise<PaymentStatusRead | null> {
+async function readCheckoutForResume(orderId: number, timeoutMs?: number): Promise<PaymentStatusRead | null> {
     try {
-        const state = await readSubmittedOrder(orderId)
-        if (state.status_code || state.checkout_issue || state.checkout_progress ||
+        const state = await readSubmittedOrder(orderId, timeoutMs)
+        if (state.order_id !== orderId || state.status_code || state.checkout_issue || state.checkout_progress ||
             state.invoice_id || state.qr_url || state.qr_image || state.is_paid ||
             !["draft", "pending"].includes(state.payment_status ?? "") ||
-            (state.payment_method === "later" && state.ms_reservation_confirmed)) return state
+            (state.payment_method === "later" && state.payment_status === "pending" && state.ms_reservation_confirmed)) return state
     } catch (error) {
         if (!isSettlementPending(error)) throw error
     }
     return null
 }
 
-export async function submitCheckout(payload: CheckoutRequest, active: () => boolean, resume = false, onResumeRead?: () => void): Promise<PaymentStatusRead | null> {
+export async function submitCheckout(payload: CheckoutRequest, active: () => boolean, {
+    onResumeRead, remaining,
+}: { onResumeRead?: () => void; remaining?: () => number | undefined } = {}): Promise<PaymentStatusRead | null> {
     if (!active()) return null
-    if (resume) {
-        const existing = await readCheckoutForResume(payload.order_id)
+    if (onResumeRead) {
+        const existing = await readCheckoutForResume(payload.order_id, remaining?.())
         if (!active()) return null
-        onResumeRead?.()
+        onResumeRead()
         if (existing) return existing
     }
-    const result = await createPayment({ ...payload, automatic_checkout: true })
+    const result = await createPayment({ ...payload, automatic_checkout: true }, remaining?.())
     return active() ? result : null
 }
 

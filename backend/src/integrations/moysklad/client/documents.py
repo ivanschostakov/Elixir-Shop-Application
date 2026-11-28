@@ -91,8 +91,10 @@ class DocumentsMixin:
             "price": self._money_to_minor(unit_price),
         }
         if discount is not None:
-            normalized_discount = max(Decimal("0.00"), min(Decimal("100.00"), Decimal(discount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)))
-            position["discount"] = float(normalized_discount)
+            rate = Decimal(str(discount))
+            if not rate.is_finite() or not 0 <= rate <= 100 or rate != rate.quantize(Decimal("0.00000001")):
+                raise ValueError("Invalid MoySklad position discount")
+            position["discount"] = float(rate)
         return position
 
 
