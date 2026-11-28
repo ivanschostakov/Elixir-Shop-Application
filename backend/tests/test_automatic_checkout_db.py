@@ -15,7 +15,11 @@ from sqlalchemy.orm import Session
 from src.app.services.admin import jobs
 from src.app.services.orders import automatic_checkout as auto, payment_attempt, payments
 from src.database import SessionLocal
-from src.database.models import IntegrationRun, Order, User
+from src.database.models import IntegrationRun, Order, User, Variant
+from src.integrations.moysklad.order_sync import service as ms_export
+from src.integrations.moysklad.schemas import MoySkladCounterpartySyncResult
+from test_checkout_routes_matrix import make_pre_deadline_sbp
+from test_checkout_routes_matrix_providers import Accounting, install_providers
 from test_guest_checkout_api import _build_guest_order_payload, guest_email, registered_user, stub_amocrm
 from test_orders_api import (
     _build_pickup_payload, _create_ready_draft, _get_order, _update_order, sync_engine, variant_factory,
@@ -107,6 +111,19 @@ def test_order_commit_recovers_without_any_second_request(client, checkout, sour
     checkout.invoice.assert_not_awaited()
     checkout.wake.assert_awaited_once_with(run.id)
 
+    if method == "later":
+        # Exercise recovery through the real export plus live stock, currency and CRM reads.
+        assert first["checkout_snapshot"]["manager_order_handoff"] == {"version": 1, "state": "requested"}
+        accounting = Accounting(referral=False, spend=Decimal(0), robot_ready=False)
+        remote = install_providers(monkeypatch, accounting)
+        monkeypatch.setattr(remote.ms, "resolve_or_sync_counterparty", AsyncMock(return_value=
+            MoySkladCounterpartySyncResult(accounting.buyer, "recovery-buyer")))
+        with Session(sync_engine) as db:
+            for item in first["checkout_snapshot"]["checkout_data"]["items"]:
+                db.get(Variant, item["featureId"]).system_id = uuid4()
+            db.commit()
+        checkout.export.side_effect = ms_export.sync_order_to_moysklad
+
     # No app request after order creation. Recover the missing Redis delivery from SQL.
     recovered = AsyncMock()
     monkeypatch.setattr(jobs, "enqueue_integration_run", recovered)
@@ -138,6 +155,14 @@ def test_order_commit_recovers_without_any_second_request(client, checkout, sour
         checkout.invoice.assert_awaited_once()
     else:
         assert legacy.json()["ms_reservation_confirmed"] and legacy.json()["amount_rubles"] > 0
+        assert legacy.json()["manager_handoff_reason"] == "selected_manager"
+        assert accounting.writes == {("POST", "/entity/customerorder"): 1}
+        assert accounting.reads[f"/entity/customerorder/{accounting.oid}", "stock"] >= 1
+        assert accounting.reads[f"/entity/currency/{accounting.currency}", None] >= 1
+        remote.get_lead.assert_any_await(_get_order(oid).amocrm_lead_id)
+        remote.invoice.assert_not_awaited()
+        remote.sbp.assert_not_awaited()
+        client.portal.call(remote.ms.aclose)
 
 
 @pytest.mark.parametrize("source", ["draft", "basket", "guest"])
@@ -321,7 +346,8 @@ def test_quoted_manager_waits_then_fails_without_completion_or_amount(client, ch
         order.grand_total, order.amocrm_lead_id = Decimal("2474.10"), 123
         order.moysklad_customerorder_id = OID
         identity = {"counterparty_id": str(CID), "organization_id": str(ORG)}
-        order.checkout_snapshot = {**order.checkout_snapshot, "stock_reservation": {"status": "exported",
+        legacy_snapshot = {k: v for k, v in order.checkout_snapshot.items() if k != "manager_order_handoff"}
+        order.checkout_snapshot = {**legacy_snapshot, "stock_reservation": {"status": "exported",
             "remote_quantities": {"sku": 1}}, "moysklad_document_identity": identity, "settlement_payment": {
             **identity, "version": 1, "mode": "automatic", "status": "awaiting_invoice", "quoted_cash_rubles": "2474.10",
             "gross_rubles": "2484.10", "maximum_balance_rubles": "10"}}
@@ -358,6 +384,7 @@ def test_robot_delay_handoff_is_recoverable_without_a_second_collection(client, 
     from src.app.services.orders import robot_handoff as handoff, invoice_preparation
     from src.integrations.amocrm.constants import CF, CHECKOUT_PAYMENT_ENUMS, STATUS_IDS
     oid, headers = checkout.submit(method="sbp")
+    make_pre_deadline_sbp(oid)
     rid = _run(oid).id
     with Session(sync_engine) as db:
         row = db.get(Order, oid)

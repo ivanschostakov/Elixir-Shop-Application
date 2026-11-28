@@ -146,6 +146,7 @@ class CheckoutIssue(BaseModel):
 
 
 class OrderRead(OrderBase):
+    manager_handoff_reason: str | None = None
     model_config = ConfigDict(from_attributes=True)
 
     ms_reservation_confirmed: bool = False

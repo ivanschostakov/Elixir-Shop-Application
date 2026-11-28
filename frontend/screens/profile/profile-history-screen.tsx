@@ -31,7 +31,7 @@ import { useTheme } from "@/providers/theme-provider"
 import { formatMoney } from "@/screens/checkout/checkout-screen.utils"
 import { getOrders } from "@/services/api/orders"
 import { confirmedBalanceAmount } from "@/utils/discount-display"
-import { laterCheckoutState, visibleOrderTotal } from "@/screens/payment/payment-state"
+import { hasManagerSignal, laterCheckoutState, managerHandoffInProgress, managerMessage, visibleOrderTotal } from "@/screens/payment/payment-state"
 import type { OrderHistoryBucket, OrderRead, OrderStatusCode } from "@/services/api/orders.types"
 import { spacing } from "@/theme/spacing"
 import { createProfileHistoryScreenStyles } from "./profile-history-screen.styles"
@@ -335,14 +335,18 @@ function OrderHistoryCard({ order }: { order: OrderRead }) {
     const isCompleted = order.history_bucket === "completed"
     const visibleItems = order.items.slice(0, 4)
     const statusLabel = t(ORDER_STATUS_LABEL_KEYS[order.status_code] ?? "profile.history.status.unknown")
-    const awaitingCheckout = order.status_code === "processing" || order.status_code === "checkout_failed"
-    const statusMessage = t(awaitingCheckout
-        ? ORDER_STATUS_MESSAGE_KEYS[order.status_code]
+    const awaitingCheckout = order.status_code === "processing" || order.status_code === "preparing" || order.status_code === "checkout_failed"
+    const managerAcknowledged = hasManagerSignal(order) && !order.checkout_issue && !order.is_paid && !order.is_canceled &&
+        !order.is_shipped && order.payment_method === "later" && order.payment_status === "pending"
+    const transferring = managerHandoffInProgress(order)
+    const statusMessage = t(transferring ? "payment.managerTransferring"
+        : awaitingCheckout ? ORDER_STATUS_MESSAGE_KEYS[order.status_code]
+        : managerAcknowledged ? managerMessage(order)
         : laterState === "reserving" ? "payment.reservationWaiting"
         : laterState === "calculating" ? "payment.acceptedCalculating"
         : ORDER_STATUS_MESSAGE_KEYS[order.status_code] ?? "profile.history.status.unknown")
-    const reason = checkoutIssueReason(order.checkout_issue)
-    const retryMessage = checkoutRetryMessage(order.checkout_issue, t)
+    const reason = transferring ? null : checkoutIssueReason(order.checkout_issue)
+    const retryMessage = transferring ? null : checkoutRetryMessage(order.checkout_issue, t)
 
     const handleOpenOrder = useCallback(() => {
         router.push({ pathname: ROUTES.payment, params: { orderId: String(order.id) } })

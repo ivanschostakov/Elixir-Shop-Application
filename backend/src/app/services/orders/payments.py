@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from .payment_rejection import PaymentRejected
 from .export_retry import check_failed_export
@@ -25,6 +26,7 @@ from src.integrations.intellectmoney import IntellectMoneyError, get_intellectmo
 from src.integrations.moysklad.order_sync import MOY_SKLAD_INVOICEOUT_STATE_PAID, MOY_SKLAD_STATE_INVOICE_PAID, MOY_SKLAD_STATE_INVOICE_SENT, sync_moysklad_customerorder_state, sync_moysklad_invoiceout_state
 
 from .crm import _move_lead_to_payment_result_status, _move_lead_to_pending_payment
+from . import checkout_deadline
 from src.app.services.referrals.paid_orders import sync_paid_order_referral_to_app_safe
 from .payment_qr_storage import build_order_payment_qr_url, find_order_payment_qr_path, save_order_payment_qr
 from .payment_attempt import PaymentDocuments, payment_backoff, settlement_pending
@@ -151,6 +153,9 @@ def _payment_status_payload(order: Order, *, payment_step: str | None = None, qr
 
 
 def _accepted_manager_order(order, accepts_pending_amount):
+    from . import manager_delivery
+    if manager_delivery.accepted(order):
+        return manager_delivery.response(order)
     settlement = order_settlement(order) or {}
     if awaiting_quoted_invoice(order):
         return None
@@ -314,6 +319,34 @@ async def _ensure_persisted_paid_state(session: AsyncSession, order: Order) -> O
     return updated_order
 
 
+async def _pin_pending_qr(session, order, *, invoice_id, payment_step, qr_url, qr_image, expires_at=None):
+    if checkout_deadline.CLOCK not in (getattr(order, "checkout_snapshot", None) or {}):
+        return
+    if order.payment_invoice_id != invoice_id or order.payment_status not in {"pending", "created"}:
+        raise HTTPException(409, "Payment attempt changed before QR publication")
+    payload = _payment_status_payload(order, payment_step=payment_step, qr_url=qr_url,
+                                      qr_image=qr_image, expires_at=expires_at)
+    await checkout_deadline.record_ready(session, order, payload)
+    await session.commit()
+
+
+async def _opening_bank_call(order, call, **kwargs):
+    clock = (getattr(order, "checkout_snapshot", None) or {}).get(checkout_deadline.CLOCK)
+    if not clock:
+        return await call(**kwargs)
+    remaining = (datetime.fromisoformat(clock["deadline_at"]) - checkout_deadline.now()).total_seconds()
+    if remaining <= 0:
+        raise checkout_deadline.DeadlineExpired()
+    timer = asyncio.timeout(remaining)
+    try:
+        async with timer:
+            return await call(**kwargs)
+    except TimeoutError as exc:
+        if timer.expired():
+            raise checkout_deadline.DeadlineExpired() from exc
+        raise
+
+
 async def _checked_sbp_payment_payload(
     session: AsyncSession,
     *,
@@ -389,6 +422,8 @@ async def _checked_sbp_payment_payload(
         await verify_zero_order(session, order)
     saved_qr_image = await _resolve_payment_qr_image(request, order, qr_image=qr_image, qr_url=qr_url)
     if payment_step in PENDING_PAYMENT_STEPS and (saved_qr_image or qr_url):
+        await _pin_pending_qr(session, order, invoice_id=checked_invoice_id, payment_step=payment_step,
+                              qr_url=qr_url, qr_image=saved_qr_image)
         order = await _move_lead_to_pending_payment(session, order, qr_invoice_id=checked_invoice_id)
         if direct and (order.is_paid or order.is_canceled or order.is_shipped
                        or order.payment_invoice_id != checked_invoice_id or order.payment_status not in {"pending", "created"}):
@@ -534,6 +569,10 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
         order = await _ensure_persisted_paid_state(session, order)
         return _payment_status_payload(order)
 
+    from . import manager_delivery
+    if manager_delivery.receipt(order):
+        return manager_delivery.response(order)
+
     if requested_payment_method not in {"later", "sbp"}:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported payment method")
 
@@ -657,8 +696,9 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
     try:
         if automatic or direct:
             await _lock_provider_claim(session, order, None, terms)
+        checkout_deadline.require_open(order)
         expires_at = datetime.now() + timedelta(minutes=30)
-        create_invoice_result = await intellectmoney.create_invoice(order_id=str(order.order_number), service_name=f"Заказ №{order.order_number}", amount_rub=order.grand_total, user_name=user_name, email=order.recipient.email, success_url=urls["success_url"], fail_url=urls["fail_url"], back_url=urls["back_url"], result_url=urls["result_url"], preference="Sbp")
+        create_invoice_result = await _opening_bank_call(order, intellectmoney.create_invoice, order_id=str(order.order_number), service_name=f"Заказ №{order.order_number}", amount_rub=order.grand_total, user_name=user_name, email=order.recipient.email, success_url=urls["success_url"], fail_url=urls["fail_url"], back_url=urls["back_url"], result_url=urls["result_url"], preference="Sbp")
 
         result_payload = create_invoice_result.get("Result") or {}
         invoice_id = str(
@@ -678,9 +718,10 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
             await _lock_provider_claim(session, order, invoice_id, terms)
         if owned_channel(order):
             await _verify_provider_purchase(order, invoice_id)
-        sbp_result = await intellectmoney.sbp_payment(invoice_id=invoice_id, success_url=urls["success_url"], fail_url=urls["fail_url"], ip_address=ip_address)
+        checkout_deadline.require_open(order)
+        sbp_result = await _opening_bank_call(order, intellectmoney.sbp_payment, invoice_id=invoice_id, success_url=urls["success_url"], fail_url=urls["fail_url"], ip_address=ip_address)
         parsed_sbp = intellectmoney.parse_payment_state(sbp_result)
-        state_result = await intellectmoney.get_bank_card_payment_state(invoice_id=invoice_id)
+        state_result = await _opening_bank_call(order, intellectmoney.get_bank_card_payment_state, invoice_id=invoice_id)
         parsed_state = intellectmoney.parse_payment_state(state_result)
         payment_step = parsed_state["payment_step"] or parsed_sbp["payment_step"]
         if direct:
@@ -709,6 +750,8 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
         else:
             order = await update_order( session, order, OrderUpdate(payment_status=_payment_status_from_step(payment_step)), commit=True)
             if saved_qr_image or qr_url:
+                await _pin_pending_qr(session, order, invoice_id=invoice_id, payment_step=payment_step,
+                                      qr_url=qr_url, qr_image=saved_qr_image, expires_at=expires_at)
                 order = await _move_lead_to_pending_payment(session, order, qr_invoice_id=invoice_id)
                 await _record_invoice_sent(session, order)
 
@@ -736,6 +779,10 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
 
 async def get_payment_status_for_order(session: AsyncSession, *, request: Request, order: Order,
                                        accept_pending_amount: bool = False, check_invoice: bool = False) -> dict[str, Any]:
+    from . import manager_delivery
+    if (manager_delivery.receipt(order) and not order.is_paid and not order.is_canceled
+            and order.payment_status not in {"paid", "canceled", "refunded"}):
+        return manager_delivery.response(order)
     if check_invoice and order.is_canceled and not order.is_paid:
         return {**_payment_status_payload(order), "payment_status": "canceled", "can_retry": False}
     if (check_invoice and not order.is_paid and not order.payment_invoice_id

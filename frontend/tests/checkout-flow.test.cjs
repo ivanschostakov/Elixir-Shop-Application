@@ -379,7 +379,7 @@ test("unknown member create outcome checks the request without offering another 
     await tick()
     app.render()
     await tick()
-    t.mock.timers.tick(20_000)
+    t.mock.timers.tick(60_000)
     app.render()
     await tick()
     app.render()
@@ -679,7 +679,7 @@ test("native confirmation pins precisely the displayed quote even if prices chan
     const app = mount(t, "checkout", { pricing, status: () => ({ order_id: 42, checkout_progress: "processing" }) })
     app.render()
     app.cta().onPress()
-    assert.equal(app.alerts[0][1], "93.47")
+    assert.equal(app.alerts[0][1], "93.47\n\npayment.methodSbpDescription")
     pricing.quote.cash_total = "101.10"
     app.render()
     app.alerts[0][2][2].onPress()
@@ -820,6 +820,93 @@ test("an SBP checkout handed to a manager ends without a QR, payable amount or s
     assert.equal(app.cta().accessibilityLabel, "route.profileHistory")
 })
 
+test("one minute ends the blocking wait, not the order: only a confirmed status announces handoff", async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] })
+    let routed = false
+    let confirmed = false
+    const app = mount(t, "checkout", { platform: "web", status: () => ({
+        order_id: 42, manager_review: routed, manager_handoff_reason: confirmed ? "qr_timeout" : null,
+        payment_method: confirmed ? "later" : "sbp", checkout_progress: confirmed ? null : "processing",
+        payment_status: "pending", status_code: confirmed ? "created" : undefined,
+        amount_rubles: null, ms_reservation_confirmed: false,
+    }) })
+    app.render()
+    app.cta().onPress()
+    app.render()
+    await tick()
+    app.render()
+    t.mock.timers.tick(59_999)
+    await tick()
+    app.render()
+    assert.equal(app.cta().accessibilityLabel, "payment.processingOrder")
+    t.mock.timers.tick(1)
+    app.render()
+    assert.equal(app.cta().accessibilityLabel, "payment.checkInvoice")
+    assert.ok(!app.elements().includes("payment.pendingLaterTitle"))
+    assert.ok(!app.elements().includes("payment.managerTransferring"))
+    routed = true
+    t.mock.timers.tick(5_000)
+    await tick()
+    app.render()
+    assert.ok(app.elements().includes("payment.managerTransferring"))
+    assert.ok(app.elements().includes("payment.managerTransferWait"))
+    assert.ok(!app.elements().includes("payment.managerQrTimeout"))
+    assert.ok(!app.elements().includes("checkout.grandTotalLabel"))
+    confirmed = true
+    t.mock.timers.tick(6_000)
+    await tick()
+    app.render()
+    assert.ok(app.elements().includes("payment.managerQrTimeout"))
+    assert.equal(app.cta().accessibilityLabel, "route.profileHistory")
+    assert.ok(!app.elements().includes("checkout.grandTotalLabel"))
+    assert.equal(app.calls[0][0], "member")
+    assert.ok(app.calls.slice(1).every(([path, query]) => path === "/payments/status" && query.order_id === 42))
+})
+
+test("bank review revokes the displayed QR and even a captured pay action for the same invoice", async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] })
+    const state = { order_id: 42, payment_status: "pending", payment_method: "sbp", status_code: "invoice_sent",
+        invoice_id: "same-bank-invoice", qr_url: "https://example.test/pay", qr_image: "https://example.test/qr.png" }
+    const app = mount(t, "payment", { params: { orderId: "42", submitted: "1" }, status: () => ({ ...state }) })
+    for (let i = 0; i < 3; i++) { app.render(); await tick() }
+    app.render()
+    const oldPay = app.cta().onPress
+    assert.equal(app.cta().accessibilityLabel, "payment.tapToPayPlaceholder")
+    Object.assign(state, { manager_review: true, manager_handoff_reason: "payment_reconciliation",
+        status_code: "processing", can_retry: true, payment_method: "later", amount_rubles: null })
+    t.mock.timers.tick(3_000)
+    await tick()
+    oldPay()
+    app.render()
+    assert.deepEqual(app.links, [])
+    assert.ok(!app.elements().some(n => n.props?.source?.uri === state.qr_image))
+    assert.ok(app.elements().includes("payment.managerTransferring"))
+    assert.ok(!app.elements().includes("payment.managerPaymentReview"))
+    state.status_code = "waiting_response"
+    t.mock.timers.tick(3_000)
+    await tick()
+    app.render()
+    assert.ok(app.elements().includes("payment.managerPaymentReview"))
+    assert.equal(app.cta().accessibilityLabel, "route.profileHistory")
+    assert.ok(app.calls.every(([path, query]) => path === "/payments/status" && query.order_id === 42))
+})
+
+test("history distinguishes confirmed manager reasons from preparation without guessing a total", t => {
+    for (const [reason, key] of Object.entries({ qr_timeout: "payment.managerQrTimeout",
+        payment_reconciliation: "payment.managerPaymentReview", order_reconciliation: "payment.managerOrderReview",
+        selected_manager: "payment.pendingLaterMessage" })) {
+        for (const ready of [false, true]) {
+            const app = mount(t, "history", { orderFields: { payment_method: "later", payment_status: "pending",
+                status_code: ready ? "created" : "preparing", manager_review: true, manager_handoff_reason: reason,
+                grand_total: "123", amount_rubles: null } })
+            app.render()
+            assert.equal(app.historyCard().includes(key), ready)
+            assert.equal(app.historyCard().includes("payment.managerTransferring"), !ready)
+            assert.ok(!app.historyCard().includes("checkout.grandTotalLabel"))
+        }
+    }
+})
+
 test("one deadline includes creation and a stalled status read; checking again recovers only the saved order", async t => {
     t.mock.timers.enable({ apis: ["Date", "setTimeout"] })
     const receipt = deferred(), firstRead = deferred()
@@ -837,8 +924,8 @@ test("one deadline includes creation and a stalled status read; checking again r
     await tick()
     app.render()
     assert.equal(params.orderId, "42")
-    assert.deepEqual(app.budgets, [20_000, 8_000])
-    t.mock.timers.tick(8_000)
+    assert.deepEqual(app.budgets, [60_000, 48_000])
+    t.mock.timers.tick(48_000)
     app.render()
     assert.ok(app.elements().includes("payment.settlementWaitingTimeout"))
     assert.equal(app.cta().accessibilityLabel, "payment.checkInvoice")
@@ -846,7 +933,6 @@ test("one deadline includes creation and a stalled status read; checking again r
     await tick()
     app.render()
     assert.ok(!app.elements().includes("payment.successTitle"))
-    t.mock.timers.tick(90_000)
     assert.equal(reads, 1)
     app.cta().onPress()
     app.render()
@@ -918,7 +1004,7 @@ test("unknown creation times out without replay, including on reload; a late rec
     app.render()
     app.cta().onPress()
     app.render()
-    t.mock.timers.tick(20_000)
+    t.mock.timers.tick(60_000)
     app.render()
     assert.ok(app.elements().includes("payment.lostOrderReceipt"))
     const reopened = mount(t, "checkout", { params: { ...params } })
@@ -942,7 +1028,7 @@ test("unknown creation times out without replay, including on reload; a late rec
     await tick()
     saved.render()
     assert.deepEqual(saved.calls.map(c => c[0]), ["/payments/status"])
-    t.mock.timers.tick(20_000)
+    t.mock.timers.tick(60_000)
     await tick()
     saved.render()
     assert.ok(saved.elements().includes("payment.settlementWaitingTimeout"))

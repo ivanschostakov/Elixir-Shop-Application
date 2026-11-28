@@ -48,6 +48,9 @@ class Accounting:
         self.delivery_service = uuid4()
         self.balance = spend
         self.robot_ready = robot_ready
+        self.available_stock = 5
+        self.stock_read_overrides = {}
+        self.reads = Counter()
         self.writes = Counter()
         self.order = self.invoice = self.order_readback = self.invoice_readback = None
         self.card = {"id": str(self.buyer), "salesAmount": 0, "attributes": [
@@ -77,7 +80,7 @@ class Accounting:
             body = json.loads(request.content)
             rows = body["positions"]
             for row in rows:
-                row["stock"] = {"quantity": 5, "reserve": row.get("reserve", 0)}
+                row["stock"] = {"quantity": self.available_stock, "reserve": row.get("reserve", 0)}
             self.order = {**body, "id": str(self.oid), "sum": sum(map(position_kopecks, rows)),
                           "rate": {"value": 1, "currency": ref("currency", self.currency)},
                           "payedSum": 0, "shippedSum": 0, "applicable": True, "invoicesOut": [],
@@ -97,10 +100,14 @@ class Accounting:
             f"/entity/invoiceout/{self.iid}": self.invoice,
         }
         assert path in rows, f"Unexpected MoySklad request: {path}"
+        fields = request.url.params.get("fields")
+        self.reads[path, fields] += 1
+        if path == f"/entity/customerorder/{self.oid}" and self.order and fields == "stock":
+            rows[path] = {**self.order, **self.stock_read_overrides}
         if path == f"/entity/customerorder/{self.oid}" and self.order and (
             "positions.assortment" in request.url.params.get("expand", "").split(",")
         ):
-            self.order_readback = deepcopy(self.order)
+            self.order_readback = deepcopy(rows[path])
         if path == f"/entity/invoiceout/{self.iid}" and self.invoice:
             self.invoice_readback = deepcopy(self.invoice)
         return httpx.Response(200 if rows[path] is not None else 404, json=rows[path])
@@ -133,6 +140,7 @@ def install_providers(patch, accounting):
     patch.setattr("src.app.services.orders.creation.delivery._enrich_selected_delivery_address_payload", AsyncMock())
 
     lead = {"fields": {}}
+    crm_events = []
     async def create(**kwargs):
         assert "id" not in lead, "duplicate CRM lead"
         lead.update(id=91301, price=kwargs["price"], status=kwargs["status_id"],
@@ -145,18 +153,21 @@ def install_providers(patch, accounting):
             lead["price"] = price
         if add_tag:
             lead["tags"].add(add_tag)
+            crm_events.append(("tag", lead_id, add_tag))
         lead["fields"].update({k: deepcopy(v) for k, v in fields.items() if v is not None})
         return {"id": lead_id}
 
     async def read(lead_id):
         assert lead_id == lead["id"]
+        crm_events.append(("read", lead_id, frozenset(lead["tags"])))
         return {"id": lead_id, "price": lead["price"], "status_id": lead["status"],
                 "_embedded": {"tags": [{"name": t} for t in lead["tags"]]}, "custom_fields_values": [
                     {"field_id": k, "values": [{"enum_id": v.enum_id} if getattr(v, "enum_id", None)
                                                else {"value": v}]} for k, v in lead["fields"].items() if v is not None]}
 
     create_lead, patch_fields, note = AsyncMock(side_effect=create), AsyncMock(side_effect=update), AsyncMock()
-    for key, mock in (("create_lead_with_contact_and_note", create_lead), ("get_lead", AsyncMock(side_effect=read)),
+    get_lead = AsyncMock(side_effect=read)
+    for key, mock in (("create_lead_with_contact_and_note", create_lead), ("get_lead", get_lead),
                       ("update_lead_order_fields", patch_fields), ("add_lead_note", note)):
         patch.setattr(crm.amocrm_client, key, mock, raising=False)
 
@@ -167,12 +178,15 @@ def install_providers(patch, accounting):
     sbp = AsyncMock(return_value=state)
     patch.setattr(gateway, "create_invoice", invoice)
     patch.setattr(gateway, "sbp_payment", sbp)
-    patch.setattr(gateway, "get_bank_card_payment_state", AsyncMock(return_value=state))
+    bank_state = AsyncMock(return_value=state)
+    patch.setattr(gateway, "get_bank_card_payment_state", bank_state)
     async def purchase(*, invoice_id):
         args = invoice.await_args.kwargs
         return {"Result": {"Invoice": {"InvoiceId": invoice_id, "OrderId": args["order_id"],
                 "TotalAmount": {"Currency": "RUB", "Amount": str(args["amount_rub"])}},
                 "Eshop": {"EshopId": gateway.shop_id}}}
-    patch.setattr(gateway, "get_purchase_info", purchase)
+    purchase_info = AsyncMock(side_effect=purchase)
+    patch.setattr(gateway, "get_purchase_info", purchase_info)
     return SimpleNamespace(ms=ms, lead=lead, create_lead=create_lead, patch_fields=patch_fields, note=note,
-                           invoice=invoice, sbp=sbp, qr_url=qr_url)
+                           get_lead=get_lead, crm_events=crm_events, invoice=invoice, sbp=sbp, bank_state=bank_state,
+                           purchase_info=purchase_info, qr_url=qr_url)

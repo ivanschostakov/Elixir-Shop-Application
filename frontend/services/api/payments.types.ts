@@ -1,4 +1,4 @@
-import type { CheckoutIssue, OrderRead } from "@/services/api/orders.types"
+import type { CheckoutIssue, ManagerHandoff, OrderRead } from "@/services/api/orders.types"
 
 export type CreatePaymentPayload = {
     automatic_checkout?: boolean
@@ -8,8 +8,7 @@ export type CreatePaymentPayload = {
     retry_export?: boolean
 }
 
-export type PaymentStatusRead = {
-    manager_review?: boolean
+export type PaymentStatusRead = ManagerHandoff & {
     status_code?: OrderRead["status_code"]
     checkout_issue?: CheckoutIssue | null
     checkout_progress?: "processing" | "needs_review" | null

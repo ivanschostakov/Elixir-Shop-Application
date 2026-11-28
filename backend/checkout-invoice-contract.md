@@ -14,6 +14,23 @@ cash-due field must match the verified MS documents. The reporting order budget
 may equal the verified gross or its whole-ruble truncation; the native deal
 budget is not authoritative. Neither is a substitute for cash due.
 
+## One minute for mobile SBP
+
+New automatic SBP checkouts freeze a single UTC deadline at request ingress.
+Retrying, closing the app, or restarting the worker does not reset it. The
+first verified QR must be bound to the original provider invoice **before**
+the deadline. At 60 seconds without that receipt, collection stops. A separate
+SQL-backed worker delivers the same order to its CRM deal; it does not need a
+robot invoice or a running Redis queue. If a bank submission may have happened,
+the deal is marked for payment reconciliation, not a replacement payment.
+Keep the original provider reference to reconcile paid callbacks.
+
+An explicit manager order does not wait for an invoice. Normal delivery
+requires a verified order and reservation, and an acknowledged CRM update.
+If only the deal can be verified, send it to manual review without confirming
+stock, cash due, or payment. When CRM is unavailable, persist and retry delivery;
+the deadline cuts off QR issuance, not network delays or human response time.
+
 ## Merchandise prices on export
 
 New orders freeze `ms_position_pricing_version: 2`, catalog unit prices and
@@ -103,7 +120,8 @@ linked, processed invoice and cross-check exact cash, spend labels, current
 wallet and competing orders. It cannot start or commit an authoritative
 single-order calculation out of turn.
 
-After an actual missing or unprocessed invoice is observed for positive MS
+For legacy intents without a frozen one-minute deadline, after an actual
+missing or unprocessed invoice is observed for positive MS
 spend, the checkout worker schedules a new check 20 seconds later. On another
 such observation it verifies the same order and stock, saves an irreversible
 handoff decision, and tags the existing linked CRM deal for balance review.

@@ -363,7 +363,7 @@ async def sync_settlement_amount_to_crm(session: AsyncSession, order: Order) -> 
     order.checkout_snapshot = snapshot
     await session.commit()
 
-async def ensure_order_has_amocrm_lead(session: AsyncSession, order: Order, *, user: User) -> int:
+async def ensure_order_has_amocrm_lead(session: AsyncSession, order: Order, *, user: User, single_send: bool = False) -> int:
     promo = customerorder_promo_code(order.checkout_snapshot or {})
     exported = bool(getattr(order, "moysklad_customerorder_id", None))
     if order.amocrm_lead_id:
@@ -426,6 +426,16 @@ async def ensure_order_has_amocrm_lead(session: AsyncSession, order: Order, *, u
         grand_total=order.grand_total,
         order_date=order.created_at,
     )
+    if single_send:
+        # Retrying an ambiguous CRM POST may create a second deal. Recover it by order number instead.
+        await session.scalar(select(Order.id).where(Order.id == order.id).with_for_update())
+        await session.refresh(order, attribute_names=["checkout_snapshot", "amocrm_lead_id"])
+        if order.amocrm_lead_id:
+            return int(order.amocrm_lead_id)
+        if (order.checkout_snapshot or {}).get("crm_lead_send_intent"):
+            raise HTTPException(503, "Awaiting confirmation of the existing CRM deal")
+        order.checkout_snapshot = {**(order.checkout_snapshot or {}), "crm_lead_send_intent": True}
+        await session.commit()
     lead = await amocrm_client.create_lead_with_contact_and_note(
         lead_name=lead_name,
         price=int(order.grand_total.quantize(Decimal("1"), rounding=ROUND_HALF_UP)),

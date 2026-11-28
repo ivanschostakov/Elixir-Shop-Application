@@ -39,7 +39,7 @@ import {
     parseDraftId,
 } from "@/screens/checkout/checkout-screen.utils"
 import { createPaymentScreenStyles } from "@/screens/payment/payment-screen.styles"
-import { checkoutStatus, confirmedPaidOrderId, managerHandoffConfirmed, mergePaymentState, paymentQr, resolvePaymentPhase, visibleOrderTotal } from "@/screens/payment/payment-state"
+import { checkoutStatus, confirmedPaidOrderId, hasManagerSignal, managerHandoffConfirmed, managerHandoffInProgress, managerMessage, mergePaymentState, paymentQr, resolvePaymentPhase, visibleOrderTotal } from "@/screens/payment/payment-state"
 import { useThemeStyles } from "@/hooks/use-theme-styles"
 import { createGuestOrder, isGuestPhoneExistsError } from "@/services/api/guest"
 import { ApiError } from "@/services/api/client"
@@ -66,7 +66,8 @@ type RewardMode = "cashback" | "promo"
 type PaymentPhase = "select" | "review" | "processing" | "waiting" | "sbp" | "pending" | "success" | "failure" | "timeout"
 type SummarySection = "contact" | "items"
 
-const CHECKOUT_WAIT_MS = 20_000
+const CHECKOUT_WAIT_MS = 60_000
+const QR_IMAGE_LOAD_MS = 20_000
 const PAYMENT_CHROME_TEMPLATE = { footer: "none" } as const
 const CONFETTI_COLORS = ["#E94E77", "#F6C85F", "#3CAEA3", "#20639B", "#F17300", "#7B61FF"] as const
 const CONFETTI_PIECES = Array.from({ length: 64 }, (_, index) => ({
@@ -377,12 +378,15 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
         && resolvedItemsCount > 0,
     )
     const { statusCode, issue } = checkoutStatus(order, payment)
+    const transferring = managerHandoffInProgress(order, payment ?? latestPayment.current)
+        && (phase === "select" || phase === "processing" || phase === "waiting" || phase === "timeout")
     const checkoutFailed = statusCode === "checkout_failed"
     const resolvedOrderStatusLabel = statusCode
         ? t(ORDER_STATUS_LABEL_KEYS[statusCode] ?? "profile.history.status.unknown")
         : null
     const canContinue = hasResolvedOrderInfo && !submitting
     const canRetry = Boolean(order && payment?.can_retry && ["error", "canceled"].includes(payment.payment_status ?? "") && !order.is_canceled && !order.is_paid
+        && !hasManagerSignal(payment) && !hasManagerSignal(order) && resolvedPaymentMethod === "sbp"
         && !payment.checkout_progress && !issue && !checkoutFailed && statusCode !== "processing" && statusCode !== "preparing")
     const missingStateMessage = orderLoadError ?? t("payment.orderMissingMessage")
     const shouldShowFooter = Boolean(routeOrderId) || hasResolvedOrderInfo || loading || loadingOrder || phase !== "select" || submitting
@@ -514,11 +518,17 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
     }, [isContactExpanded, isItemsExpanded, scrollToSection])
 
     const applyPaymentStatus = useCallback(async (
-        next: PaymentStatusRead, orderAtRead: OrderRead, method: PaymentMethod, active: () => boolean,
+        next: PaymentStatusRead, orderAtRead: OrderRead, method: PaymentMethod, active: () => boolean, afterDeadline = false,
     ) => {
         if (!active()) return
         if (next.order_id !== orderAtRead.id) throw new Error(t("payment.statusCheckFailed"))
         let snapshot = orderAtRead
+        const current = mergePaymentState(latestPayment.current, next)
+        // Revoke old bank actions before any compatibility read can stall.
+        if (latestPayment.current && !paymentQr(current).link && !paymentQr(current).image) {
+            latestPayment.current = current
+            setPayment(current)
+        }
         // Older status endpoints can clear checkout_progress without returning the final order status.
         if (!next.checkout_progress && !next.checkout_issue && (
             (!next.status_code && ["processing", "checkout_failed", "preparing"].includes(snapshot.status_code)) ||
@@ -532,10 +542,10 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
             snapshot = { ...snapshot, grand_total: String(next.amount_rubles) }
         }
         if (snapshot !== orderAtRead) setOrder(snapshot)
-        const current = mergePaymentState(latestPayment.current, next)
         latestPayment.current = current
         setPayment(current)
-        const nextPhase = resolvePaymentPhase(current, method, snapshot)
+        const resolved = resolvePaymentPhase(current, method, snapshot)
+        const nextPhase = afterDeadline && resolved === "waiting" ? "timeout" : resolved
         setPhase(nextPhase)
         if (nextPhase === "failure") setErrorMessage(
             checkoutStatus(snapshot, next).statusCode === "checkout_failed" ? t("payment.checkoutReview")
@@ -719,7 +729,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
             busy: false, disabled: false, label: t("payment.checkInvoice"),
             onPress: () => {
                 readOnlyResume.current = true
-                latestPayment.current = null
+                if (!hasManagerSignal(latestPayment.current)) latestPayment.current = null
                 setPayment(null)
                 setPhase("select")
             },
@@ -734,7 +744,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
             return {
                 busy: true,
                 disabled: true,
-                label: t("payment.processingOrder"),
+                label: t(transferring ? "payment.managerTransferring" : "payment.processingOrder"),
                 onPress: null as (() => void) | null,
             }
         }
@@ -788,6 +798,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
         }
     }, [
         canRetry,
+        transferring,
         readingAttempt,
         requestKey,
         recoverSubmission,
@@ -882,7 +893,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
     ])
 
     const awaiting = phase === "processing" || phase === "waiting" || (phase === "select" && Boolean(routeOrderId))
-    const showForm = Boolean(CheckoutForm && (phase === "review" || (selection ? awaiting : phase === "select" && !params.orderId && !params.submitted)))
+    const showForm = Boolean(!transferring && CheckoutForm && (phase === "review" || (selection ? awaiting : phase === "select" && !params.orderId && !params.submitted)))
     useApplyScreenTemplate("feed", paymentChromeTemplate, !showForm)
 
     // One budget for create, status, legacy adoption and all backoffs, including a stalled fetch.
@@ -891,6 +902,8 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
         deadline.current ??= Date.now() + CHECKOUT_WAIT_MS
         const timer = setTimeout(() => {
             paymentStatusRequestIdRef.current += 1
+            legacyResumeId.current = null
+            readOnlyResume.current = true
             setSubmitting(false)
             setLoadingOrder(false)
             setPhase("timeout")
@@ -922,6 +935,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
 
         const method = resolvePaymentMethod(order.payment_method)
         const readOnly = readOnlyResume.current || params.submitted === "1"
+            || hasManagerSignal(order) || order.status_code === "preparing"
             || Boolean(order.payment_provider) || order.is_canceled || order.status_code === "processing" || order.status_code === "checkout_failed" || Boolean(order.checkout_issue)
             || order.is_paid || order.is_shipped || Boolean(order.payment_invoice_id) || order.history_bucket === "completed"
         if (!readOnly && !method) {
@@ -951,11 +965,12 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
 
     useEffect(() => {
         const orderId = payment?.order_id ?? order?.id
-        if (!order || !orderId || (phase !== "waiting" && phase !== "sbp")) return
+        if (!order || !orderId || (phase !== "waiting" && phase !== "sbp" && phase !== "timeout")) return
         let active = true
         const generation = paymentStatusRequestIdRef.current
         const current = () => active && generation === paymentStatusRequestIdRef.current && withinDeadline()
-        let delay = 3000
+        const afterDeadline = phase === "timeout"
+        let delay = afterDeadline ? 5000 : 3000
         let timer: ReturnType<typeof setTimeout>
         const poll = async () => {
             if (!current()) return
@@ -964,9 +979,10 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
                 return
             }
             try {
-                const next = await readOrResume(orderId, resolvedPaymentMethod, current)
+                const next = afterDeadline ? await readSubmittedOrder(orderId, 8000)
+                    : await readOrResume(orderId, resolvedPaymentMethod, current)
                 if (!current() || !next) return
-                const nextPhase = await applyPaymentStatus(next, order, resolvedPaymentMethod, current)
+                const nextPhase = await applyPaymentStatus(next, order, resolvedPaymentMethod, current, afterDeadline)
                 if (nextPhase !== phase) return
                 delay = Math.min(15000, delay + 1000)
             } catch (error) {
@@ -1003,12 +1019,13 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
         const timer = setTimeout(() => {
             setErrorMessage(t("payment.qrLoadFailed"))
             setPhase("failure")
-        }, CHECKOUT_WAIT_MS)
+        }, QR_IMAGE_LOAD_MS)
         return () => clearTimeout(timer)
     }, [phase, qrLinkTarget, qrSourceUri, isQrVisualReady, t])
 
+    const managerChecking = payment?.manager_handoff_reason === "payment_reconciliation" || payment?.manager_handoff_reason === "order_reconciliation"
     useEffect(() => {
-        const shouldPlayCelebrate = phase === "success" || phase === "pending"
+        const shouldPlayCelebrate = phase === "success" || (phase === "pending" && !managerChecking)
         if (!shouldPlayCelebrate) {
             confettiProgress.stopAnimation()
             confettiProgress.setValue(0)
@@ -1023,7 +1040,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
             useNativeDriver: true,
         }).start()
 
-    }, [confettiProgress, phase])
+    }, [confettiProgress, managerChecking, phase])
 
     const renderConfettiOverlay = () => (
         <View pointerEvents="none" style={paymentScreenStyles.confettiLayer}>
@@ -1069,6 +1086,14 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
     )
 
     const renderVisualCard = () => {
+        if (transferring) return (
+            <View style={paymentScreenStyles.visualCard} accessibilityLiveRegion="polite">
+                <View style={paymentScreenStyles.failureVisualBody}>
+                    <Text accessibilityRole="header" style={paymentScreenStyles.sectionTitle}>{t("payment.managerTransferring")}</Text>
+                    <Text style={paymentScreenStyles.stateText}>{t("payment.managerTransferWait")}</Text>
+                </View>
+            </View>
+        )
         if (phase === "sbp" && (qrLinkTarget || shouldRenderQrImage)) {
             return (
                 <View style={[paymentScreenStyles.visualCard, paymentScreenStyles.visualCardQROnly]}>
@@ -1152,6 +1177,14 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
         }
 
         if (phase === "pending") {
+            if (managerChecking) return (
+                <View style={paymentScreenStyles.visualCard}>
+                    <View style={paymentScreenStyles.failureVisualBody}>
+                        <Text style={paymentScreenStyles.sectionTitle}>{t("payment.managerCheckingTitle")}</Text>
+                        <Text style={paymentScreenStyles.stateText}>{t(managerMessage(payment))}</Text>
+                    </View>
+                </View>
+            )
             return (
                 <View style={paymentScreenStyles.visualCard}>
                     {renderConfettiOverlay()}
@@ -1171,7 +1204,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
                                 {resolvedOrderStatusLabel ?? t("payment.pending")}
                             </Text>
                             <Text style={paymentScreenStyles.successTitle}>{t("payment.pendingLaterTitle")}</Text>
-                            <Text style={paymentScreenStyles.successMessage}>{t(payment?.manager_review ? "payment.managerBalanceReview" : "payment.pendingLaterMessage")}</Text>
+                            <Text style={paymentScreenStyles.successMessage}>{t(managerMessage(payment))}</Text>
                         </View>
                     </View>
                 </View>
@@ -1376,7 +1409,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
                 ) : (
                     <>
                         {renderVisualCard()}
-                        {!awaiting && order ? renderSummaryCard() : null}
+                        {!awaiting && !transferring && order ? renderSummaryCard() : null}
                     </>
                 )}
             </ScrollView>

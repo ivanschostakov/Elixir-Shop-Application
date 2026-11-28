@@ -71,7 +71,7 @@ def _checkout_snapshot_item(item) -> dict[str, Any]:
     }
 
 
-def _build_checkout_snapshot(draft: OrderDraft, *, payment_method: str, selected_delivery_service: str, selected_delivery_payload: dict[str, Any], resolved_benefits: dict[str, Any] | None = None, client_platform: str | None = None, linked_buyer_id=None, catalog_sources=None) -> dict[str, Any]:
+def _build_checkout_snapshot(draft: OrderDraft, *, payment_method: str, selected_delivery_service: str, selected_delivery_payload: dict[str, Any], resolved_benefits: dict[str, Any] | None = None, client_platform: str | None = None, linked_buyer_id=None, catalog_sources=None, automatic_checkout: bool = False) -> dict[str, Any]:
     if draft.recipient is None: raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Recipient is required")
     items = [_checkout_snapshot_item(item) for item in draft.items]
     if catalog_sources is not None:
@@ -117,4 +117,6 @@ def _build_checkout_snapshot(draft: OrderDraft, *, payment_method: str, selected
         }
     assign_invoice_channel(snapshot)
     freeze_zero_checkout(snapshot, currency=getattr(draft, "currency", None))
+    if automatic_checkout and payment_method == "later":
+        snapshot["manager_order_handoff"] = {"version": 1, "state": "requested"}
     return snapshot

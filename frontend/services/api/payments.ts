@@ -16,7 +16,9 @@ export function readSubmittedOrder(orderId: number, timeoutMs?: number): Promise
 async function readCheckoutForResume(orderId: number, timeoutMs?: number): Promise<PaymentStatusRead | null> {
     try {
         const state = await readSubmittedOrder(orderId, timeoutMs)
-        if (state.order_id !== orderId || state.status_code || state.checkout_issue || state.checkout_progress ||
+        if (state.order_id !== orderId || state.manager_review || state.manager_handoff_reason ||
+            state.status === "processing" || state.status === "preparing" || state.status === "needs_review" ||
+            state.status_code || state.checkout_issue || state.checkout_progress ||
             state.invoice_id || state.qr_url || state.qr_image || state.is_paid ||
             !["draft", "pending"].includes(state.payment_status ?? "") ||
             (state.payment_method === "later" && state.payment_status === "pending" && state.ms_reservation_confirmed)) return state
@@ -74,7 +76,8 @@ export async function createPaymentWhenReady(
         if (checkFirst) {
             const state = await getPaymentStatus(payload.order_id, true, remaining(), payload.payment_method === "later")
             if (!isActive()) return null
-            if (state.checkout_progress || state.checkout_issue || state.status_code === "processing" || state.status_code === "checkout_failed" ||
+            if (state.manager_review || state.manager_handoff_reason || state.status === "processing" || state.status === "preparing" ||
+                state.status === "needs_review" || state.checkout_progress || state.checkout_issue || state.status_code === "preparing" || state.status_code === "processing" || state.status_code === "checkout_failed" ||
                 state.is_paid || state.invoice_id || state.qr_url || state.qr_image || ["paid", "refunded", "canceled", "error", "partial", "hold"].includes(state.payment_status ?? "")) return state
             if (payload.payment_method === "later" && state.payment_method === "later" && state.ms_reservation_confirmed && state.payment_status === "pending" && state.invoice_ready !== false) return state
             if (state.invoice_ready === false) {

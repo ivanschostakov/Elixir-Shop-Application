@@ -9,6 +9,7 @@ from src.database.schemas import OrderItemRead, OrderRead
 from .serialization_utils import build_order_item_image_url, get_products_by_id, get_variants_by_id
 from .stock_reservations import has_exported_reservation
 from .checkout_readiness import customer_order_status
+from . import manager_delivery
 from .robot_handoff import confirmed_handoff
 from src.integrations.moysklad.settlement_checkout import awaiting_quoted_invoice
 
@@ -52,7 +53,14 @@ def _serialize_order(request: Request, order: Order, *, products_by_id: dict[int
     elif run and order.is_canceled and not order.is_paid:
         issue = public_issue(run, order)
         if issue: issue = {**issue, "retrying": False}
+    delivered = manager_delivery.receipt(order) if manager_delivery.accepted(order) else {}
+    if delivered:
+        code = get_order_status_code(order)
+        if code in {"created", "processing", "checkout_failed"}:
+            code = "created" if delivered["verified"] and delivered["reason"] != "payment_reconciliation" else "waiting_response"
+        issue = None
     return OrderRead(
+        manager_handoff_reason=delivered.get("reason"),
         id=order.id,
         order_code=order.order_code,
         order_number=order.order_number,
@@ -60,7 +68,7 @@ def _serialize_order(request: Request, order: Order, *, products_by_id: dict[int
         user_id=order.user_id,
         delivery_address_id=order.delivery_address_id,
         recipient_id=order.recipient_id,
-        status=STATUS_LABELS_BY_CODE[code][0] if code in {"processing", "checkout_failed"} else "Оформляем заказ" if code == "preparing" else order.status,
+        status=STATUS_LABELS_BY_CODE[code][0] if delivered or code in {"processing", "checkout_failed"} else "Оформляем заказ" if code == "preparing" else order.status,
         checkout_issue=issue,
         items_count=order.items_count,
         total_quantity=order.total_quantity,
@@ -75,11 +83,11 @@ def _serialize_order(request: Request, order: Order, *, products_by_id: dict[int
         selected_delivery_service=order.selected_delivery_service,
         selected_delivery_payload=order.selected_delivery_payload,
         checkout_snapshot=order.checkout_snapshot,
-        ms_reservation_confirmed=has_exported_reservation(order),
-        payment_method=order.payment_method,
+        ms_reservation_confirmed=delivered["verified"] if delivered else has_exported_reservation(order),
+        payment_method="later" if delivered else order.payment_method,
         payment_provider=order.payment_provider,
         payment_status=order.payment_status,
-        payment_invoice_id=order.payment_invoice_id,
+        payment_invoice_id=None if delivered else order.payment_invoice_id,
         payment_paid_at=order.payment_paid_at,
         payment_error=order.payment_error,
         amocrm_lead_id=order.amocrm_lead_id,

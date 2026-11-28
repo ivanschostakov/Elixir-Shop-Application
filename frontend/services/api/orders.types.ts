@@ -1,6 +1,10 @@
 import type { DeliveryAddressRead, DeliveryRecipientRead } from "@/services/api/order-drafts.types"
 
 export type OrderHistoryBucket = "active" | "completed"
+export type ManagerHandoff = {
+    manager_review?: boolean
+    manager_handoff_reason?: "selected_manager" | "qr_timeout" | "payment_reconciliation" | "order_reconciliation" | null
+}
 export type OrderStatusCode =
     | "processing"
     | "checkout_failed"
@@ -40,7 +44,7 @@ export type OrderItemRead = {
     updated_at: string
 }
 
-export type OrderRead = {
+export type OrderRead = ManagerHandoff & {
     id: number
     order_code: string
     order_number: string
@@ -57,6 +61,7 @@ export type OrderRead = {
     basket_subtotal: string
     delivery_total: string
     grand_total: string
+    amount_rubles?: number | null
     currency: string
     delivery_period_min: number | null
     delivery_period_max: number | null

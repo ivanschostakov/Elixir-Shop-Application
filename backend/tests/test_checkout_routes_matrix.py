@@ -73,10 +73,37 @@ def run_now(client, run):
     client.portal.call(jobs.execute_integration_run, run.id)
 
 
+def make_pre_deadline_sbp(order_id):
+    # Historical in-flight SBP orders predate both the frozen deadline and its watchdog.
+    with Session(sync_engine) as db:
+        order = db.get(Order, order_id)
+        run = db.scalars(select(IntegrationRun).where(
+            IntegrationRun.idempotency_key == f"app:complete-checkout:{order_id}")).one()
+        assert order.payment_method == "sbp" and run.status == "queued"
+        order.checkout_snapshot = {k: v for k, v in order.checkout_snapshot.items() if k != "sbp_deadline_v1"}
+        run.input_json = {k: v for k, v in run.input_json.items() if k != "sbp_deadline_v1"}
+        watch = db.scalars(select(IntegrationRun).where(
+            IntegrationRun.idempotency_key == f"app:sbp-deadline:{order_id}")).one()
+        db.delete(watch)
+        db.commit()
+
+
 @pytest.fixture
 def submit(client, registered_user, variant_factory, stub_amocrm, monkeypatch):
     providers = []
-    def start(referral, spend, welcome, method, *, delayed=False, shared=False):
+    def start(referral, spend, welcome, method, *, delayed=False, shared=False, legacy_manager=False):
+        if legacy_manager:
+            # Emulate the historical snapshot writer, before the outbox freezes its terms.
+            from src.app.services.orders.creation import draft as draft_creation
+            build_snapshot = draft_creation._build_checkout_snapshot
+
+            def build_unmarked(*args, **kwargs):
+                snapshot = build_snapshot(*args, **kwargs)
+                snapshot.pop("manager_order_handoff", None)
+                return snapshot
+
+            assert method == "later"
+            monkeypatch.setattr(draft_creation, "_build_checkout_snapshot", build_unmarked)
         direct = spend == 0 and not shared
         accounting = Accounting(referral, spend, robot_ready=not direct and not delayed)
         remote = install_providers(monkeypatch, accounting)
@@ -120,6 +147,8 @@ def submit(client, registered_user, variant_factory, stub_amocrm, monkeypatch):
         assert result.status_code == 202, result.text
         oid = result.json()["id"]
         snapshot = result.json()["checkout_snapshot"]
+        if method == "sbp" or legacy_manager:
+            assert "manager_order_handoff" not in snapshot
         assert snapshot["ms_position_pricing_version"] == 2
         assert snapshot["benefits"]["reward_program"] == ("partner" if referral else "bonus")
         if direct:
@@ -182,7 +211,7 @@ def assert_once(c):
     return order
 
 
-def replay(client, c):
+def replay(client, c, *, check_payment=None):
     original_ids = application_ids(c)
     repeat = client.post(URL, headers=c.headers, json=c.body)
     assert repeat.is_success and repeat.json()["id"] == c.oid, repeat.text
@@ -191,6 +220,8 @@ def replay(client, c):
     # A mobile retry can still carry the originally selected SBP method after a handoff.
     ack = client.post("/api/v1/payments/create", headers=c.headers, json={**payload, "payment_method": c.method})
     assert ack.is_success and ack.json()["order_id"] == c.oid, ack.text
+    if check_payment is not None:
+        check_payment(ack.json())
     status = client.get("/api/v1/payments/status", headers=c.headers, params=payload)
     assert status.is_success, status.text
     assert status.json()["order_id"] == c.oid and not status.json()["is_paid"]
@@ -201,9 +232,9 @@ def replay(client, c):
 @pytest.mark.parametrize("referral", [False, True], ids=["cumulative", "referral"])
 @pytest.mark.parametrize("welcome", [False, True], ids=["no-welcome", "welcome"])
 @pytest.mark.parametrize("spend", [Decimal("0"), SPEND], ids=["zero", "positive"])
-@pytest.mark.parametrize("method", ["sbp", "later"], ids=["sbp", "manager"])
+@pytest.mark.parametrize("method", ["sbp", "later"], ids=["sbp", "legacy-manager"])
 def test_checkout_routes_matrix(client, submit, referral, spend, welcome, method):
-    c = submit(referral, spend, welcome, method)
+    c = submit(referral, spend, welcome, method, legacy_manager=method == "later")
     run = job(c.oid)
     client.portal.call(jobs.execute_integration_run, run.id)
     result = job(c.oid)
@@ -253,11 +284,13 @@ def test_checkout_routes_matrix(client, submit, referral, spend, welcome, method
 
 @pytest.mark.parametrize("referral", [False, True], ids=["cumulative", "referral"])
 @pytest.mark.parametrize("welcome", [False, True], ids=["no-welcome", "welcome"])
-@pytest.mark.parametrize("method", ["sbp", "later"])
+@pytest.mark.parametrize("method", ["sbp", "later"], ids=["legacy-sbp", "legacy-manager"])
 def test_delayed_robot_handoff_survives_late_invoice_and_replay(client, submit, monkeypatch, referral, welcome, method, advance_payment_wait):
     from src.app.services.orders import robot_handoff
     monkeypatch.setattr(robot_handoff, "GRACE", timedelta(0))
-    c = submit(referral, SPEND, welcome, method, delayed=True)
+    c = submit(referral, SPEND, welcome, method, delayed=True, legacy_manager=method == "later")
+    if method == "sbp":
+        make_pre_deadline_sbp(c.oid)
     run = job(c.oid)
     client.portal.call(jobs.execute_integration_run, run.id)
     waiting = job(c.oid)
@@ -300,9 +333,9 @@ def test_delayed_robot_handoff_survives_late_invoice_and_replay(client, submit, 
         c.remote.sbp.assert_not_awaited()
 
 
-@pytest.mark.parametrize("method", ["sbp", "later"], ids=["sbp", "manager"])
+@pytest.mark.parametrize("method", ["sbp", "later"], ids=["sbp", "legacy-manager"])
 def test_shared_channel_zero_does_not_bypass_invoice(client, submit, method, advance_payment_wait):
-    c = submit(True, Decimal("0"), True, method, delayed=True, shared=True)
+    c = submit(True, Decimal("0"), True, method, delayed=True, shared=True, legacy_manager=method == "later")
     run = job(c.oid)
     client.portal.call(jobs.execute_integration_run, run.id)
     waiting = job(c.oid)

@@ -316,3 +316,15 @@ test("an invoice is not a QR and pending alone is not a manager acknowledgement"
     assert.equal(resolvePaymentPhase({ ...pendingSbp, is_paid: true }, "sbp"), "success")
     assert.equal(resolvePaymentPhase({ ...pendingSbp, payment_status: "canceled" }, "sbp"), "failure")
 })
+
+test("bank reconciliation needs an acknowledgment, not a successful GET or a cached bank link", () => {
+    const review = { order_id: 42, payment_method: "later", payment_status: "pending", status: "success",
+        manager_handoff_reason: "payment_reconciliation", manager_review: true, invoice_id: "bank" }
+    assert.equal(resolvePaymentPhase(review, "sbp"), "waiting")
+    assert.equal(resolvePaymentPhase({ ...review, status: "acknowledged" }, "sbp"), "pending")
+    assert.equal(resolvePaymentPhase({ ...review, status_code: "preparing", payment_status: "error" }, "sbp"), "waiting")
+    const stale = { ...review, payment_method: "sbp", manager_review: false, manager_handoff_reason: null, qr_url: "https://example.test/pay" }
+    assert.equal(resolvePaymentPhase(mergePaymentState(review, stale), "sbp"), "waiting")
+    assert.equal(resolvePaymentPhase(mergePaymentState(review, { ...stale, payment_method: null }), "sbp"), "waiting")
+    assert.equal(resolvePaymentPhase(mergePaymentState(review, { ...stale, is_paid: true }), "sbp"), "success")
+})

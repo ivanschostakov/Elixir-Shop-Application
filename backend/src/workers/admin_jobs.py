@@ -15,6 +15,7 @@ from src.app.services.admin.jobs import (
     PROCESSING_QUEUE_NAME,
     acknowledge_queued_marker,
     execute_integration_run,
+    due_checkout_watches,
     move_due_scheduled_runs,
     parse_job,
     recover_due_database_runs,
@@ -44,8 +45,28 @@ async def _cleanup_customer_events() -> int:
     return deleted
 
 
-async def run_forever() -> None:
-    stop_event = asyncio.Event()
+async def _deadline_lane(stop_event):
+    active = {}
+    try:
+        while not stop_event.is_set():
+            try:
+                for rid, task in list(active.items()):
+                    if task.done():
+                        del active[rid]
+                        task.result()
+                if len(active) < 8:
+                    for rid in await due_checkout_watches(8 - len(active), tuple(active)):
+                        active[rid] = asyncio.create_task(execute_integration_run(rid))
+            except Exception:
+                log.exception("Checkout deadline recovery failed")
+            await asyncio.sleep(0.5)
+    finally:
+        for task in active.values():
+            task.cancel()
+        await asyncio.gather(*active.values(), return_exceptions=True)
+
+
+async def _queue_loop(stop_event):
     cache = get_cache_service()
     await cache.connect()
     redis = cache.client
@@ -53,10 +74,6 @@ async def run_forever() -> None:
         raise RuntimeError("Redis is required for the admin job worker")
 
     loop = asyncio.get_running_loop()
-    for signal_name in ("SIGINT", "SIGTERM"):
-        with suppress(AttributeError, NotImplementedError):
-            loop.add_signal_handler(getattr(signal, signal_name), stop_event.set)
-
     await recover_processing_queue()
     await recover_due_database_runs()
     await _cleanup_customer_events()
@@ -85,6 +102,25 @@ async def run_forever() -> None:
             finally: await redis.lrem(PROCESSING_QUEUE_NAME, 1, payload)
             
     finally: await cache.close()
+
+
+async def run_forever() -> None:
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for signal_name in ("SIGINT", "SIGTERM"):
+        with suppress(AttributeError, NotImplementedError):
+            loop.add_signal_handler(getattr(signal, signal_name), stop_event.set)
+    watchdog = asyncio.create_task(_deadline_lane(stop_event))
+    try:
+        while not stop_event.is_set():
+            try:
+                await _queue_loop(stop_event)
+            except Exception:
+                log.exception("Admin queue unavailable; SQL deadline recovery remains active")
+                await asyncio.sleep(2)
+    finally:
+        watchdog.cancel()
+        await asyncio.gather(watchdog, return_exceptions=True)
 
 
 if __name__ == "__main__":

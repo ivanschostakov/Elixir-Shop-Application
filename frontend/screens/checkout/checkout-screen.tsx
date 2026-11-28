@@ -477,7 +477,7 @@ export default function CheckoutScreen({ busy, orderDraft, basketSource, draftSo
         }
         methodAlertOpen.current = true
         const dismiss = () => { methodAlertOpen.current = false }
-        Alert.alert(t("checkout.paymentMethodTitle"), grandTotal ?? undefined, [
+        Alert.alert(t("checkout.paymentMethodTitle"), [grandTotal, t("payment.methodSbpDescription")].filter(Boolean).join("\n\n"), [
             { text: t("checkout.paymentMethodCancel"), style: "cancel", onPress: dismiss },
             { text: t("payment.methodLaterTitle"), onPress: () => proceed("later") },
             { text: t("payment.methodSbpTitle"), onPress: () => proceed("sbp") },
@@ -1290,6 +1290,7 @@ export default function CheckoutScreen({ busy, orderDraft, basketSource, draftSo
                                         </View>
                                         <View style={checkoutScreenStyles.bonusToggleCopy}>
                                             <Text style={checkoutScreenStyles.bonusToggleValue}>{label}</Text>
+                                            {option === "sbp" ? <Text style={checkoutScreenStyles.rewardModeOptionHint}>{t("payment.methodSbpDescription")}</Text> : null}
                                         </View>
                                     </Pressable>
                                 )

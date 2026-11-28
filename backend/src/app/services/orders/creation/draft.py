@@ -118,7 +118,8 @@ async def create_order_from_draft_for_user(session: AsyncSession, *, user: User,
     verify_checkout_total(grand_total, expected_total_kopecks)
     from src.app.services.discounts import get_non_discountable_product_ids
     resolved_benefits["discount_excluded_product_ids"] = sorted(await get_non_discountable_product_ids(session, [item.product_id for item in draft.items]))
-    checkout_snapshot = _build_checkout_snapshot(draft, client_platform=client_platform, payment_method=payment_method, selected_delivery_service=selected_delivery_service, selected_delivery_payload=selected_delivery_payload, resolved_benefits=resolved_benefits, linked_buyer_id=user.moysklad_counterparty_id, catalog_sources={vid: (v.price, v.product) for vid, v in variants_by_id.items()})
+    checkout_snapshot = _build_checkout_snapshot(draft, client_platform=client_platform, payment_method=payment_method, selected_delivery_service=selected_delivery_service, selected_delivery_payload=selected_delivery_payload, resolved_benefits=resolved_benefits, linked_buyer_id=user.moysklad_counterparty_id, catalog_sources={vid: (v.price, v.product) for vid, v in variants_by_id.items()},
+                                             automatic_checkout=checkout_request is not None)
     delivery_string = _delivery_string(selected_delivery_service, normalize_address_for_cf(selected_delivery_payload.get("address")))
 
     order_code = await _generate_order_code(session)

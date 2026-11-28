@@ -19,6 +19,7 @@ from config import (
 from src.app.services.cache import get_cache_service
 from src.app.services.orders.invoice_preparation import InvoicePreparationPending, RobotGracePending
 from src.app.services.orders import checkout_lifecycle as lifecycle
+from src.app.services.orders import checkout_deadline
 from src.app.services.admin.exports import generate_admin_export
 from src.app.services.admin.campaigns import execute_push_campaign, mark_push_campaign_failed
 from src.app.services.admin.alerts import raise_admin_alert, resolve_admin_alert
@@ -43,6 +44,11 @@ SCHEDULED_QUEUE_NAME = f"{ADMIN_JOB_QUEUE_NAME}:scheduled"
 QUEUE_MARKER_PREFIX = f"{ADMIN_JOB_QUEUE_NAME}:run"
 WORKER_HEARTBEAT_PREFIX = f"{ADMIN_JOB_QUEUE_NAME}:heartbeat"
 PENDING_RUN_STATUSES = frozenset(("queued", "retrying"))
+DELIVERY_ALERT_THRESHOLD = 3
+
+
+def _failure_fingerprint(run):
+    return f"integration:{run.provider}:{run.operation}:{run.target_type or '-'}:{run.target_id or '-'}"
 
 
 def _order_audit_snapshot(order) -> dict[str, Any]:
@@ -237,6 +243,7 @@ async def recover_due_database_runs() -> int:
 
         due_ids = list((await db.execute(
             select(IntegrationRun.id).where(
+                IntegrationRun.operation != checkout_deadline.WATCH,
                 IntegrationRun.status.in_(PENDING_RUN_STATUSES),
                 or_(IntegrationRun.next_attempt_at.is_(None), IntegrationRun.next_attempt_at <= now),
             ).order_by(IntegrationRun.started_at.asc()).limit(200)
@@ -246,6 +253,24 @@ async def recover_due_database_runs() -> int:
     for run_id in due_ids:
         await enqueue_integration_run(int(run_id))
     return len(due_ids)
+
+
+async def due_checkout_watches(limit, exclude=()):
+    """Independent SQL lane: a long financial operation or an unavailable Redis must not hide a deadline."""
+    now = datetime.now(timezone.utc)
+    async with SessionLocal() as db:
+        rows = (await db.scalars(select(IntegrationRun).where(
+            IntegrationRun.provider == "app", IntegrationRun.operation == checkout_deadline.WATCH,
+            IntegrationRun.id.not_in(exclude),
+            or_(and_(IntegrationRun.status.in_(PENDING_RUN_STATUSES), IntegrationRun.next_attempt_at <= now),
+                and_(IntegrationRun.status == "running", IntegrationRun.heartbeat_at < now - timedelta(seconds=ADMIN_JOB_STALE_SECONDS))),
+        ).order_by(IntegrationRun.next_attempt_at, IntegrationRun.id).limit(limit).with_for_update(skip_locked=True))).all()
+        for row in rows:
+            if row.status == "running":
+                row.status, row.next_attempt_at = "retrying", now
+        ids = [row.id for row in rows]
+        await db.commit()
+        return ids
 
 
 async def _run_order_operation(operation: str, target_id: str | None) -> dict[str, Any]:
@@ -263,10 +288,16 @@ async def _run_order_operation(operation: str, target_id: str | None) -> dict[st
             return await recheck_payment_status_for_admin(db, order=order)
 
         if operation == "prepare_robot_invoice":
+            if await checkout_deadline.manager_owns_documents(db, order):
+                return {"skipped": "manager_owns_collection"}
             from src.app.services.orders.invoice_preparation import prepare_robot_invoice
             return await prepare_robot_invoice(db, order)
 
         if operation == "moysklad_order_sync":
+            if (order.checkout_snapshot or {}).get("manager_delivery") or (
+                    checkout_deadline.elapsed(order.checkout_snapshot or {})
+                    and await checkout_deadline.manager_owns_documents(db, order)):
+                return {"skipped": "manager_owns_collection"}
             result = await sync_order_to_moysklad(db, order=order, user=order.user)
             if result.skipped_reason:
                 raise RuntimeError(f"MoySklad order sync skipped: {result.skipped_reason}")
@@ -413,6 +444,20 @@ async def _execute_operation(run_id: int) -> dict[str, Any]:
         async with SessionLocal() as db:
             return await lifecycle.notify_result(db, int(target_id), input_json["state"])
 
+    if provider == "app" and operation == checkout_deadline.WATCH and target_type == "order":
+        async with SessionLocal() as db:
+            result = await checkout_deadline.route_due(db, int(target_id))
+            if result.get("manager_review") or result.get("paid"):
+                primary = await checkout_deadline.intent_row(db, int(target_id))
+                if primary and primary.status != "success":
+                    primary.status, primary.error, primary.next_attempt_at = "success", None, None
+                    primary.finished_at = datetime.now(timezone.utc)
+                    primary.counters_json = result
+                    await lifecycle.record_state(db, primary, "created")
+                    await resolve_admin_alert(db, fingerprint=_failure_fingerprint(primary))
+                    await db.commit()
+            return result
+
     if provider == "app" and operation == lifecycle.OPERATION and target_type == "order":
         from src.app.services.orders.automatic_checkout import complete_checkout
         async with SessionLocal() as db:
@@ -423,6 +468,8 @@ async def _execute_operation(run_id: int) -> dict[str, Any]:
         async with SessionLocal() as db:
             order = await get_order_by_id(db, int(target_id))
             if order is None: return {"skipped": "order_missing"}
+            if await checkout_deadline.manager_owns_documents(db, order):
+                return {"skipped": "manager_owns_collection"}
             return await mark_invoice_sent(db, order, input_json or {})
 
     if provider == "moysklad" and operation == "catalog_sync" and target_type is None:
@@ -494,10 +541,29 @@ async def execute_integration_run(run_id: int) -> None:
                 return
             run.error = _error_text(error)
             run.heartbeat_at = datetime.now(timezone.utc)
-            if is_retryable_error(error) and lifecycle.can_attempt(run, run.heartbeat_at):
-                retry_delay = retry_delay_for_error(error, run.attempts)
+            watch = run.provider == "app" and run.operation == checkout_deadline.WATCH
+            deliver_only = watch or lifecycle.awaiting_manager(run)
+            if deliver_only or (is_retryable_error(error) and lifecycle.can_attempt(run, run.heartbeat_at)):
+                retry_delay = min(30, 5 * run.attempts) if deliver_only else retry_delay_for_error(error, run.attempts)
                 run.status = "retrying"
                 run.next_attempt_at = run.heartbeat_at + timedelta(seconds=retry_delay)
+                if deliver_only:
+                    stats = dict(run.counters_json or {})
+                    failures = stats["manager_delivery_failures"] = stats.get("manager_delivery_failures", 0) + 1
+                    if failures >= DELIVERY_ALERT_THRESHOLD and not stats.get("manager_delivery_alerted"):
+                        # Keep retry scheduling durable even if the alert table is temporarily unavailable.
+                        try:
+                            async with db.begin_nested():
+                                await raise_admin_alert(db, severity="error", source="integration",
+                                    code="integration_run_failed", title_ru="Не подтверждена передача менеджеру",
+                                    title_en="Manager delivery unacknowledged",
+                                    message=f"{run.provider}.{run.operation}: {run.error}",
+                                    fingerprint=_failure_fingerprint(run), entity_type="order", entity_id=run.target_id,
+                                    path=f"/sales/orders/{run.target_id}")
+                            stats["manager_delivery_alerted"] = True
+                        except Exception:
+                            log.exception("Failed to alert on stalled manager delivery run_id=%s", run_id)
+                    run.counters_json = stats
                 if lifecycle.has_hour_window(run):
                     run.next_attempt_at = min(run.next_attempt_at, lifecycle.deadline(run))
                     retry_delay = math.ceil((run.next_attempt_at - run.heartbeat_at).total_seconds())
@@ -520,7 +586,7 @@ async def execute_integration_run(run_id: int) -> None:
                     "title_ru": "Сбой фоновой операции",
                     "title_en": "Background operation failed",
                     "message": f"{run.provider}.{run.operation}: {run.error}",
-                    "fingerprint": f"integration:{run.provider}:{run.operation}:{run.target_type or '-'}:{run.target_id or '-'}",
+                    "fingerprint": _failure_fingerprint(run),
                     "entity_type": run.target_type or "integration_run",
                     "entity_id": run.target_id or run.id,
                     "path": alert_path,
@@ -538,7 +604,7 @@ async def execute_integration_run(run_id: int) -> None:
                     await alert_db.commit()
             except Exception:
                 log.exception("Failed to create integration failure alert run_id=%s", run_id)
-        if retry_delay is not None:
+        if retry_delay is not None and not watch:
             try:
                 await enqueue_integration_run(run_id, delay_seconds=retry_delay)
             except Exception:
@@ -560,7 +626,10 @@ async def execute_integration_run(run_id: int) -> None:
         if lifecycle.is_checkout(run) and not counters.get("skipped"):
             await lifecycle.record_state(db, run, "created")
         run.finished_at = datetime.now(timezone.utc)
-        success_fingerprint = f"integration:{run.provider}:{run.operation}:{run.target_type or '-'}:{run.target_id or '-'}"
+        success_fingerprint = _failure_fingerprint(run)
+        if run.operation == checkout_deadline.WATCH or lifecycle.awaiting_manager(run):
+            await resolve_admin_alert(db, fingerprint=success_fingerprint)
+            success_fingerprint = None
         await db.commit()
     if success_fingerprint is not None:
         try:

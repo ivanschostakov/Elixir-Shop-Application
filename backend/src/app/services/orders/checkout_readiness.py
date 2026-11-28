@@ -8,6 +8,7 @@ from src.integrations.moysklad.app_invoice import direct_zero_checkout
 from src.integrations.moysklad.settlement_checkout import awaiting_quoted_invoice, order_settlement
 from .robot_handoff import confirmed_handoff
 from .stock_reservations import has_exported_reservation
+from .manager_delivery import accepted as manager_delivery_accepted
 
 
 def checkout_preparing(order) -> bool:
@@ -15,6 +16,8 @@ def checkout_preparing(order) -> bool:
     if not config.MOY_SKLAD_ORDER_SYNC_ENABLED or snapshot.get("order_export_version") != 1:
         return False
     if order.is_paid or order.is_canceled or order.is_shipped or get_order_status_code(order) not in {"created", "invoice_sent"}:
+        return False
+    if manager_delivery_accepted(order):
         return False
     if not order.amocrm_lead_id or not order.moysklad_customerorder_id:
         return True

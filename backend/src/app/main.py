@@ -1,6 +1,7 @@
 import logging
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -61,6 +62,8 @@ async def accounting_busy(_: Request, exc: MoySkladRateLimited):
 
 @app.middleware("http")
 async def media_cache_control(request: Request, call_next):
+    if request.method == "POST":
+        request.state.checkout_received_at = datetime.now(timezone.utc)
     response = await call_next(request)
     if request.url.path.startswith("/api/v1/"):
         cache_control = response.headers.get("Cache-Control", "")
