@@ -1,4 +1,4 @@
-import { ArrowLeftOutlined, CheckCircleOutlined, CreditCardOutlined, LinkOutlined, SendOutlined, SyncOutlined, TruckOutlined } from "@ant-design/icons"
+import { ArrowLeftOutlined, CheckCircleOutlined, CreditCardOutlined, SendOutlined, SyncOutlined, TruckOutlined } from "@ant-design/icons"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Button, Card, Col, Descriptions, Divider, List, Row, Select, Space, Table, Tag, Timeline, Typography, message } from "antd"
 import { useEffect, useState } from "react"
@@ -11,6 +11,7 @@ import { QueryState } from "../../components/QueryState"
 import { useLanguage } from "../../i18n/LanguageProvider"
 import { domainLabel } from "../../i18n/domain"
 import { dateTime, money, statusColors, statusLabel } from "../../utils/format"
+import { OrderIntegrationReference } from "./OrderIntegrationReference"
 
 const allStatuses: OrderStatusCode[] = ["created", "invoice_sent", "paid", "waiting_response", "packaged", "sent", "delivered", "completed", "canceled", "refund_declined"]
 const activeRunStatuses = new Set(["queued", "running", "retrying"])
@@ -119,9 +120,9 @@ export function OrderDetailPage() {
               </Card>
               <Card title={copy.integrations}>
                 <Space direction="vertical">
-                  <Typography.Text><LinkOutlined /> amoCRM: {order.amocrm_lead_id || "—"}</Typography.Text>
-                  <Typography.Text><LinkOutlined /> МойСклад: {order.moysklad_customerorder_id || "—"}</Typography.Text>
-                  <Typography.Text><LinkOutlined /> {copy.deliveryRef}: {order.delivery_provider_ref || "—"}</Typography.Text>
+                  <OrderIntegrationReference label="amoCRM" reference={order.amocrm_lead_id} href={order.integration_links?.amocrm} linkText={locale === "ru" ? "Открыть сделку" : "Open deal"} />
+                  <OrderIntegrationReference label="МойСклад" reference={order.moysklad_customerorder_id} href={order.integration_links?.moysklad} linkText={locale === "ru" ? "Открыть заказ" : "Open order"} />
+                  <OrderIntegrationReference label={copy.deliveryRef} reference={order.delivery_provider_ref} href={order.integration_links?.delivery} linkText={locale === "ru" ? "Отследить доставку" : "Track delivery"} />
                 </Space>
                 <Divider />
                 <List<IntegrationRun>

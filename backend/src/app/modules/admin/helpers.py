@@ -1,8 +1,11 @@
+import re
 from decimal import Decimal
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
 from starlette import status
 
+from config import AMOCRM_BASE_URL
 from src.app.modules.admin.schemas import (
     AdminBannerRead,
     AdminBusinessContentRead,
@@ -17,6 +20,7 @@ from src.app.modules.admin.schemas import (
     AdminVariantRead,
     CustomerCompact,
 )
+from src.app.modules.admin.schemas.core.orders import AdminOrderIntegrationLinks
 from src.app.modules.products.helpers import review_attachment_path
 from src.app.services.stock_visibility import StockVisibilityPolicy
 from src.app.services.catalog_merchandising import (
@@ -78,6 +82,24 @@ def serialize_admin_order(order: Order) -> AdminOrderListItem:
     )
 
 
+def _order_integration_links(order: Order) -> AdminOrderIntegrationLinks:
+    links = AdminOrderIntegrationLinks()
+    if order.amocrm_lead_id and order.amocrm_lead_id > 0:
+        try:
+            crm = urlsplit((AMOCRM_BASE_URL or "").strip())
+            host = crm.hostname or ""
+            if crm.scheme == "https" and crm.netloc.lower() == host and re.fullmatch(r"[a-z0-9-]+\.amocrm\.ru", host):
+                links.amocrm = f"https://{host}/leads/detail/{order.amocrm_lead_id}"
+        except ValueError:
+            pass
+    if order.moysklad_customerorder_id:
+        links.moysklad = f"https://online.moysklad.ru/app/#customerorder/edit?id={order.moysklad_customerorder_id}"
+    ref = (order.delivery_provider_ref or "").strip()
+    if order.selected_delivery_service.strip().upper() == "CDEK" and re.fullmatch(r"[0-9]+", ref):
+        links.delivery = f"https://www.cdek.ru/ru/tracking/?order_id={ref}"
+    return links
+
+
 def serialize_admin_order_detail(order: Order) -> AdminOrderDetail:
     base = serialize_admin_order(order).model_dump()
     recipient = order.recipient
@@ -128,6 +150,7 @@ def serialize_admin_order_detail(order: Order) -> AdminOrderDetail:
             line_total=item.line_total,
         ) for item in order.items],
         benefits=benefits if isinstance(benefits, dict) else {},
+        integration_links=_order_integration_links(order),
     )
 
 

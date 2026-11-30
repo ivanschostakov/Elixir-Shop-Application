@@ -39,6 +39,12 @@ class AdminOrderItemRead(BaseModel):
     line_total: Decimal
 
 
+class AdminOrderIntegrationLinks(BaseModel):
+    amocrm: str | None = None
+    moysklad: str | None = None
+    delivery: str | None = None
+
+
 class AdminOrderDetail(AdminOrderListItem):
     basket_subtotal: Decimal
     delivery_total: Decimal
@@ -59,6 +65,7 @@ class AdminOrderDetail(AdminOrderListItem):
     address: dict[str, Any]
     items: list[AdminOrderItemRead]
     benefits: dict[str, Any]
+    integration_links: AdminOrderIntegrationLinks = Field(default_factory=AdminOrderIntegrationLinks)
 
 
 class AdminOrderTransitionPayload(BaseModel):

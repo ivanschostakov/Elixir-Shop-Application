@@ -200,6 +200,11 @@ export type OrderDetail = OrderListItem & {
   yandex_request_id: string | null
   moysklad_customerorder_id: string | null
   moysklad_invoiceout_id: string | null
+  integration_links?: {
+    amocrm: string | null
+    moysklad: string | null
+    delivery: string | null
+  }
   recipient: Record<string, unknown>
   address: Record<string, unknown>
   items: Array<{
