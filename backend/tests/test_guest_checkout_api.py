@@ -3,6 +3,7 @@ import types
 import uuid
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -24,6 +25,7 @@ if "PIL" not in sys.modules:
     sys.modules["PIL"] = pil_module
 
 from config import POSTGRES_DB, POSTGRES_HOST, POSTGRES_PASSWORD, POSTGRES_PORT, POSTGRES_USER
+from src.app.services import delivery_quotes, guest_checkout
 from src.integrations.amocrm import amocrm_client
 from src.database.models import IntegrationRun, Order, Product, User, Variant
 
@@ -232,6 +234,50 @@ def test_guest_basket_quote_returns_hydrated_totals_without_auth(client: TestCli
     assert payload["items"][0]["quantity"] == 2
     assert _decimal(payload["total_amount"]) == Decimal("25.00")
     assert _decimal(payload["grand_total"]) == Decimal("25.00")
+
+
+def test_guest_cdek_pickup_quote_uses_cart_quantities_without_auth(client: TestClient, variant_factory, monkeypatch):
+    catalog = variant_factory(stock=5)
+    city_code = AsyncMock(return_value=44)
+    cdek = SimpleNamespace(get_delivery_point_city_code=city_code)
+    quote = {
+        "delivery_sum": 199.0,
+        "period_min": 2,
+        "period_max": 4,
+        "weight_calc": 357,
+        "currency": "RUB",
+    }
+    bitrix_quote = AsyncMock(return_value=quote)
+    monkeypatch.setattr(guest_checkout, "calculate_authoritative_cdek_quote", delivery_quotes.calculate_authoritative_cdek_quote)
+    monkeypatch.setattr(delivery_quotes, "get_cdek_client", lambda: cdek)
+    monkeypatch.setattr(delivery_quotes, "BitrixDeliveryClient", lambda: SimpleNamespace(quote=bitrix_quote))
+
+    endpoint = "/api/v1/guest/delivery/cdek/quote"
+    item = {"variant_id": catalog["variant_id"], "quantity": 2}
+    destination = {
+        "mode": "office",
+        "latitude": 55.75,
+        "longitude": 37.62,
+        "country_code": "RU",
+        "delivery_point_code": "MSK-PVZ-10",
+    }
+    response = client.post(endpoint, json={**destination, "items": [item, item]})
+
+    assert response.status_code == 200, response.text
+    assert response.json() == quote
+    city_code.assert_awaited_once_with("MSK-PVZ-10", country_code="RU")
+    bitrix_quote.assert_awaited_once()
+    bitrix_args = bitrix_quote.await_args.kwargs
+    assert bitrix_args["user_email"] is None
+    assert bitrix_args["destination"]["cdek_city_code"] == 44
+    assert [line["quantity"] for line in bitrix_args["items"]] == [4]
+
+    unavailable = client.post(endpoint, json={**destination, "items": [{**item, "quantity": 6}]})
+    assert unavailable.status_code == 409, unavailable.text
+    bitrix_quote.assert_awaited_once()
+
+    signed_in_endpoint = client.get("/api/v1/delivery/cdek/calculate", params={**destination, "draft_id": 42})
+    assert signed_in_endpoint.status_code == 401, signed_in_endpoint.text
 
 
 @pytest.mark.parametrize("automatic, expected_status", [(True, "processing"), (False, "preparing")])

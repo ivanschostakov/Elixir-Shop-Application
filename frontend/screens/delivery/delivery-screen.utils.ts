@@ -182,8 +182,12 @@ export function buildDoorOrderDraftPayload(
 export function buildOrderDraftAddressUpdatePayload(
     payload: CreateOrderDraftPayload,
     syncBasketItems: boolean,
+    guestCalculation?: CdekDeliveryCalculation,
 ): UpdateOrderDraftPayload {
-    const nextDeliveryAddress = payload as UpdateOrderDraftPayload["new_delivery_address"]
+    const nextDeliveryAddress = {
+        ...payload,
+        ...(guestCalculation ? { delivery_calculation: buildOrderDraftCalculationPayload(guestCalculation) } : {}),
+    } as UpdateOrderDraftPayload["new_delivery_address"]
 
     return syncBasketItems
         ? {

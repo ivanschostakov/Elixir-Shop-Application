@@ -70,7 +70,7 @@ async def build_bitrix_delivery_items(
 async def calculate_authoritative_cdek_quote(
     session: AsyncSession,
     *,
-    user: User,
+    user: User | None,
     address: Any,
     items: Iterable[Any],
     cdek: AsyncCDEKClient | None = None,
@@ -113,7 +113,9 @@ async def calculate_authoritative_cdek_quote(
     bitrix = BitrixDeliveryClient()
 
     async def quote(target: dict[str, Any]) -> dict[str, Any]:
-        return await bitrix.quote(mode=mode, destination=target, items=bitrix_items, user_email=user.email)
+        return await bitrix.quote(
+            mode=mode, destination=target, items=bitrix_items, user_email=user.email if user is not None else None,
+        )
 
     try:
         try:

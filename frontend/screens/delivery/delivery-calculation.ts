@@ -1,7 +1,8 @@
 import type { SelectedDeliveryAddress } from "@/hooks/delivery/delivery-address-selection-store.types"
 import { translate } from "@/i18n/translations"
 import { calculateCdekDelivery } from "@/services/api/delivery"
-import type { CdekDeliveryCalculation } from "@/services/api/delivery.types"
+import type { CdekDeliveryCalculation, CdekDeliveryCalculationRequest } from "@/services/api/delivery.types"
+import { getGuestCartItems } from "@/services/guest-cart"
 import { formatMoney } from "@/utils/formatting"
 
 type DoorDeliveryCalculationInput = Pick<
@@ -55,6 +56,13 @@ export function getPickupPointActionLabel(deliveryCalculation?: CdekDeliveryCalc
     return getDeliveryActionLabel(deliveryCalculation, translate("delivery.pickupPointChoose"))
 }
 
+export async function calculateCheckoutCdekDelivery(
+    request: CdekDeliveryCalculationRequest,
+    isAuthenticated: boolean,
+): Promise<CdekDeliveryCalculation> {
+    return calculateCdekDelivery(request, isAuthenticated ? undefined : await getGuestCartItems())
+}
+
 export function calculateDoorDelivery({
     address,
     city,
@@ -62,8 +70,8 @@ export function calculateDoorDelivery({
     latitude,
     longitude,
     postalCode,
-}: DoorDeliveryCalculationInput, draftId: number | null = null): Promise<CdekDeliveryCalculation> {
-    return calculateCdekDelivery({
+}: DoorDeliveryCalculationInput, draftId: number | null, isAuthenticated: boolean): Promise<CdekDeliveryCalculation> {
+    return calculateCheckoutCdekDelivery({
         latitude,
         longitude,
         mode: "door",
@@ -72,5 +80,5 @@ export function calculateDoorDelivery({
         postalCode,
         address,
         city,
-    })
+    }, isAuthenticated)
 }

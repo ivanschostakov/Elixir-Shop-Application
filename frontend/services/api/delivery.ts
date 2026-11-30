@@ -1,5 +1,6 @@
 import { ENDPOINTS } from "@/services/api/constants"
-import { apiGet } from "@/services/api/client"
+import { apiGet, apiPost } from "@/services/api/client"
+import type { GuestBasketItemPayload } from "@/services/api/guest.types"
 import type {
     CdekDeliveryCalculation,
     CdekDeliveryCalculationRequest,
@@ -44,17 +45,30 @@ export function calculateCdekDelivery({
     address,
     city,
     deliveryPointCode,
-}: CdekDeliveryCalculationRequest): Promise<CdekDeliveryCalculation> {
-    return apiGet<CdekDeliveryCalculation>(deliveryPath("/cdek/calculate"), {
+}: CdekDeliveryCalculationRequest, guestItems?: GuestBasketItemPayload[]): Promise<CdekDeliveryCalculation> {
+    const destination = {
         latitude,
         longitude,
         mode,
-        draft_id: draftId,
         country_code: countryCode,
         postal_code: postalCode,
         address,
         city,
         delivery_point_code: deliveryPointCode,
+    }
+
+    if (guestItems !== undefined) {
+        const payload = { ...destination, items: guestItems }
+        return apiPost<CdekDeliveryCalculation, typeof payload>(
+            `${ENDPOINTS.GUEST}/delivery/cdek/quote`,
+            payload,
+            { auth: false, retryOnUnauthorized: false },
+        )
+    }
+
+    return apiGet<CdekDeliveryCalculation>(deliveryPath("/cdek/calculate"), {
+        ...destination,
+        draft_id: draftId,
     })
 }
 

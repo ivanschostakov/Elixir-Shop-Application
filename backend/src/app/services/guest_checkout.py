@@ -12,7 +12,13 @@ from sqlalchemy.orm import selectinload
 from starlette import status
 
 from config import ufa_now
-from src.app.modules.guest.schemas import GuestBasketItemPayload, GuestBasketQuoteRead, GuestDeliveryAddressPayload, GuestOrderPayload
+from src.app.modules.guest.schemas import (
+    GuestBasketItemPayload,
+    GuestBasketQuoteRead,
+    GuestCdekDeliveryQuotePayload,
+    GuestDeliveryAddressPayload,
+    GuestOrderPayload,
+)
 from src.app.services.basket import _product_image_url, _variant_image_url
 from src.app.services.catalog_access import purchase_category_scope
 from src.app.services.platform_availability import is_ios_request
@@ -51,6 +57,7 @@ from src.database.schemas import (
     UserCreate,
 )
 from src.integrations.amocrm import get_amocrm_client
+from src.integrations.delivery.cdek import CDEKCalculatedDelivery
 from src.integrations.moysklad.order_sync import sync_order_to_moysklad_safe
 from src.normalize import normalize_phone
 
@@ -177,6 +184,36 @@ async def quote_guest_basket(session: AsyncSession, request: Request, payload: l
         created_at=now,
         updated_at=now,
     )
+
+
+async def quote_guest_cdek_delivery(
+    session: AsyncSession, request: Request, payload: GuestCdekDeliveryQuotePayload,
+) -> CDEKCalculatedDelivery:
+    items_by_variant_id = _normalize_guest_items(payload.items)
+    variants_by_id = await _load_guest_variants(
+        session, items_by_variant_id, client_platform="ios" if is_ios_request(request.headers) else None,
+    )
+    _validate_guest_variants(items_by_variant_id, variants_by_id, await get_stock_visibility_policy(session))
+    result = await calculate_authoritative_cdek_quote(
+        session,
+        user=None,
+        address={
+            "provider": "CDEK",
+            "mode": payload.mode,
+            "country_code": payload.country_code,
+            "postal_code": payload.postal_code,
+            "full_address": payload.address,
+            "city": payload.city,
+            "latitude": payload.latitude,
+            "longitude": payload.longitude,
+            "provider_reference": payload.delivery_point_code,
+        },
+        items=[
+            {"variant_id": variant_id, "quantity": quantity}
+            for variant_id, quantity in items_by_variant_id.items()
+        ],
+    )
+    return CDEKCalculatedDelivery.model_validate(result)
 
 
 def generate_guest_password() -> str: return secrets.token_urlsafe(12)

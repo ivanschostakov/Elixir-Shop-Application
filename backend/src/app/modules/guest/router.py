@@ -6,12 +6,13 @@ from src.app.modules.auth.schemas.responses import AuthUserRead
 from src.app.modules.guest.schemas import (
     GuestBasketQuotePayload,
     GuestBasketQuoteRead,
+    GuestCdekDeliveryQuotePayload,
     GuestPhoneCheckPayload,
     GuestPhoneCheckResponse,
     GuestOrderPayload,
     GuestOrderResponse,
 )
-from src.app.services.guest_checkout import create_guest_order, quote_guest_basket
+from src.app.services.guest_checkout import create_guest_order, quote_guest_basket, quote_guest_cdek_delivery
 from src.app.services.orders.serialization import serialize_order
 from src.app.services.rate_limit import client_ip_from_request, enforce_rate_limit
 from src.app.services.security import create_access_token
@@ -20,6 +21,7 @@ from src.database import get_db
 from src.database.crud.auth.user import get_user_by_phone_number
 from src.database.crud.auth.user_session import create_user_session
 from src.database.schemas.auth.user_session import UserSessionCreate
+from src.integrations.delivery.cdek import CDEKCalculatedDelivery
 
 guest_router = APIRouter(prefix="/guest", tags=["guest"])
 
@@ -33,6 +35,16 @@ async def _guest_rate_limit(request: Request, *, scope: str, principal: str | No
 async def quote_guest_basket_route(payload: GuestBasketQuotePayload, request: Request, db: AsyncSession = Depends(get_db)) -> GuestBasketQuoteRead:
     await _guest_rate_limit(request, scope="guest:basket_quote")
     return await quote_guest_basket(db, request, payload.items)
+
+
+@guest_router.post("/delivery/cdek/quote", response_model=CDEKCalculatedDelivery)
+async def quote_guest_cdek_delivery_route(
+    payload: GuestCdekDeliveryQuotePayload,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> CDEKCalculatedDelivery:
+    await _guest_rate_limit(request, scope="guest:cdek_delivery_quote")
+    return await quote_guest_cdek_delivery(db, request, payload)
 
 
 @guest_router.post("/phone/check", response_model=GuestPhoneCheckResponse, status_code=status.HTTP_200_OK)

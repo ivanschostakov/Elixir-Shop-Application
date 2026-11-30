@@ -14,6 +14,7 @@ import {
     calculateYandexDelivery,
 } from "@/services/api/delivery"
 import type { CdekDeliveryCalculation } from "@/services/api/delivery.types"
+import type { GuestBasketItemPayload } from "@/services/api/guest.types"
 import type { TranslationKey } from "@/i18n/translations"
 import { buildOrderDraftCalculationPayload } from "@/utils/order-drafts"
 import { ADD_NEW_RECIPIENT_VALUE, NO_RECIPIENT_VALUE, SELF_RECIPIENT_VALUE } from "@/screens/checkout/checkout-screen.constants"
@@ -346,6 +347,7 @@ export function buildDraftPayloadFromOrderDraft(orderDraft: OrderDraftRead): Cre
 export async function calculateDeliveryForSavedAddress(
     deliveryAddress: DeliveryAddressRead,
     draftId: number | null = null,
+    guestItems?: GuestBasketItemPayload[],
 ): Promise<CdekDeliveryCalculation> {
     if (deliveryAddress.provider === "CDEK") {
         return calculateCdekDelivery({
@@ -358,7 +360,7 @@ export async function calculateDeliveryForSavedAddress(
             address: deliveryAddress.full_address,
             city: deliveryAddress.city,
             deliveryPointCode: deliveryAddress.provider_reference,
-        })
+        }, guestItems)
     }
 
     if (deliveryAddress.provider === "YANDEX") {
@@ -375,6 +377,7 @@ export async function calculateDeliveryForSavedAddress(
 export function buildAddressUpdatePayloadWithCalculation(
     deliveryAddress: DeliveryAddressRead,
     deliveryCalculation: CdekDeliveryCalculation,
+    isGuest = false,
 ): NewDeliveryAddressPayload {
     return {
         mode: deliveryAddress.mode,
@@ -388,7 +391,7 @@ export function buildAddressUpdatePayloadWithCalculation(
         latitude: deliveryAddress.latitude,
         longitude: deliveryAddress.longitude,
         provider_reference: deliveryAddress.provider_reference,
-        ...(deliveryAddress.provider === "YANDEX"
+        ...(isGuest || deliveryAddress.provider === "YANDEX"
             ? { delivery_calculation: buildOrderDraftCalculationPayload(deliveryCalculation) }
             : {}),
     }

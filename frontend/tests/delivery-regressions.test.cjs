@@ -195,3 +195,63 @@ test("delivery calculation preserves pickup details and disables duplicate taps 
     const ready = renderPickupFooter().find(node => node.type === "Pressable" && node.props.accessibilityLabel === "Deliver here")
     assert.equal(ready.props.disabled, false)
 })
+
+test("guest CDEK pickup quotes use local cart items and carry the delivery fee into checkout", async () => {
+    const quote = { delivery_sum: 199, period_min: 2, period_max: 4, weight_calc: 357, currency: "RUB" }
+    const quoteRequests = []
+    const delivery = loadTs("services/api/delivery.ts", {
+        "@/services/api/constants": { ENDPOINTS: { GUEST: "/v1/guest", DELIVERY: "/v1/delivery" } },
+        "@/services/api/client": {
+            apiPost: async (...args) => { quoteRequests.push(args); return quote },
+            apiGet: async (...args) => { quoteRequests.push(args); return quote },
+        },
+    })
+    const items = [{ variant_id: 17, quantity: 2 }]
+    let basket = { user_id: 0, total_amount: "1000.00" }
+    const guestCart = loadTs("services/guest-cart.ts", {
+        "expo-secure-store": { getItemAsync: async () => JSON.stringify(items) },
+        "react-native": { Platform: { OS: "android" } },
+        "@/hooks/basket/basket-store": {
+            getBasketSnapshot: () => basket,
+            setBasketSnapshot: (nextBasket) => { basket = nextBasket },
+        },
+        "@/services/api/guest": {},
+    })
+    const { calculateCheckoutCdekDelivery } = loadTs("screens/delivery/delivery-calculation.ts", {
+        "@/services/api/delivery": delivery,
+        "@/services/guest-cart": guestCart,
+        "@/utils/formatting": {},
+    })
+    const { buildCdekPickupCalculationRequest, buildOrderDraftAddressUpdatePayload, buildPickupOrderDraftPayload } =
+        loadTs("screens/delivery/delivery-screen.utils.ts", {
+            "@/services/api/delivery": delivery,
+            "@/screens/delivery/delivery-screen.constants": {},
+            "@/utils/order-drafts": loadTs("utils/order-drafts.ts"),
+            "@/utils/route-params": {},
+        })
+    const point = {
+        provider: "cdek", code: "MSK1", name: "CDEK", address: "Москва",
+        countryCode: "RU", latitude: 55.75, longitude: 37.62,
+    }
+    const request = { ...buildCdekPickupCalculationRequest(point, "RU"), draftId: 42 }
+    const calculation = await calculateCheckoutCdekDelivery(request, false)
+
+    assert.deepEqual(quoteRequests[0], [
+        "/v1/guest/delivery/cdek/quote",
+        {
+            items, latitude: 55.75, longitude: 37.62, mode: "office", country_code: "RU",
+            address: "Москва", delivery_point_code: "MSK1", city: undefined, postal_code: undefined,
+        },
+        { auth: false, retryOnUnauthorized: false },
+    ])
+    const pickup = buildPickupOrderDraftPayload(point, calculation, "RU")
+    await guestCart.updateGuestBasketCheckout(buildOrderDraftAddressUpdatePayload(pickup, false, calculation))
+    assert.equal(basket.delivery_address.provider_reference, "MSK1")
+    assert.equal(basket.delivery_total, "199.00")
+    assert.equal(basket.grand_total, "1199.00")
+    assert.equal(basket.delivery_period_max, 4)
+
+    await calculateCheckoutCdekDelivery(request, true)
+    assert.equal(quoteRequests[1][0], "/v1/delivery/cdek/calculate")
+    assert.equal(quoteRequests[1][1].draft_id, 42)
+})

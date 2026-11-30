@@ -63,7 +63,6 @@ import { useAuth } from "@/providers/auth-provider"
 import { translate } from "@/i18n/translations"
 import { logDeliveryFlow } from "@/services/diagnostics/delivery-flow-logger"
 import {
-    calculateCdekDelivery,
     calculateYandexDelivery,
     geocodeDeliveryAddress,
     getCdekDeliveryPoint,
@@ -95,6 +94,7 @@ import {
     supportsDoorDeliveryForCountry,
 } from "@/screens/delivery/delivery-screen.constants"
 import {
+    calculateCheckoutCdekDelivery,
     calculateDoorDelivery,
     getDeliveryActionLabel,
     getPickupPointActionLabel,
@@ -137,9 +137,9 @@ export default function DeliveryScreen() {
     const { palette } = useTheme()
     const router = useRouter()
     const params = useLocalSearchParams<{ draftId?: string | string[]; syncBasket?: string | string[] }>()
-    const checkoutDraftId = parseDraftId(params.draftId)
-    const shouldSyncBasketItems = parseBooleanSearchParam(params.syncBasket)
     const { isAuthenticated } = useAuth()
+    const checkoutDraftId = isAuthenticated ? parseDraftId(params.draftId) : null
+    const shouldSyncBasketItems = parseBooleanSearchParam(params.syncBasket)
     const insets = useSafeAreaInsets()
     const androidDock = useAndroidDeliveryDock(insets.bottom)
     const mapRef = useRef<ClusteredYamap | null>(null)
@@ -804,7 +804,7 @@ export default function DeliveryScreen() {
                 let deliveryCalculationErrorMessage: string | null = null
 
                 try {
-                    nextDraft.deliveryCalculation = await calculateDoorDelivery(nextDraft, checkoutDraftId)
+                    nextDraft.deliveryCalculation = await calculateDoorDelivery(nextDraft, checkoutDraftId, isAuthenticated)
                 } catch (deliveryCalculationError) {
                     showBackendErrorAlert(deliveryCalculationError)
                     deliveryCalculationErrorMessage = getDeliveryCalculationErrorMessage(deliveryCalculationError)
@@ -834,6 +834,7 @@ export default function DeliveryScreen() {
             checkoutDraftId,
             clearResults,
             getDoorDeliveryCameraRegion,
+            isAuthenticated,
             moveToRegion,
             setDoorDeliveryDraft,
             setIsDoorFooterExpanded,
@@ -987,13 +988,13 @@ export default function DeliveryScreen() {
                 const deliveryCalculation =
                     pickupPointDraft.provider === "cdek"
                         ? pickupPointDraft.deliveryCalculation
-                          ?? await calculateCdekDelivery({
+                          ?? await calculateCheckoutCdekDelivery({
                               ...buildCdekPickupCalculationRequest(
                                   pickupPointDraft,
                                   activeCountryCode,
                               ),
                               draftId: checkoutDraftId,
-                          })
+                          }, isAuthenticated)
                         : pickupPointDraft.provider === "yandex"
                           ? pickupPointDraft.deliveryCalculation
                             ?? await calculateYandexDelivery(pickupPointDraft.code)
@@ -1017,12 +1018,10 @@ export default function DeliveryScreen() {
                         : null
                 const nextBasket = checkoutDraftId === null
                     ? isAuthenticated
-                        ? await updateBasketCheckout({
-                              new_delivery_address: buildOrderDraftAddressUpdatePayload(orderDraftPayload, false).new_delivery_address,
-                          })
-                        : await updateGuestBasketCheckout({
-                              new_delivery_address: buildOrderDraftAddressUpdatePayload(orderDraftPayload, false).new_delivery_address,
-                          })
+                        ? await updateBasketCheckout(buildOrderDraftAddressUpdatePayload(orderDraftPayload, false))
+                        : await updateGuestBasketCheckout(
+                              buildOrderDraftAddressUpdatePayload(orderDraftPayload, false, deliveryCalculation),
+                          )
                     : null
 
                 if (nextDraft !== null) {
@@ -1106,7 +1105,7 @@ export default function DeliveryScreen() {
                 }
                 const deliveryCalculation =
                     doorDeliveryDraft.deliveryCalculation
-                    ?? await calculateDoorDelivery(nextDoorDeliveryDraft, checkoutDraftId)
+                    ?? await calculateDoorDelivery(nextDoorDeliveryDraft, checkoutDraftId, isAuthenticated)
 
                 const orderDraftPayload = buildDoorOrderDraftPayload(
                     nextDoorDeliveryDraft,
@@ -1122,12 +1121,10 @@ export default function DeliveryScreen() {
                         : null
                 const nextBasket = checkoutDraftId === null
                     ? isAuthenticated
-                        ? await updateBasketCheckout({
-                              new_delivery_address: buildOrderDraftAddressUpdatePayload(orderDraftPayload, false).new_delivery_address,
-                          })
-                        : await updateGuestBasketCheckout({
-                              new_delivery_address: buildOrderDraftAddressUpdatePayload(orderDraftPayload, false).new_delivery_address,
-                          })
+                        ? await updateBasketCheckout(buildOrderDraftAddressUpdatePayload(orderDraftPayload, false))
+                        : await updateGuestBasketCheckout(
+                              buildOrderDraftAddressUpdatePayload(orderDraftPayload, false, deliveryCalculation),
+                          )
                     : null
 
                 if (nextDraft !== null) {
@@ -1213,13 +1210,13 @@ export default function DeliveryScreen() {
             })
             if (provider === "cdek") {
                 try {
-                    nextDraft.deliveryCalculation = await calculateCdekDelivery({
+                    nextDraft.deliveryCalculation = await calculateCheckoutCdekDelivery({
                         ...buildCdekPickupCalculationRequest(
                             nextDraft,
                             activeCountryCode,
                         ),
                         draftId: checkoutDraftId,
-                    })
+                    }, isAuthenticated)
                 } catch (deliveryCalculationError) {
                     showBackendErrorAlert(deliveryCalculationError)
                     setPickupPointError(getDeliveryCalculationErrorMessage(deliveryCalculationError))
@@ -1259,6 +1256,7 @@ export default function DeliveryScreen() {
     }, [
         activeCountryCode,
         checkoutDraftId,
+        isAuthenticated,
         pickupPointDraft,
         shouldShowPickupFooterExtension,
         setDoorDeliveryDraft,

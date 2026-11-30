@@ -99,7 +99,7 @@ import type {
 } from "@/services/api/order-drafts.types"
 import { bindMyReferrerCode, getMyReferralProfile } from "@/services/api/users"
 import type { ReferralProfileResponse } from "@/services/api/users.types"
-import { updateGuestBasketCheckout, updateGuestCartItemQuantity } from "@/services/guest-cart"
+import { getGuestCartItems, updateGuestBasketCheckout, updateGuestCartItemQuantity } from "@/services/guest-cart"
 import { spacing } from "@/theme/spacing"
 import { formatAppliedDiscount } from "@/utils/discount-display"
 import { getQuotedItemPrice } from "@/utils/quoted-item-price"
@@ -1151,11 +1151,13 @@ export default function CheckoutScreen({ busy, orderDraft, basketSource, draftSo
             const deliveryCalculation = await calculateDeliveryForSavedAddress(
                 selectedAddress,
                 isBasketCheckout ? null : orderDraft.id,
+                isAuthenticated ? undefined : await getGuestCartItems(),
             )
             await updateCheckoutMeta({
                 new_delivery_address: buildAddressUpdatePayloadWithCalculation(
                     selectedAddress,
                     deliveryCalculation,
+                    !isAuthenticated,
                 ),
             })
         } catch (saveError) {

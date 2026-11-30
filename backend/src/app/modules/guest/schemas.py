@@ -8,7 +8,7 @@ from src.app.modules.users.me.schemas.order import PaymentMethod
 from src.app.modules.users.me.schemas.order_draft import DeliveryCalculationPayload, UpdateOrderDraftRecipientPayload
 from src.database.limits import PHONE_NUMBER_MAX_LENGTH
 from src.database.schemas import BasketItemRead, DeliveryAddressRead, DeliveryRecipientRead, OrderRead
-from src.integrations.delivery.schemas import CountryCode, DeliveryMode, DeliveryProvider
+from src.integrations.delivery.schemas import CdekDeliveryMode, CountryCode, DeliveryMode, DeliveryProvider
 from src.normalize import normalize_phone
 
 
@@ -19,6 +19,18 @@ class GuestBasketItemPayload(BaseModel):
 
 class GuestBasketQuotePayload(BaseModel):
     items: list[GuestBasketItemPayload] = Field(default_factory=list, max_length=100)
+
+
+class GuestCdekDeliveryQuotePayload(BaseModel):
+    items: list[GuestBasketItemPayload] = Field(min_length=1, max_length=100)
+    mode: CdekDeliveryMode
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    country_code: CountryCode | None = None
+    postal_code: str | None = None
+    address: str | None = None
+    city: str | None = None
+    delivery_point_code: str | None = None
 
 
 class GuestBasketQuoteRead(BaseModel):
