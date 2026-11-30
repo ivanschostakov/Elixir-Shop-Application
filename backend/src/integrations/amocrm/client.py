@@ -9,7 +9,7 @@ from .constants import CF, PAID_STATUS_IDS, PIPELINE_ID, STATUS_IDS, STATUS_WORD
 from .payloads import build_contact_create_payload, build_contact_update_payload, build_lead_create_payload, build_lead_custom_fields, build_lead_link_payload, build_lead_note_payload, build_order_lead_custom_fields
 from .schemas.lead import LeadContact, LeadEmbedded, LeadStatusUpdatePayload, LeadTagPayload
 from .transport import AmoCRMTransport
-from .utils import extract_email_from_contact_obj, extract_phone_from_contact_obj, normalize_phone
+from .utils import contact_phones_match, extract_email_from_contact_obj, extract_phone_from_contact_obj, normalize_phone
 from config import AMOCRM_ACCESS_TOKEN, AMOCRM_BASE_URL
 
 
@@ -83,7 +83,7 @@ class AsyncAmoCRM:
                 return await self._fill_missing_contact_details(existing_contact, normalized_phone, normalized_email)
 
         candidates: dict[int, dict[str, Any]] = {}
-        queries = [candidate for candidate in [normalized_phone, phone, normalized_email] if candidate]
+        queries = dict.fromkeys(candidate for candidate in (normalized_phone, phone, normalized_email) if candidate)
         for query in queries:
             for candidate in await self.search_contacts(query):
                 raw_id = candidate.get("id")
@@ -96,8 +96,8 @@ class AsyncAmoCRM:
             if not full_contact: continue
             candidate_phone = extract_phone_from_contact_obj(full_contact)
             candidate_email = extract_email_from_contact_obj(full_contact)
-            matches_phone = normalized_phone and candidate_phone == normalized_phone
-            matches_email = normalized_email and candidate_email == normalized_email
+            matches_email = bool(normalized_email and candidate_email == normalized_email)
+            matches_phone = contact_phones_match(normalized_phone, candidate_phone, email_matches=matches_email)
             if matches_phone or matches_email:
                 if ((normalized_phone and candidate_phone and not matches_phone)
                         or (normalized_email and candidate_email and not matches_email)):
