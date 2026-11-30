@@ -2,7 +2,7 @@ import logging
 import shutil
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
@@ -25,7 +25,9 @@ from src.app.modules.admin.schemas import (
     CustomerPushTestRead,
     CustomerStatusPayload,
 )
+from src.app.modules.admin.schemas.core.customers import CustomerAmoCRMFinance, CustomerMoySkladFinance
 from src.app.services.admin import AdminContext, add_admin_audit, require_permission
+from src.app.services.admin.customer_finance import get_customer_amocrm_finance, get_customer_moysklad_finance
 from src.app.services.avatar_storage import remove_existing_avatars
 from src.database import get_db
 from src.database.models import (
@@ -298,6 +300,36 @@ async def get_customer(
     _: AdminContext = Depends(require_permission("customers.read")),
 ) -> CustomerDetail:
     return await _customer_detail(db, customer_id)
+
+
+@admin_customers_router.get("/{customer_id}/finance/moysklad", response_model=CustomerMoySkladFinance)
+async def get_customer_moysklad(
+    customer_id: int,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    _: AdminContext = Depends(require_permission("customers.read")),
+    _orders: AdminContext = Depends(require_permission("orders.read")),
+) -> CustomerMoySkladFinance:
+    user = await db.get(User, customer_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found")
+    response.headers["Cache-Control"] = "no-store"
+    return await get_customer_moysklad_finance(user.moysklad_counterparty_id)
+
+
+@admin_customers_router.get("/{customer_id}/finance/amocrm", response_model=CustomerAmoCRMFinance)
+async def get_customer_amocrm(
+    customer_id: int,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    _: AdminContext = Depends(require_permission("customers.read")),
+    _orders: AdminContext = Depends(require_permission("orders.read")),
+) -> CustomerAmoCRMFinance:
+    user = await db.get(User, customer_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found")
+    response.headers["Cache-Control"] = "no-store"
+    return await get_customer_amocrm_finance(user.contact_id)
 
 
 @admin_customers_router.get("/{customer_id}/events", response_model=AdminPage[CustomerEventRead])

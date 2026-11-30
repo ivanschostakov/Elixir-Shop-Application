@@ -234,6 +234,33 @@ export type CustomerListItem = CustomerCompact & {
   updated_at: string
 }
 
+export type CustomerMoySkladFinance = {
+  counterparty_url: string | null
+  account: {
+    status: "fresh" | "stale" | "unavailable" | "unlinked"
+    balance_rubles: string | null
+    total_purchases_rubles: string | null
+    loyalty_program: 0 | 1 | 2 | null
+    personal_discount_percent: string | null
+    own_promo_code: string | null
+    referrer_promo_code: string | null
+    fetched_at: string | null
+    issue: string | null
+  }
+}
+
+export type CustomerAmoCRMFinance = {
+  status: "fresh" | "unavailable" | "unlinked"
+  contact_url: string | null
+  updated_at: string | null
+  balance: string | null
+  sales_total: string | null
+  bonus_points: string | null
+  loyalty_program: string | null
+  own_promo_code: string | null
+  referrer_promo_code: string | null
+}
+
 export type CustomerDetail = CustomerListItem & {
   contact_id: number | null
   moysklad_counterparty_id: string | null

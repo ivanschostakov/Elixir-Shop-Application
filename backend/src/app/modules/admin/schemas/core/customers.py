@@ -2,6 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal
 from pydantic import BaseModel, Field
+from src.app.services.benefits.settlement_schemas import SettlementRead
 from .base import CustomerCompact
 
 
@@ -146,6 +147,23 @@ class CustomerDetail(CustomerListItem):
     consents: list[CustomerConsentRead]
     attribution: CustomerAttributionRead | None
     notes: list[AdminNoteRead]
+
+
+class CustomerMoySkladFinance(BaseModel):
+    counterparty_url: str | None = None
+    account: SettlementRead
+
+
+class CustomerAmoCRMFinance(BaseModel):
+    status: Literal["fresh", "unavailable", "unlinked"]
+    contact_url: str | None = None
+    updated_at: datetime | None = None
+    balance: Decimal | None = None
+    sales_total: Decimal | None = None
+    bonus_points: Decimal | None = None
+    loyalty_program: str | None = None
+    own_promo_code: str | None = None
+    referrer_promo_code: str | None = None
 
 
 class CustomerPushTestRead(BaseModel):

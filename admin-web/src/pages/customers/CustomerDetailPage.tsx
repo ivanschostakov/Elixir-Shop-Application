@@ -12,6 +12,7 @@ import { QueryState } from "../../components/QueryState"
 import { useLanguage } from "../../i18n/LanguageProvider"
 import { domainLabel } from "../../i18n/domain"
 import { dateTime, money } from "../../utils/format"
+import { CustomerFinanceCards } from "./CustomerFinanceCards"
 
 export function CustomerDetailPage() {
   const { customerId } = useParams()
@@ -94,6 +95,7 @@ export function CustomerDetailPage() {
             <Col xs={12} lg={6}><Card><Statistic title={copy.basket} value={money(customer.basket_total, "RUB", locale)} suffix={`· ${customer.basket_items}`} /></Card></Col>
             <Col xs={12} lg={6}><Card><Statistic title={copy.views} value={customer.total_product_views} /></Card></Col>
           </Row>
+          {hasPermission("orders.read") ? <CustomerFinanceCards customerId={customer.id} locale={locale} /> : null}
           <Row gutter={[16, 16]}>
             <Col xs={24} xl={14}>
               <Card title={copy.profile}>
@@ -103,8 +105,6 @@ export function CustomerDetailPage() {
                   <Descriptions.Item label="Email">{customer.email || "—"}</Descriptions.Item>
                   <Descriptions.Item label={copy.phone}>{customer.phone_number || "—"}</Descriptions.Item>
                   <Descriptions.Item label="Telegram">{customer.telegram_username ? `@${customer.telegram_username}` : "—"}</Descriptions.Item>
-                  <Descriptions.Item label="amoCRM">{customer.contact_id || "—"}</Descriptions.Item>
-                  <Descriptions.Item label="МойСклад">{customer.moysklad_counterparty_id || "—"}</Descriptions.Item>
                   <Descriptions.Item label={locale === "ru" ? "Последняя активность" : "Last active"}>{dateTime(customer.last_active_at, locale)}</Descriptions.Item>
                 </Descriptions>
               </Card>
@@ -147,7 +147,7 @@ export function CustomerDetailPage() {
                   </List.Item>}
                 />
               </Card>
-              <Card title={copy.referrals}><Descriptions><Descriptions.Item label={locale === "ru" ? "Промокод" : "Promo code"}>{customer.promo_code || "—"}</Descriptions.Item><Descriptions.Item label={locale === "ru" ? "База скидки" : "Discount base"}>{money(customer.referral_discount_base_total, "RUB", locale)}</Descriptions.Item><Descriptions.Item label={locale === "ru" ? "Текущая скидка" : "Current discount"}>{customer.referral_discount_percent}%</Descriptions.Item></Descriptions></Card>
+              <Card title={`${copy.referrals} · ${locale === "ru" ? "Приложение" : "App"}`}><Descriptions><Descriptions.Item label={locale === "ru" ? "Промокод" : "Promo code"}>{customer.promo_code || "—"}</Descriptions.Item><Descriptions.Item label={locale === "ru" ? "База скидки" : "Discount base"}>{money(customer.referral_discount_base_total, "RUB", locale)}</Descriptions.Item><Descriptions.Item label={locale === "ru" ? "Скидка в приложении" : "App discount"}>{customer.referral_discount_percent}%</Descriptions.Item></Descriptions></Card>
             </Col>
             <Col xs={24} xl={10}>
               <Card title={copy.timeline}>

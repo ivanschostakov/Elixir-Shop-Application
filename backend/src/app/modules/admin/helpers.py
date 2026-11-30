@@ -1,6 +1,5 @@
 import re
 from decimal import Decimal
-from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
 from starlette import status
@@ -30,6 +29,7 @@ from src.app.services.catalog_merchandising import (
 from src.app.services.review_attachments import build_review_attachment_url
 from src.database.models import Banner, BusinessContentPage, BusinessContentVersion, Order, Product, ProductCategory, ProductQuestion, Review, ReviewModerationEvent
 from src.database.models.orders.history import get_order_status_code
+from src.integrations.amocrm.links import amocrm_record_url
 from src.product_media import build_products_media_url
 
 
@@ -83,15 +83,7 @@ def serialize_admin_order(order: Order) -> AdminOrderListItem:
 
 
 def _order_integration_links(order: Order) -> AdminOrderIntegrationLinks:
-    links = AdminOrderIntegrationLinks()
-    if order.amocrm_lead_id and order.amocrm_lead_id > 0:
-        try:
-            crm = urlsplit((AMOCRM_BASE_URL or "").strip())
-            host = crm.hostname or ""
-            if crm.scheme == "https" and crm.netloc.lower() == host and re.fullmatch(r"[a-z0-9-]+\.amocrm\.ru", host):
-                links.amocrm = f"https://{host}/leads/detail/{order.amocrm_lead_id}"
-        except ValueError:
-            pass
+    links = AdminOrderIntegrationLinks(amocrm=amocrm_record_url(AMOCRM_BASE_URL, "leads", order.amocrm_lead_id))
     if order.moysklad_customerorder_id:
         links.moysklad = f"https://online.moysklad.ru/app/#customerorder/edit?id={order.moysklad_customerorder_id}"
     ref = (order.delivery_provider_ref or "").strip()
