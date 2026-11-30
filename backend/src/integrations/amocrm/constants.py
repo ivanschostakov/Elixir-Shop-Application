@@ -1,7 +1,8 @@
 PIPELINE_ID = 9280278
+TELEGRAM_NEW_ORDER_STATUS_ID = 81419122
 
 STATUS_IDS = {
-    "main": 81419122,
+    "main": 90391205,
     "pending_payment": 75784938,
     "check_paid": 75784946,
     "waiting_response": 74461446,
@@ -13,8 +14,12 @@ STATUS_IDS = {
     "won": 142,
 }
 
+# Orders linked before the app stage was added still use the Telegram stage.
+NEW_ORDER_STATUS_IDS = frozenset({STATUS_IDS["main"], TELEGRAM_NEW_ORDER_STATUS_ID})
+
 STATUS_WORDS: dict[int, str] = {
-    81419122: "Создан",
+    STATUS_IDS["main"]: "Создан",
+    TELEGRAM_NEW_ORDER_STATUS_ID: "Создан",
     75784938: "Счет отправлен",
     75784946: "Оплачен",
     75784942: "Укомплектован",

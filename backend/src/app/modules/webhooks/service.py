@@ -6,7 +6,7 @@ from typing import Any
 from urllib.parse import parse_qsl
 
 from fastapi import Request
-from src.integrations.amocrm.constants import PAID_STATUS_IDS, STATUS_IDS, STATUS_WORDS
+from src.integrations.amocrm.constants import NEW_ORDER_STATUS_IDS, PAID_STATUS_IDS, STATUS_IDS, STATUS_WORDS
 
 from config import AMOCRM_ACCOUNT_ID, AMOCRM_WEBHOOK_ALLOWED_ACCOUNT_IDS, AMOCRM_WEBHOOK_ALLOWED_IPS, AMOCRM_WEBHOOK_ALLOWED_SUBDOMAINS
 
@@ -97,7 +97,7 @@ def amocrm_transition_concern(order, *, previous, target, received_at, event_at)
     if not previous and order.updated_at > received_at and order.status != label:
         return "order_changed_since_receipt"
     ranks = [STATUS_IDS[k] for k in ("check_paid", "packaged", "package_sent", "package_delivered", "won")]
-    if order.status == STATUS_WORDS[STATUS_IDS["pending_payment"]] and target == STATUS_IDS["main"]:
+    if order.status == STATUS_WORDS[STATUS_IDS["pending_payment"]] and target in NEW_ORDER_STATUS_IDS:
         return "backward_transition"
     if target not in canceled:
         rank = ranks.index(target) if target in ranks else -1

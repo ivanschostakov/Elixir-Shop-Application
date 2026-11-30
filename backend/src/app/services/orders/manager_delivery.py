@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from src.database.models import Order
-from src.integrations.amocrm.constants import CF, CHECKOUT_PAYMENT_ENUMS, STATUS_IDS
+from src.integrations.amocrm.constants import CF, CHECKOUT_PAYMENT_ENUMS, NEW_ORDER_STATUS_IDS, STATUS_IDS
 from src.integrations.amocrm.schemas.common import AmoValue
 from src.integrations.moysklad.settlement_checkout import entity_id, money, order_settlement, verify_ruble_currency
 from src.normalize import coerce_uuid
@@ -100,8 +100,8 @@ async def _ack_existing(order, reason):
     async def read():
         lead = await crm.amocrm_client.get_lead(lead_id)
         if (not lead or str(lead.get("id")) != str(lead_id) or lead.get("is_deleted")
-                or lead.get("status_id") not in {STATUS_IDS["main"], STATUS_IDS["waiting_response"],
-                                                  STATUS_IDS["pending_payment"]}):
+                or lead.get("status_id") not in NEW_ORDER_STATUS_IDS | {STATUS_IDS["waiting_response"],
+                                                                      STATUS_IDS["pending_payment"]}):
             raise HTTPException(409, "CRM deal no longer open for manager delivery")
         fields = {f["field_id"]: f.get("values") or [] for f in lead.get("custom_fields_values") or []}
         linked = [str(v.get("value")) for v in fields.get(CF["ms_order_id"], []) if v.get("value")]

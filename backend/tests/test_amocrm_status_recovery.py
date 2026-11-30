@@ -13,12 +13,61 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from src import database
 from src.app.modules.webhooks import router, service
+from src.app.services.orders import manager_delivery, robot_handoff
 from src.database.models import DeliveryAddress, DeliveryRecipient, Order, User, WebhookDelivery
-from src.integrations.amocrm.constants import STATUS_IDS, STATUS_WORDS
+from src.integrations.amocrm.client import AsyncAmoCRM
+from src.integrations.amocrm.constants import CF, CHECKOUT_PAYMENT_ENUMS, STATUS_IDS, STATUS_WORDS, TELEGRAM_NEW_ORDER_STATUS_ID
 
 
 MAIN = STATUS_IDS["main"]
 TARGET = STATUS_IDS["packaged"]
+
+
+@pytest.mark.anyio
+async def test_app_order_creation_uses_its_own_crm_stage():
+    client = AsyncAmoCRM()
+    client._post = AsyncMock(return_value={"_embedded": {"leads": [{"id": 51}]}})
+    client.add_lead_note = AsyncMock()
+
+    await client.create_lead_with_contact_and_note(
+        lead_name="Buyer", price=1000, address_str="Test", phone=None, email=None,
+        order_number="EP-SYNTH001", delivery_service="CDEK", note_text="Test", payment_method="later",
+        source_tag="заказ с приложения",
+    )
+
+    payload, = client._post.await_args.kwargs["json"]
+    assert payload["status_id"] == MAIN != TELEGRAM_NEW_ORDER_STATUS_ID
+    assert payload["tags_to_add"] == [{"name": "заказ с приложения"}]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stage", [MAIN, TELEGRAM_NEW_ORDER_STATUS_ID])
+async def test_manager_handoff_and_webhook_accept_both_new_order_stages(monkeypatch, stage):
+    order = SimpleNamespace(amocrm_lead_id=51, moysklad_customerorder_id=uuid4())
+    get_lead = AsyncMock(return_value={
+        "id": order.amocrm_lead_id, "status_id": stage,
+        "custom_fields_values": [
+            {"field_id": CF["ms_order_id"], "values": [{"value": str(order.moysklad_customerorder_id)}]},
+            {"field_id": CF["checkout_payment_method"], "values": [{"enum_id": CHECKOUT_PAYMENT_ENUMS["later"]}]},
+        ],
+        "_embedded": {"tags": [{"name": manager_delivery.TAGS["selected_manager"]}, {"name": robot_handoff.TAG}]},
+    })
+    monkeypatch.setattr(manager_delivery.crm.amocrm_client, "get_lead", get_lead)
+    await manager_delivery._ack_existing(order, "selected_manager")
+    await robot_handoff._update_existing_deal(order)
+
+    now = datetime.now(timezone.utc)
+    order.created_at = now - timedelta(minutes=1)
+    order.updated_at = order.created_at
+    order.is_paid = order.is_shipped = order.is_canceled = False
+    order.is_active = True
+    order.payment_status = "draft"
+    order.status = STATUS_WORDS[stage]
+    assert service.amocrm_transition_concern(order, previous=stage, target=TARGET, received_at=now, event_at=now) is None
+    invoice_sent = STATUS_IDS["pending_payment"]
+    order.status = STATUS_WORDS[invoice_sent]
+    assert service.amocrm_transition_concern(order, previous=invoice_sent, target=stage,
+                                             received_at=now, event_at=now) == "backward_transition"
 
 
 @pytest.fixture

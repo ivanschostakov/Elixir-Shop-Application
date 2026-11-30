@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from src.database.models import IntegrationRun
-from src.integrations.amocrm.constants import CF, CHECKOUT_PAYMENT_ENUMS, STATUS_IDS
+from src.integrations.amocrm.constants import CF, CHECKOUT_PAYMENT_ENUMS, NEW_ORDER_STATUS_IDS, STATUS_IDS
 from src.integrations.amocrm.schemas.common import AmoValue
 from src.integrations.moysklad.settlement_checkout import money, order_settlement
 from . import crm
@@ -45,7 +45,7 @@ async def _update_existing_deal(order):
     async def acknowledged():
         lead = await client.get_lead(lead_id)
         if (not lead or str(lead.get("id")) != str(lead_id) or lead.get("is_deleted")
-                or lead.get("status_id") not in {STATUS_IDS["main"], STATUS_IDS["waiting_response"]}):
+                or lead.get("status_id") not in NEW_ORDER_STATUS_IDS | {STATUS_IDS["waiting_response"]}):
             raise HTTPException(409, "CRM lead no longer available for manager handoff")
         def values(name):
             return [v for f in lead.get("custom_fields_values") or [] if f["field_id"] == CF[name]
