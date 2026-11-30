@@ -25,9 +25,13 @@ from src.app.modules.admin.schemas import (
     CustomerPushTestRead,
     CustomerStatusPayload,
 )
-from src.app.modules.admin.schemas.core.customers import CustomerAmoCRMFinance, CustomerMoySkladFinance
 from src.app.services.admin import AdminContext, add_admin_audit, require_permission
-from src.app.services.admin.customer_finance import get_customer_amocrm_finance, get_customer_moysklad_finance
+from src.app.services.admin.customer_finance import (
+    CustomerAmoCRMFinance,
+    CustomerMoySkladFinance,
+    get_customer_amocrm_finance,
+    get_customer_moysklad_finance,
+)
 from src.app.services.avatar_storage import remove_existing_avatars
 from src.database import get_db
 from src.database.models import (

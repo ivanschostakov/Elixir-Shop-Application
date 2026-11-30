@@ -1,4 +1,7 @@
+import subprocess
+import sys
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -12,6 +15,14 @@ from src.app.services.admin import customer_finance
 from src.app.services.admin.permissions import get_current_admin_context
 from src.app.services.benefits.settlement_schemas import SettlementRead
 from src.database import get_db
+
+
+def test_customer_finance_module_supports_cold_import():
+    subprocess.run(
+        [sys.executable, "-c", "import src.app.services.admin.customer_finance"],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+    )
 
 
 @pytest.mark.anyio

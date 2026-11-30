@@ -2,13 +2,15 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+from typing import Literal
 from uuid import UUID
 
 import httpx
 from fastapi import HTTPException
+from pydantic import BaseModel
 
-from src.app.modules.admin.schemas.core.customers import CustomerAmoCRMFinance, CustomerMoySkladFinance
 from src.app.services.benefits.settlement import get_account_settlement
+from src.app.services.benefits.settlement_schemas import SettlementRead
 from src.integrations.amocrm import get_amocrm_client
 from src.integrations.amocrm.links import amocrm_record_url
 from src.normalize import ms_referrer_code, optional_str
@@ -23,6 +25,23 @@ _AMO_CONTACT_FIELDS = {
     "own_promo_code": 755119,
     "loyalty_program": 755947,
 }
+
+
+class CustomerMoySkladFinance(BaseModel):
+    counterparty_url: str | None = None
+    account: SettlementRead
+
+
+class CustomerAmoCRMFinance(BaseModel):
+    status: Literal["fresh", "unavailable", "unlinked"]
+    contact_url: str | None = None
+    updated_at: datetime | None = None
+    balance: Decimal | None = None
+    sales_total: Decimal | None = None
+    bonus_points: Decimal | None = None
+    loyalty_program: str | None = None
+    own_promo_code: str | None = None
+    referrer_promo_code: str | None = None
 
 
 async def get_customer_moysklad_finance(counterparty_id: UUID | None) -> CustomerMoySkladFinance:
