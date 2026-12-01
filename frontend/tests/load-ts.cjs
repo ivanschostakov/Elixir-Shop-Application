@@ -12,6 +12,7 @@ module.exports = function loadTs(relativePath, mocks = {}) {
     const module = { exports: {} }
     const localRequire = (name) => {
         if (Object.hasOwn(mocks, name)) return mocks[name]
+        if (name === "@/services/api/app-integrity-captcha") return loadTs("services/api/app-integrity-captcha.ts")
         if (name.startsWith("@/i18n/")) {
             if (!i18nModules.has(name)) i18nModules.set(name, loadTs(name.slice(2) + ".ts"))
             return i18nModules.get(name)

@@ -11,11 +11,13 @@ from src.app.services.app_integrity.service import app_integrity_exempt_for_user
 from src.database import get_db
 from src.database.models import User
 from .browser_checkout import browser_checkout_router
+from .captcha import captcha_router
 from .schemas import AppIntegrityChallengeRead, AppIntegrityChallengeCreate, AppIntegrityConfigRead, IosAppAttestRegisterRead, IosAppAttestRegisterPayload
 from .schemas import IosAppAttestVerifyPayload, IosAppAttestVerifyRead
 
 app_integrity_router = APIRouter(prefix="/app-integrity", tags=["app-integrity"])
 app_integrity_router.include_router(browser_checkout_router)
+app_integrity_router.include_router(captcha_router)
 
 
 @app_integrity_router.get("/config", response_model=AppIntegrityConfigRead, status_code=status.HTTP_200_OK)

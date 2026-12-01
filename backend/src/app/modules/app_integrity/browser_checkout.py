@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import JWT_ACCESS_SECRET_KEY, ufa_now
 from src.app.modules.auth.dependencies import bearer_scheme, get_current_user
+from src.app.services.app_integrity.quiz_questions import QUIZ_QUESTIONS
 from src.app.services.rate_limit import enforce_rate_limit
 from src.app.services.security import decode_access_token
 from src.database import get_db
@@ -33,16 +34,7 @@ HEADERS = {
 }
 
 # AntiSpam's short quiz with shuffled choices. This does not attest the app or authorize an API call.
-QUESTIONS = (
-    ("Какого цвета небо днём?", ("Голубое", "Зелёное", "Красное", "Чёрное")),
-    ("Какой звук издаёт кошка?", ("Мяу", "Гав", "Му", "Пи-пи")),
-    ("Где живут рыбы?", ("В воде", "В небе", "В шкафу", "На дереве")),
-    ("Сколько лап у кошки?", ("4", "2", "3", "6")),
-    ("Что надевают на ноги?", ("Обувь", "Шапку", "Перчатки", "Очки")),
-    ("Что из этого обычно пьют?", ("Воду", "Камень", "Подушку", "Ложку")),
-    ("Чем человек слышит?", ("Ушами", "Глазами", "Ногами", "Руками")),
-    ("Где растут яблоки?", ("На дереве", "Под водой", "В небе", "На камне")),
-)
+QUESTIONS = QUIZ_QUESTIONS["ru"]
 
 
 class BrowserCheckoutStart(BaseModel):
