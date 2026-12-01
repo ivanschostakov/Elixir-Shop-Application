@@ -12,6 +12,7 @@ import { useLanguage } from "../../i18n/LanguageProvider"
 import { domainLabel } from "../../i18n/domain"
 import { dateTime, money, statusColors, statusLabel } from "../../utils/format"
 import { OrderIntegrationReference } from "./OrderIntegrationReference"
+import { OrderPricingSummary } from "./OrderPricingSummary"
 
 const allStatuses: OrderStatusCode[] = ["created", "invoice_sent", "paid", "waiting_response", "packaged", "sent", "delivered", "completed", "canceled", "refund_declined"]
 const activeRunStatuses = new Set(["queued", "running", "retrying"])
@@ -93,11 +94,7 @@ export function OrderDetailPage() {
                   <Descriptions.Item label={locale === "ru" ? "Адрес" : "Address"} span={2}>{String(order.address.full_address || order.delivery_string || "—")}</Descriptions.Item>
                 </Descriptions>
                 <Divider />
-                <Space direction="vertical" style={{ width: "100%" }}>
-                  <div className="amount-row"><span>{copy.subtotal}</span><strong>{money(order.basket_subtotal, order.currency, locale)}</strong></div>
-                  <div className="amount-row"><span>{copy.delivery}</span><strong>{money(order.delivery_total, order.currency, locale)}</strong></div>
-                  <div className="amount-row total"><span>{copy.total}</span><strong>{money(order.grand_total, order.currency, locale)}</strong></div>
-                </Space>
+                <OrderPricingSummary order={order} locale={locale} />
               </Card>
               <Card title={copy.items}>
                 <Table rowKey="id" pagination={false} dataSource={order.items} columns={[

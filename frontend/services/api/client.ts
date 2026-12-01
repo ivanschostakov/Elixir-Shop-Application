@@ -5,6 +5,7 @@ import { getAuthTokens, refreshAuthTokens } from "@/services/auth/session"
 import { Platform } from "react-native"
 import { fetchTextWithDeadline, RequestDeadlineError, REQUEST_TIMEOUT_MS } from "@/services/api/request-deadline"
 import { deviceCompanionTimezone } from "@/screens/chat/companion-timezones"
+import { finishAppIntegrityCaptcha, hasVerifiedCaptcha, waitForAppIntegrityCaptcha } from "@/services/api/app-integrity-captcha"
 
 export class ApiError extends Error {
     status: number
@@ -21,7 +22,13 @@ export class ApiError extends Error {
 const SERVICE_UNAVAILABLE_MESSAGE = "Service is temporarily unavailable. Please try again later."
 const INVALID_RESPONSE_MESSAGE = "Unexpected response from server."
 const REQUEST_TIMEOUT_MESSAGE = "The request timed out. Please try again."
+const NATIVE_PROOF_TIMEOUT_MS = 20_000
 let androidVerifyAfter = 0
+const native = Platform.OS === "ios" || Platform.OS === "android"
+const androidIntegrityDenials = new Set([
+    "android_app_unrecognized", "android_app_unevaluated", "android_device_unverified",
+    "android_signing_mismatch", "android_proof_invalid",
+])
 
 function isLikelyHtmlResponse(payload: string) {
     const trimmedPayload = payload.trim().toLowerCase()
@@ -52,7 +59,7 @@ function buildUrl(baseUrl: string, path: string, query?: QueryParams): string {
     return url.toString()
 }
 
-async function buildHeaders(init?: RequestInit, auth = true, options?: RequestOptions): Promise<Headers> {
+async function buildHeaders(init: RequestInit | undefined, auth: boolean, options: RequestOptions | undefined, useCaptcha: boolean): Promise<Headers> {
     const headers = new Headers(init?.headers ?? {})
     headers.set("X-App-Platform", Platform.OS)
     if (Platform.OS !== "web") headers.set("X-Device-Timezone", deviceCompanionTimezone())
@@ -69,7 +76,20 @@ async function buildHeaders(init?: RequestInit, auth = true, options?: RequestOp
         headers.set("Authorization", `Bearer ${tokens.accessToken}`)
     }
 
-    const appIntegrityHeaders = await getAppIntegrityHeaders(options?.appIntegrityAction)
+    if (useCaptcha) {
+        headers.set("X-App-Integrity-Platform", Platform.OS)
+        headers.set("X-App-Integrity-Captcha", "1")
+        return headers
+    }
+
+    const action = options?.appIntegrityAction
+    const proof = getAppIntegrityHeaders(action)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const appIntegrityHeaders = native && auth && tokens?.sessionId != null && action
+        ? await Promise.race([proof, new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new AppIntegrityUnavailableError(action, Platform.OS, "integrity_timeout")), NATIVE_PROOF_TIMEOUT_MS)
+        })]).finally(() => clearTimeout(timer))
+        : await proof
     for (const [key, value] of Object.entries(appIntegrityHeaders)) {
         headers.set(key, value)
     }
@@ -126,6 +146,23 @@ function isAppIntegrityApiError(error: ApiError) {
     )
 }
 
+function integrityErrorCode(error: ApiError) {
+    return (error.body as { detail?: { code?: string } } | null)?.detail?.code
+}
+
+function isNativeIntegrityFailure(error: unknown) {
+    if (error instanceof AppIntegrityUnavailableError) return true
+    if (!(error instanceof ApiError)) return false
+    const code = integrityErrorCode(error)
+    if (error.status === 403 && code === "app_captcha_required") return true
+    if (Platform.OS === "ios") {
+        return (error.status === 403 && isAppIntegrityApiError(error))
+            || (error.status === 503 && error.message === "App integrity verifier is unavailable")
+    }
+    return (error.status === 403 && code !== undefined && androidIntegrityDenials.has(code))
+        || (error.status === 503 && code === "android_verifier_unavailable")
+}
+
 async function request<T>(
     baseUrl: string,
     path: string,
@@ -138,16 +175,17 @@ async function request<T>(
 ): Promise<T> {
     const auth = options?.auth ?? true
     const sessionId = getAuthTokens()?.sessionId
+    const useCaptcha = native && auth && Boolean(options?.appIntegrityAction) && hasVerifiedCaptcha(sessionId)
     const retryOnUnauthorized = options?.retryOnUnauthorized ?? auth
     let response: Response
     let rawResponse: string
-    if (Platform.OS === "android" && options?.appIntegrityAction && Date.now() < androidVerifyAfter) {
+    if (Platform.OS === "android" && options?.appIntegrityAction && !useCaptcha && Date.now() < androidVerifyAfter) {
         throw new ApiError(503, SERVICE_UNAVAILABLE_MESSAGE, { detail: { code: "android_verifier_unavailable" } })
     }
 
     try {
         if (Date.now() >= deadline) throw new RequestDeadlineError()
-        const headers = await buildHeaders(init, auth, options)
+        const headers = await buildHeaders(init, auth, options, useCaptcha)
         if (auth && sessionId !== getAuthTokens()?.sessionId) {
             throw new ApiError(409, "Session changed; please try again")
         }
@@ -199,6 +237,7 @@ async function request<T>(
             response.status === 403 &&
             Platform.OS === "ios" &&
             options?.appIntegrityAction &&
+            !useCaptcha &&
             !hasRetriedAppIntegrity &&
             isAppIntegrityApiError(apiError)
         ) {
@@ -227,14 +266,15 @@ async function request<T>(
     }
 }
 
-export function apiFetch<T>(
+function requestWithTimeout<T>(
     path: string,
-    init?: RequestInit,
-    query?: QueryParams,
-    options?: RequestOptions,
+    init: RequestInit | undefined,
+    query: QueryParams | undefined,
+    options: RequestOptions | undefined,
+    deadline: number,
 ): Promise<T> {
-    const timeoutMs = Math.min(options?.timeoutMs ?? REQUEST_TIMEOUT_MS, REQUEST_TIMEOUT_MS)
-    const deadline = Date.now() + timeoutMs
+    const timeoutMs = deadline - Date.now()
+    if (timeoutMs <= 0) return Promise.reject(new ApiError(503, REQUEST_TIMEOUT_MESSAGE))
     // Native proof and session refresh can stall before fetch has a signal to abort.
     let timer: ReturnType<typeof setTimeout>
     const timeout = new Promise<never>((_, reject) => {
@@ -242,6 +282,45 @@ export function apiFetch<T>(
     })
     return Promise.race([request<T>(API_BASE_URL, path, init, query, options, deadline), timeout])
         .finally(() => clearTimeout(timer))
+}
+
+async function waitForCaptchaBefore(sessionId: number, deadline: number, signal?: AbortSignal | null) {
+    const result = waitForAppIntegrityCaptcha(sessionId)
+    let stop!: () => void
+    const interrupted = new Promise<false>(resolve => { stop = () => resolve(false) })
+    const timer = setTimeout(stop, Math.max(0, deadline - Date.now()))
+    signal?.addEventListener("abort", stop, { once: true })
+    try {
+        return await Promise.race([result, interrupted])
+    } finally {
+        clearTimeout(timer)
+        signal?.removeEventListener("abort", stop)
+    }
+}
+
+export async function apiFetch<T>(
+    path: string,
+    init?: RequestInit,
+    query?: QueryParams,
+    options?: RequestOptions,
+): Promise<T> {
+    const sessionId = getAuthTokens()?.sessionId
+    const deadline = Date.now() + Math.min(options?.timeoutMs ?? REQUEST_TIMEOUT_MS, REQUEST_TIMEOUT_MS)
+    try {
+        return await requestWithTimeout<T>(path, init, query, options, deadline)
+    } catch (error) {
+        if (!native || options?.auth === false || !options?.appIntegrityAction || sessionId == null
+            || init?.signal?.aborted || getAuthTokens()?.sessionId !== sessionId || !isNativeIntegrityFailure(error)) throw error
+
+        // A request already using the fallback can be refused if its session approval was revoked.
+        if (error instanceof ApiError && integrityErrorCode(error) === "app_captcha_required") {
+            finishAppIntegrityCaptcha(sessionId, false)
+        }
+        if (!await waitForCaptchaBefore(sessionId, deadline, init?.signal) || init?.signal?.aborted
+            || getAuthTokens()?.sessionId !== sessionId || Date.now() >= deadline) throw error
+
+        return requestWithTimeout<T>(path, init, query, options, deadline)
+    }
 }
 
 

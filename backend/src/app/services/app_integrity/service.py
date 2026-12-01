@@ -24,6 +24,7 @@ from src.app.services.auth.service import verify_telegram_init_data_for_user
 from src.database import get_db
 from src.database.models import AppAttestKey, AppIntegrityChallenge, User
 
+from .captcha import NATIVE_PLATFORMS, captcha_verified, native_platform
 from .common import csv_values, is_truthy_verdict, sha256
 from .constants import (
     APP_INTEGRITY_ACTION_HEADER,
@@ -289,6 +290,12 @@ async def verify_app_integrity_request(request: Request, *, action: str, db: Asy
     header_action = (request.headers.get(APP_INTEGRITY_ACTION_HEADER) or "").strip()
     request_hash = (request.headers.get(APP_INTEGRITY_REQUEST_HASH_HEADER) or "").strip()
     key_id = (request.headers.get(APP_INTEGRITY_KEY_ID_HEADER) or "").strip()
+
+    if request.headers.get("x-app-integrity-captcha") == "1" and platform in NATIVE_PLATFORMS and platform == native_platform(request):
+        session = getattr(request.state, "user_session", None)
+        if db is not None and current_user is not None and session is not None and await captcha_verified(db, session, platform):
+            return
+        raise HTTPException(403, {"code": "app_captcha_required", "message": "Complete the app verification quiz"})
 
     reason: str | None = None
     verified = False

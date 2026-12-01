@@ -6,6 +6,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler"
 import { SafeAreaProvider } from "react-native-safe-area-context"
 import { AppKeyboardProvider } from "@/components/platform/app-keyboard-provider"
 import { PlayUpdateGate } from "@/components/navigation/play-update-gate"
+import { AppIntegrityCaptchaGate } from "@/components/navigation/app-integrity-captcha-gate"
 
 import AppShell from "@/components/navigation/app-shell"
 import { VersionGate } from "@/components/navigation/version-gate"
@@ -94,6 +95,7 @@ function RootLayoutContent() {
                             <ActionSheetProvider>
                                 <VersionGate>
                                     <AuthProvider>
+                                        <AppIntegrityCaptchaGate />
                                         <TelegramWebAppGate>
                                             <AiConsentProvider><AppShell /></AiConsentProvider>
                                         </TelegramWebAppGate>

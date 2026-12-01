@@ -1,4 +1,4 @@
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
@@ -19,7 +19,7 @@ bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def unauthorized_exception(detail: str = "Could not validate credentials") -> HTTPException: return HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail, headers={"WWW-Authenticate": "Bearer"})
-async def get_current_user(credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme), db: AsyncSession = Depends(get_db)) -> User:
+async def get_current_user(credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme), db: AsyncSession = Depends(get_db), request: Request = None) -> User:
     if credentials is None or credentials.scheme.lower() != "bearer":  raise unauthorized_exception()
     payload = decode_access_token(credentials.credentials)
     if payload is None or payload.get("type") != "access": raise unauthorized_exception()
@@ -35,12 +35,14 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
     if user_session.expires_at <= ufa_now(): raise unauthorized_exception("Session has expired")
     user = await get_user_by_id(db, user_id)
     if user is None or not user.is_active: raise unauthorized_exception()
+    if request is not None:
+        request.state.user_session = user_session
     return user
 
 
-async def get_optional_current_user(credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme), db: AsyncSession = Depends(get_db)) -> User | None:
+async def get_optional_current_user(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme), db: AsyncSession = Depends(get_db)) -> User | None:
     if credentials is None: return None
-    return await get_current_user(credentials=credentials, db=db)
+    return await get_current_user(credentials=credentials, db=db, request=request)
 
 
 async def get_current_admin_user(
