@@ -10,6 +10,7 @@ from config import TELEGRAM_API_BASE_URL, TELEGRAM_BOT_TOKEN, TELEGRAM_POLLING_I
 from logger import setup_logging
 from src.app.services.telegram_updates import process_telegram_update
 from src.app.services.community import recover_stale_community_deliveries, relay_next_community_message, relay_next_community_reaction
+from src.app.services.community.command_cleanup import delete_next_reaction_command
 from src.database import get_session
 from src.integrations.telegram.userbot import run_telegram_userbot_mirror
 
@@ -79,7 +80,21 @@ async def run_forever() -> None:
             try: await asyncio.wait_for(stop_event.wait(), timeout=delay)
             except TimeoutError: continue
 
+    async def _run_command_cleanup_loop() -> None:
+        while not stop_event.is_set():
+            try:
+                async with get_session() as session:
+                    if await delete_next_reaction_command(session):
+                        continue
+            except Exception:
+                log.exception("telegram reaction command cleanup tick failed")
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=1.0)
+            except TimeoutError:
+                pass
+
     outbound_task = asyncio.create_task(_run_outbound_loop())
+    cleanup_task = asyncio.create_task(_run_command_cleanup_loop())
     userbot_task = asyncio.create_task(run_telegram_userbot_mirror(stop_event)) if TELEGRAM_USERBOT_ENABLED else None
 
     async def _shutdown() -> None:
@@ -117,9 +132,11 @@ async def run_forever() -> None:
             
     finally:
         outbound_task.cancel()
+        cleanup_task.cancel()
         if userbot_task is not None: userbot_task.cancel()
         
         with suppress(asyncio.CancelledError): await outbound_task
+        with suppress(asyncio.CancelledError): await cleanup_task
         if userbot_task is not None: 
             with suppress(asyncio.CancelledError): await userbot_task
         

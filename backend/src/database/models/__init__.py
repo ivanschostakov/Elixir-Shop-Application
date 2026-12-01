@@ -49,6 +49,7 @@ from .community import (
     CommunityNotificationEvent,
     CommunityNotificationMute,
     CommunityReaction,
+    CommunityTelegramCommandCleanup,
     CommunityTelegramPart,
     CommunityTelegramReaction,
     CommunityTelegramReactionCount,

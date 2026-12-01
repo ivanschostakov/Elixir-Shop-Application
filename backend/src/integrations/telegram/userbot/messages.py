@@ -6,7 +6,7 @@ from sqlalchemy.orm import selectinload
 from config import TELEGRAM_COMMUNITY_CHAT_ID, ufa_now
 from src.app.services.community import COMMUNITY_ATTACHMENTS_DIR, _is_telegram_app_reaction_notification, _safe_filename, _upsert_author
 from src.app.services.community.common import lock_community_ingest
-from src.app.services.community.telegram_helpers import SILENT_REACTIONS_REPLIES, _silent_reactions_command
+from src.app.services.community.telegram_helpers import _is_reaction_command_reply, _reaction_command
 from src.database.crud.auth.user import get_user_by_telegram_user_id
 from src.database.models import CommunityAttachment, CommunityMessage, CommunityTelegramPart, CommunityTopic
 from .common import log
@@ -101,9 +101,9 @@ async def _upsert_telethon_message(db: Any, *, client: Any, topic: CommunityTopi
 
     sender = await telegram_message.get_sender()
     text = str(getattr(telegram_message, "message", "") or "")
-    if _silent_reactions_command(text) or (
+    if _reaction_command(text) or (
         getattr(sender, "bot", False)
-        and (_is_telegram_app_reaction_notification(text) or text in SILENT_REACTIONS_REPLIES.values())
+        and (_is_telegram_app_reaction_notification(text) or _is_reaction_command_reply(text))
     ):
         return None, False
     archived_app_name = _archived_app_author_name(telegram_message)

@@ -3,20 +3,30 @@ from src.database.models import CommunityMessage, CommunityTopic, User
 from src.integrations.telegram import TelegramBotAPIError, TelegramBotClient
 
 
-SILENT_REACTIONS_REPLIES = {
-    True: "Реакции на ваши сообщения останутся в приложении. Бот не будет пересылать их в Telegram. Включить пересылку: /silent_reactions off.",
-    False: "Бот снова будет пересылать новые реакции из приложения в Telegram.",
+REACTION_COMMAND_REPLIES = {
+    True: "Реакции на ваши сообщения отключены.",
+    False: "Реакции на ваши сообщения включены.",
 }
+LEGACY_REACTION_COMMAND_REPLIES = frozenset({
+    "Реакции из приложения на ваши сообщения отключены. Включить обратно: /silent_reactions off.",
+    "Реакции из приложения на ваши сообщения снова включены.",
+    "Реакции на ваши сообщения останутся в приложении. Бот не будет пересылать их в Telegram. Включить пересылку: /silent_reactions off.",
+    "Бот снова будет пересылать новые реакции из приложения в Telegram.",
+})
 
 
-def _silent_reactions_command(text: str) -> tuple[str, str] | None:
+def _reaction_command(text: str) -> tuple[str, str, str] | None:
     words = text.split(maxsplit=1)
     if not words:
         return None
     command, _, bot = words[0].partition("@")
-    if command != "/silent_reactions":
+    if command not in {"/silent_reactions", "/sound_reactions"}:
         return None
-    return bot.lower(), words[1].strip().lower() if len(words) > 1 else ""
+    return command, bot.lower(), words[1].strip().lower() if len(words) > 1 else ""
+
+
+def _is_reaction_command_reply(text: str) -> bool:
+    return text in REACTION_COMMAND_REPLIES.values() or text in LEGACY_REACTION_COMMAND_REPLIES
 
 
 async def _reply_parameters(message: CommunityMessage) -> dict[str, Any] | None:

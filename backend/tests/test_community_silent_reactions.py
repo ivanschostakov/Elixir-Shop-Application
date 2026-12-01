@@ -1,4 +1,5 @@
 import asyncio
+from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -6,9 +7,10 @@ from fastapi import Request
 from sqlalchemy import select
 
 from config import ufa_now
-from src.app.services.community import delivery, incoming, reading
-from src.app.services.community.telegram_helpers import SILENT_REACTIONS_REPLIES, _silent_reactions_command
-from src.database.models import CommunityAuthor, CommunityMessage, CommunityReaction, CommunityTelegramPart, CommunityTopic
+from src.app.services.community import command_cleanup, delivery, incoming, reading
+from src.app.services.community.telegram_helpers import REACTION_COMMAND_REPLIES, _reaction_command
+from src.database.models import CommunityAuthor, CommunityMessage, CommunityReaction, CommunityTelegramCommandCleanup, CommunityTelegramPart, CommunityTopic
+from src.integrations.telegram import TelegramBotAPIError
 from test_ai_companion_db import URL, database
 
 
@@ -23,11 +25,11 @@ def update(text, *, edit=False, **fields):
     }}
 
 
-def test_matches_only_the_silent_reactions_command():
-    assert _silent_reactions_command("/silent_reactions") == ("", "")
-    assert _silent_reactions_command("/silent_reactions@BridgeBot off") == ("bridgebot", "off")
-    assert _silent_reactions_command("/silent_reactions_archive") is None
-    assert _silent_reactions_command("Text /silent_reactions") is None
+def test_matches_only_the_reaction_commands():
+    assert _reaction_command("/silent_reactions") == ("/silent_reactions", "", "")
+    assert _reaction_command("/sound_reactions@BridgeBot") == ("/sound_reactions", "bridgebot", "")
+    assert _reaction_command("/silent_reactions_archive") is None
+    assert _reaction_command("Text /sound_reactions") is None
 
 
 @pytest.mark.parametrize("payload,calls", [
@@ -36,6 +38,7 @@ def test_matches_only_the_silent_reactions_command():
     (update("/silent_reactions", chat={"id": -100999}), []),
     (update("/silent_reactions@OtherBot"), ["getMe"]),
     (update("/silent_reactions another_user"), []),
+    (update("/sound_reactions off"), []),
 ])
 def test_does_not_change_anyone_on_invalid_or_other_bot_commands(monkeypatch, payload, calls):
     monkeypatch.setattr(incoming, "TELEGRAM_COMMUNITY_CHAT_ID", CHAT_ID)
@@ -96,7 +99,7 @@ def test_silent_reactions_keep_app_reactions_but_skip_telegram_replies(monkeypat
             assert (await command("/silent_reactions@BridgeBot"))["silent_app_reactions"] is True
             assert (await command("/silent_reactions"))["silent_app_reactions"] is True
             assert not other.silent_app_reactions
-            assert client.call.await_args.kwargs["data"]["text"] == SILENT_REACTIONS_REPLIES[True]
+            assert client.call.await_args.kwargs["data"]["text"] == "Реакции на ваши сообщения отключены."
             assert client.call.await_args.kwargs["data"]["message_thread_id"] == 4
             result = await react(posts[0], "❤️")
             assert {reaction.emoji for reaction in result if reaction.reacted_by_me} == {"👍", "❤️"}
@@ -129,7 +132,8 @@ def test_silent_reactions_keep_app_reactions_but_skip_telegram_replies(monkeypat
             assert {r.emoji: r.count for r in shown[posts[0]].reactions} == {"👍": 2, "❤️": 1}
             assert {r.emoji: r.count for r in shown[posts[1]].reactions} == {"👍": 1}
 
-            assert (await command("/silent_reactions off"))["silent_app_reactions"] is False
+            assert (await command("/sound_reactions@BridgeBot"))["silent_app_reactions"] is False
+            assert client.call.await_args.kwargs["data"]["text"] == REACTION_COMMAND_REPLIES[False]
             client.reset_mock()
             assert not await delivery.relay_next_community_reaction(db, telegram_client=client)
             client.call.assert_not_awaited()
@@ -138,5 +142,50 @@ def test_silent_reactions_keep_app_reactions_but_skip_telegram_replies(monkeypat
             await react(posts[0], "❤️")
             assert await delivery.relay_next_community_reaction(db, telegram_client=client)
             assert client.call.await_args.kwargs["data"]["reply_parameters"]["message_id"] == 10
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(not URL, reason="Set an isolated COMPANION_TEST_DB_URL")
+def test_reaction_commands_and_replies_are_deleted_after_15_seconds(monkeypatch):
+    for module in (incoming, command_cleanup):
+        monkeypatch.setattr(module, "TELEGRAM_COMMUNITY_CHAT_ID", CHAT_ID)
+        monkeypatch.setattr(module, "TELEGRAM_COMMUNITY_ENABLED", True)
+    start = now = ufa_now()
+    monkeypatch.setattr(command_cleanup, "ufa_now", lambda: now)
+
+    async def run():
+        nonlocal now
+        async with database() as (db, _):
+            client = AsyncMock()
+            client.call.return_value = {"message_id": 95}
+            result = await incoming.process_community_telegram_message(
+                db, update("/silent_reactions"), telegram_client=client,
+            )
+            assert result["silent_app_reactions"]
+            jobs = (await db.scalars(select(CommunityTelegramCommandCleanup))).all()
+            assert {job.telegram_message_id for job in jobs} == {93, 95}
+            assert {job.delete_at for job in jobs} == {start + timedelta(seconds=15)}
+
+            client.reset_mock()
+            now = start + timedelta(seconds=14)
+            assert not await command_cleanup.delete_next_reaction_command(db, telegram_client=client)
+            client.call.assert_not_awaited()
+
+            now += timedelta(seconds=1)
+            client.call.side_effect = [
+                TelegramBotAPIError("rate limited", error_code=429, retry_after=2),
+                True,
+                TelegramBotAPIError("message to delete not found", error_code=400),
+            ]
+            assert await command_cleanup.delete_next_reaction_command(db, telegram_client=client)
+            assert await command_cleanup.delete_next_reaction_command(db, telegram_client=client)
+            assert not await command_cleanup.delete_next_reaction_command(db, telegram_client=client)
+            now += timedelta(seconds=2)
+            assert await command_cleanup.delete_next_reaction_command(db, telegram_client=client)
+            assert not await command_cleanup.delete_next_reaction_command(db, telegram_client=client)
+            assert {call.args[0] for call in client.call.await_args_list} == {"deleteMessage"}
+            assert {call.kwargs["data"]["message_id"] for call in client.call.await_args_list} == {93, 95}
+            assert {call.kwargs["data"]["chat_id"] for call in client.call.await_args_list} == {CHAT_ID}
 
     asyncio.run(run())

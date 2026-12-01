@@ -13,7 +13,8 @@ from .common import COMMUNITY_ATTACHMENTS_DIR, lock_community_ingest
 from .reactions import _normalize_reaction_emoji, _telegram_reaction_actor_key, _telegram_reaction_emoji
 from .media import _safe_filename
 from .authors import _upsert_author
-from .telegram_helpers import SILENT_REACTIONS_REPLIES, _is_telegram_app_reaction_notification, _silent_reactions_command
+from .command_cleanup import schedule_reaction_command_cleanup
+from .telegram_helpers import REACTION_COMMAND_REPLIES, _is_reaction_command_reply, _is_telegram_app_reaction_notification, _reaction_command
 
 
 def _message_full_name(sender: dict[str, Any]) -> str:
@@ -35,19 +36,19 @@ async def _is_group_admin(telegram_client: TelegramBotClient, user_id: int) -> b
     except (TelegramBotAPIError, TimeoutError): return False
 
 
-async def _set_silent_reactions(
+async def _set_reaction_forwarding(
     db: AsyncSession,
     message: dict[str, Any],
     sender: dict[str, Any],
     *,
-    command: tuple[str, str],
+    command: tuple[str, str, str],
     client: TelegramBotClient,
 ) -> dict[str, Any]:
-    bot, option = command
+    name, bot, option = command
     sender_id = int(sender.get("id") or 0)
     if sender_id <= 0 or sender.get("is_bot") or message.get("sender_chat"):
         return {"ok": True, "ignored": "silent reactions requires a personal Telegram account"}
-    if option not in {"", "on", "off"}:
+    if option not in {"", "on", "off"} or (name == "/sound_reactions" and option):
         return {"ok": True, "ignored": "invalid silent reactions option"}
     if bot:
         bot_info = await client.call("getMe")
@@ -58,22 +59,27 @@ async def _set_silent_reactions(
         db, kind="user", telegram_peer_id=sender_id, full_name=_message_full_name(sender),
         refresh_avatar=False,
     )
-    silent = option != "off"
+    silent = name == "/silent_reactions" and option != "off"
     author.silent_app_reactions = silent
+    command_id = int(message["message_id"])
+    await schedule_reaction_command_cleanup(db, chat_id=TELEGRAM_COMMUNITY_CHAT_ID, message_id=command_id)
     await db.commit()
     data = {
         "chat_id": TELEGRAM_COMMUNITY_CHAT_ID,
-        "text": SILENT_REACTIONS_REPLIES[silent],
-        "reply_parameters": {"message_id": int(message["message_id"])},
+        "text": REACTION_COMMAND_REPLIES[silent],
+        "reply_parameters": {"message_id": command_id},
         "disable_notification": True,
     }
     thread_id = int(message.get("message_thread_id") or 0)
     if thread_id > 1:
         data["message_thread_id"] = thread_id
     try:
-        await client.call("sendMessage", data=data)
+        result = await client.call("sendMessage", data=data, timeout=5.0)
     except (TelegramBotAPIError, TimeoutError, OSError):
-        pass
+        result = None
+    if isinstance(result, dict) and isinstance(reply_id := result.get("message_id"), int) and reply_id > 0:
+        await schedule_reaction_command_cleanup(db, chat_id=TELEGRAM_COMMUNITY_CHAT_ID, message_id=reply_id)
+        await db.commit()
     return {"ok": True, "silent_app_reactions": silent}
 
 
@@ -166,14 +172,14 @@ async def process_community_telegram_message(db: AsyncSession, payload: dict[str
     if not TELEGRAM_COMMUNITY_ENABLED or int(chat.get("id") or 0) != TELEGRAM_COMMUNITY_CHAT_ID: return {"ok": True, "ignored": "wrong community chat"}
     sender = message.get("from") if isinstance(message.get("from"), dict) else {}
     raw_text = str(message.get("text") or message.get("caption") or "")
-    if sender.get("is_bot") and (_is_telegram_app_reaction_notification(raw_text) or raw_text in SILENT_REACTIONS_REPLIES.values()):
+    if sender.get("is_bot") and (_is_telegram_app_reaction_notification(raw_text) or _is_reaction_command_reply(raw_text)):
         return {"ok": True, "ignored": "app reaction notification"}
     telegram_message_id = int(message.get("message_id") or 0)
     if telegram_message_id <= 0: return {"ok": True, "ignored": "invalid message id"}
-    if command := _silent_reactions_command(str(message.get("text") or "")):
+    if command := _reaction_command(str(message.get("text") or "")):
         if is_edit:
             return {"ok": True, "ignored": "edited silent reactions command"}
-        return await _set_silent_reactions(
+        return await _set_reaction_forwarding(
             db, message, sender, command=command, client=telegram_client or get_telegram_bot_client(),
         )
     # Bot polling, webhooks and the userbot can deliver the same message or
