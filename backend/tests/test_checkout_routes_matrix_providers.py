@@ -49,6 +49,7 @@ class Accounting:
         self.balance = spend
         self.robot_ready = robot_ready
         self.available_stock = 5
+        self.omit_rate_value = False
         self.stock_read_overrides = {}
         self.reads = Counter()
         self.writes = Counter()
@@ -85,6 +86,8 @@ class Accounting:
                           "rate": {"value": 1, "currency": ref("currency", self.currency)},
                           "payedSum": 0, "shippedSum": 0, "applicable": True, "invoicesOut": [],
                           "positions": {"rows": rows, "meta": {"size": len(rows)}}}
+            if self.omit_rate_value:
+                self.order["rate"].pop("value")
             if self.robot_ready:
                 self.publish_robot_invoice()
             return httpx.Response(200, json=self.order)

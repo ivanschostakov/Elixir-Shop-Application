@@ -256,9 +256,8 @@ async def verify_owned_order(order, remote, client):
         buyer = balance["buyer_id"] if balance else order.checkout_snapshot["direct_zero_checkout"]["buyer_id"]
         if buyer and coerce_uuid(buyer) != entity_id(remote["agent"]):
             raise HTTPException(409, "Frozen buyer differs from the exported buyer")
-        if (zero_position_terms(remote["positions"]["rows"]) != order.checkout_snapshot.get("ms_zero_position_terms")
-                or money(remote["rate"].get("value")) != 1):
-            raise HTTPException(409, "Frozen prices or exchange rate changed")
+        if zero_position_terms(remote["positions"]["rows"]) != order.checkout_snapshot.get("ms_zero_position_terms"):
+            raise HTTPException(409, "Frozen prices changed")
     if not balance and (direct or settlement or config.LOYALTY_USE_SETTLEMENT_BALANCE):
         from src.app.services.benefits.moysklad_bonus import get_moysklad_settlement_wallet
         automatic = direct and order.checkout_snapshot["direct_zero_checkout"]["mode"] == "automatic"

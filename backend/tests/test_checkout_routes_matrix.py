@@ -348,9 +348,11 @@ def test_amgroup_manager_waits_for_link_without_issuing_payment(client, submit, 
 @pytest.mark.parametrize("referral", [False, True], ids=["cumulative", "referral"])
 @pytest.mark.parametrize("welcome", [False, True], ids=["no-welcome", "welcome"])
 @pytest.mark.parametrize("spend", [Decimal("0"), SPEND], ids=["zero", "positive"])
-def test_intellectmoney_qr_without_moysklad_invoice(client, submit, monkeypatch, referral, welcome, spend):
+@pytest.mark.parametrize("omit_rate_value", [False, True], ids=["explicit-rate", "default-ruble-rate"])
+def test_intellectmoney_qr_without_moysklad_invoice(client, submit, monkeypatch, referral, welcome, spend, omit_rate_value):
     monkeypatch.setattr(config, "MOY_SKLAD_AMGROUP_CHECKOUT_ENABLED", True)
     c = submit(referral, spend, welcome, "sbp", direct_balance=bool(spend))
+    c.accounting.omit_rate_value = omit_rate_value
     run = job(c.oid)
     client.portal.call(jobs.execute_integration_run, run.id)
 

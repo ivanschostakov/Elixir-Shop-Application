@@ -12,7 +12,7 @@ from src.integrations.amocrm.constants import AMGROUP_NEW_ORDER_STATUS_ID, CF, S
 from src.integrations.amocrm.payloads import build_order_lead_custom_fields
 from src.integrations.amocrm.schemas.common import AmoValue
 from src.integrations.moysklad.amgroup import linked_lead_id, uses_amgroup
-from src.integrations.moysklad.app_invoice import direct_balance_checkout
+from src.integrations.moysklad.app_invoice import direct_balance_checkout, invoice_less_checkout
 from src.integrations.moysklad.client import get_moysklad_client
 from src.integrations.moysklad.idempotency import build_customerorder_external_code
 from src.integrations.moysklad.settlement_checkout import entity_id, money, order_settlement
@@ -137,6 +137,9 @@ async def sync_amgroup_lead(db, order):
         address = address or order.delivery_string or "Не указан"
         fields = crm._checkout_lead_fields(order, address)
         fields.pop(CF["payment_status"], None)
+        if invoice_less_checkout(order):
+            # amgroup syncs this field back to MoySklad. Keep its dedicated checkout channel.
+            fields.pop(CF["sales_channel"], None)
         legacy_fields = build_order_lead_custom_fields(cf=CF, address_str=address, order_number=order.order_code,
             delivery_service=order.selected_delivery_service, payment_method=crm._amocrm_payment_label(order.payment_method),
             delivery_sum=order.delivery_total)

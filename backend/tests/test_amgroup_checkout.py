@@ -14,6 +14,7 @@ from src.app.services.orders import amgroup_checkout, crm
 from src.integrations.amocrm.constants import AMGROUP_NEW_ORDER_STATUS_ID, CF, CHECKOUT_CHANNEL_ENUMS, STATUS_IDS, TELEGRAM_NEW_ORDER_STATUS_ID
 from src.integrations.amocrm.schemas.common import AmoValue
 from src.integrations.moysklad.amgroup import linked_lead_id
+from src.integrations.moysklad.app_invoice import freeze_zero_checkout
 from src.integrations.moysklad.client.common import CUSTOMER_ORDER_ATTR_IDS
 from src.integrations.moysklad.idempotency import build_customerorder_external_code
 from src.integrations.moysklad.order_sync.attributes import _moysklad_attr_values
@@ -130,6 +131,24 @@ def test_conflicting_reciprocal_link_is_not_overwritten(widget):
     assert widget.order.amocrm_lead_id is None
     widget.update.assert_not_awaited()
     widget.db.commit.assert_not_awaited()
+
+
+def test_amgroup_keeps_its_dedicated_sales_channel_for_direct_sbp(widget, monkeypatch):
+    monkeypatch.setattr(config, "MOY_SKLAD_APP_INVOICE_CHANNEL_ID", str(uuid4()))
+    order = widget.order
+    order.currency = "RUB"
+    order.checkout_snapshot.update(payment_method="sbp", ms_checkout_version=2, benefits={
+        "balance_redemption_mode": "explicit", "use_bonus_rubles": False, "bonus_applied_rubles": 0,
+        "bonus_applied_points": 0, "cash_total": str(order.grand_total), "applications": [],
+    })
+    freeze_zero_checkout(order.checkout_snapshot, currency=order.currency)
+    assert order.checkout_snapshot.get("direct_zero_checkout")
+    widget.lead["status_id"] = STATUS_IDS["main"]
+    widget.fields[CF["sales_channel"]] = {"enum_id": 1235318}
+
+    assert asyncio.run(amgroup_checkout.sync_amgroup_lead(widget.db, order)) == {"lead_id": LEAD_ID}
+    assert CF["sales_channel"] not in widget.update.await_args.args[1]
+    assert widget.fields[CF["sales_channel"]] == {"enum_id": 1235318}
 
 
 def test_telegram_order_and_advanced_order_status(widget):
