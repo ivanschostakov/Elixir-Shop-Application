@@ -53,6 +53,7 @@ import { clearGuestCart } from "@/services/guest-cart"
 import { syncOrderStatusNotifications } from "@/services/notifications/order-status-notifications"
 import { queueStartupNotice } from "@/services/notifications/startup-notices"
 import { getAuthTokens } from "@/services/auth/session"
+import { canOfferBrowserCheckout, openBrowserCheckout } from "@/services/browser-checkout"
 import type { OrderDraftItemRead, OrderDraftRead } from "@/services/api/order-drafts.types"
 import { ORDER_STATUS_LABEL_KEYS } from "@/screens/profile/profile-history-screen.utils"
 import { getErrorMessage, showBackendErrorAlert } from "@/utils/errors"
@@ -225,6 +226,8 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
         if (paidOrderId) void checkMilestones?.("paid")
     }, [paidOrderId, checkMilestones])
     const [errorMessage, setErrorMessage] = useState<string | null>(null)
+    const [browserCheckoutOffered, setBrowserCheckoutOffered] = useState(false)
+    const [openingBrowserCheckout, setOpeningBrowserCheckout] = useState(false)
     const latestPayment = useRef<PaymentStatusRead | null>(null)
     const mounted = useRef(true)
     const hasAutoStartedRef = useRef(false)
@@ -591,6 +594,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
         setSubmitting(true)
         setPhase("processing")
         setErrorMessage(null)
+        setBrowserCheckoutOffered(false)
         let nextOrder = order
 
         try {
@@ -642,6 +646,15 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
             if (nextPayment) await applyPaymentStatus(nextPayment, nextOrder, effectiveMethod, isActive)
         } catch (paymentError) {
             if (!isActive()) return
+            if (!nextOrder && isAuthenticated && canOfferBrowserCheckout(paymentError)) {
+                // The integrity rejection happened before order creation. Never offer a second
+                // checkout when the original order or payment could already have been submitted.
+                navigation.setParams({ submitted: undefined, requestId: undefined })
+                setErrorMessage(t("payment.browserCheckoutMessage"))
+                setBrowserCheckoutOffered(true)
+                setPhase("failure")
+                return
+            }
             if (!nextOrder && paymentError instanceof ApiError && paymentError.status === 409 &&
                 (paymentError.body as { detail?: { code?: string } } | null)?.detail?.code === "checkout_total_changed") {
                 // This rejection did not consume the basket or create an order. Never replay the POST.
@@ -722,6 +735,9 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
     }, [canRetry, handleStartPayment, resolvedPaymentMethod])
 
     const footerCtaState = useMemo(() => {
+        if (phase === "failure" && browserCheckoutOffered) return {
+            busy: false, disabled: false, label: t("payment.backToCheckout"), onPress: openCheckout,
+        }
         if (phase === "timeout" && requestKey && !routeOrderId && !order) return {
             busy: readingAttempt, disabled: readingAttempt, label: t("payment.checkInvoice"),
             onPress: () => void recoverSubmission(),
@@ -798,6 +814,8 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
             onPress: null as (() => void) | null,
         }
     }, [
+        browserCheckoutOffered,
+        openCheckout,
         canRetry,
         transferring,
         readingAttempt,
@@ -1223,6 +1241,21 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
                         <Text style={paymentScreenStyles.stateText}>{phase === "timeout"
                             ? t(order || routeOrderId ? "payment.settlementWaitingTimeout" : requestKey ? "payment.lostOrderReceipt" : "payment.checkHistoryOnDisconnect")
                             : errorMessage ?? t("payment.checkoutReview")}</Text>
+                        {browserCheckoutOffered && !order ? (
+                            <Pressable
+                                accessibilityRole="button"
+                                disabled={openingBrowserCheckout}
+                                style={paymentScreenStyles.primaryButton}
+                                onPress={() => {
+                                    setOpeningBrowserCheckout(true)
+                                    void openBrowserCheckout()
+                                        .catch(() => Alert.alert(t("payment.title"), t("payment.browserCheckoutFailed")))
+                                        .finally(() => setOpeningBrowserCheckout(false))
+                                }}
+                            >
+                                <Text style={paymentScreenStyles.primaryButtonText}>{t("payment.browserCheckout")}</Text>
+                            </Pressable>
+                        ) : null}
                     </View>
                 </View>
             )

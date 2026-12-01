@@ -156,6 +156,7 @@ function mount(t, page, { guest = false, platform = "ios", params = {}, status, 
         "@/utils/quoted-item-price": load("utils/quoted-item-price.ts"),
         "@/utils/discount-display": { confirmedBalanceAmount: () => null, orderDiscountRows: () => [] },
         "@/utils/errors": { getErrorMessage: e => e.message, showBackendErrorAlert: noop },
+        "@/services/browser-checkout": { canOfferBrowserCheckout: () => false, openBrowserCheckout: noop },
         "@/utils/route-params": routeParams, "@/theme/spacing": { spacing: {} },
     }
     for (const path of [
