@@ -263,6 +263,9 @@ async def reconcile_sbp_payment(session: AsyncSession, order: Order, *, payment_
     updated_order = await update_order(session, order, OrderUpdate(**patch), commit=False)
     from .payment_effects import queue_payment_effects, try_payment_effects
     run_id = await queue_payment_effects(session, updated_order)
+    if payment_status == "paid" and invoice_id:
+        from .sbp_incoming_payment import queue_incoming_payment
+        await queue_incoming_payment(session, updated_order, invoice_id)
     await session.commit()
     await try_payment_effects(run_id)
     if updated_order.payment_status == "refunded":

@@ -53,6 +53,23 @@ If only the deal can be verified, send it to manual review without confirming
 stock, cash due, or payment. When CRM is unavailable, persist and retry delivery;
 the deadline cuts off QR issuance, not network delays or human response time.
 
+## Posting confirmed IntellectMoney receipts
+
+Set `MOY_SKLAD_APP_SBP_PAYMENT_ACCOUNT_ID` to the verified organization account
+and `MOY_SKLAD_APP_SBP_PAYMENTS_FROM` to the activation timestamp including its
+UTC offset. The worker posts payments for orders placed from that timestamp.
+Both settings must be present. The same orders should use a single writer for
+incoming payments across the application, MoySklad, and CRM widgets.
+
+The job is queued after SBP reconciliation. Before creating a document it reads
+both IntellectMoney payment state and invoice details. The merchant, order,
+invoice, RUB amount, `Paid` invoice state, `Ok` bank step, zero remaining balance
+and empty refund list must all agree. It verifies the MoySklad buyer,
+organization, receiving account and document. A matching payment is reused and
+conflicting payment or VAT information requires accounting review. The worker
+uses one synchronization ID per bank invoice and confirms the reported paid
+amount and document link after posting.
+
 ## Merchandise prices on export
 
 New orders freeze `ms_position_pricing_version: 2`, catalog unit prices and

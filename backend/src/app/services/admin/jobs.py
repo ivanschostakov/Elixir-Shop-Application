@@ -27,7 +27,7 @@ from src.app.services.admin.order_transitions import transition_is_allowed, tran
 from src.app.services.orders import apply_amocrm_status_update, create_delivery_for_order, recheck_payment_status_for_admin
 from src.database import SessionLocal
 from src.database.crud import get_order_by_id, update_order
-from src.database.models import AdminAuditLog, IntegrationRun
+from src.database.models import AdminAuditLog, IntegrationRun, Order
 from src.database.schemas import OrderUpdate
 from src.database.models.orders.history import ORDER_STATUS_CODE_VALUES, get_order_status_code
 from src.integrations.amocrm import get_amocrm_client
@@ -445,6 +445,14 @@ async def _execute_operation(run_id: int) -> dict[str, Any]:
             order = await get_order_by_id(db, int(target_id))
             if order is None: return {"skipped": "order_missing"}
             return await apply_payment_effects(db, order, input_json)
+
+    if provider == "moysklad" and operation == "post_intellectmoney_payment" and target_type == "order":
+        from src.app.services.orders.sbp_incoming_payment import post_incoming_payment
+        async with SessionLocal() as db:
+            order = await db.get(Order, int(target_id), with_for_update=True)
+            if order is None:
+                return {"skipped": "order_missing"}
+            return await post_incoming_payment(order, input_json["invoice_id"])
 
     if provider == "app" and operation == lifecycle.NOTICE and target_type == "order":
         async with SessionLocal() as db:
