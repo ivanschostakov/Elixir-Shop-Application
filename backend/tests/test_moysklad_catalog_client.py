@@ -5,6 +5,7 @@ from uuid import UUID
 import pytest
 
 from src.database.models import Product, Variant
+from src.integrations.moysklad.client.catalog import CatalogMixin
 from src.integrations.moysklad.rows import build_product_rows, build_variant_rows
 from src.integrations.moysklad.schemas import (
     MoySkladCatalogSyncStats,
@@ -182,6 +183,57 @@ def test_moysklad_product_row_unarchives_fetched_products():
     )
 
     assert product_rows[0].archived is False
+
+
+@pytest.mark.anyio
+async def test_catalog_keeps_hash_code_product_only_with_a_verified_parent_link():
+    parent = {"id": str(NEW_PRODUCT_ID), "name": "KPV", "article": "00-00000150", "externalCode": "catalog#150"}
+    variant = {
+        "id": str(VARIANT_5_ID),
+        "name": "KPV (5мг)",
+        "code": "НФ-00000317",
+        "product": {"id": str(NEW_PRODUCT_ID), "externalCode": parent["externalCode"]},
+        "salePrices": [{"value": 179000, "priceType": {"id": MOY_SKLAD_PRICE_TYPE_ID},
+                        "currency": {"id": MOY_SKLAD_CURRENCY_ID}}],
+    }
+    unrelated = {
+        "id": str(VARIANT_10_ID), "name": "Wrong variant",
+        "product": {"id": str(OLD_PRODUCT_ID), "externalCode": parent["externalCode"]},
+    }
+    shadow_product = {**parent, "id": str(OLD_PRODUCT_ID), "name": "Export shadow", "pathName": "Сырье и материалы"}
+
+    class Catalog(CatalogMixin):
+        _included_product_ids = set()
+
+        async def get_all(self, path, **kwargs):
+            return {"/entity/product": [parent, shadow_product], "/entity/variant": [variant, unrelated],
+                    "/report/stock/all": []}[path]
+
+    products, variants, stats = await Catalog().fetch_catalog_rows()
+
+    assert [(p.system_id, p.name, p.archived) for p in products] == [(NEW_PRODUCT_ID, "KPV", False)]
+    assert [(v.system_id, v.product_system_id, v.price) for v in variants] == [
+        (VARIANT_5_ID, NEW_PRODUCT_ID, Decimal("1790.00")),
+    ]
+    assert stats.skipped_variants_missing_product == 1
+
+
+@pytest.mark.parametrize("archived_parent,variant_patch", [
+    (False, {"product": {"id": str(OLD_PRODUCT_ID)}}),
+    (False, {"id": "invalid"}),
+    (False, {"archived": True}),
+    (True, {}),
+])
+def test_variant_style_product_stays_excluded_without_an_active_parent_child_pair(archived_parent, variant_patch):
+    parent = {"id": str(NEW_PRODUCT_ID), "name": "Export shadow", "externalCode": "product#variant",
+              "variantsCount": 1, "archived": archived_parent}
+    variant = {"id": str(VARIANT_5_ID), "product": {"id": str(NEW_PRODUCT_ID)}, **variant_patch}
+    stats = MoySkladCatalogSyncStats()
+
+    products, by_code, by_id = build_product_rows([parent], stats, variants=[variant])
+
+    assert not (products or by_code or by_id)
+    assert stats.skipped_products_variant_external_code == 1
 
 
 @pytest.mark.anyio

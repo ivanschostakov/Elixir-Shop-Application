@@ -12,7 +12,7 @@ class CatalogMixin:
 
         products = [product for product in products if (product.get("pathName") not in EXCLUDED_PATHS or coerce_uuid(product.get("id")) in self._included_product_ids)]
         stats = MoySkladCatalogSyncStats()
-        product_rows, products_by_code, products_by_id = build_product_rows(products, stats)
+        product_rows, products_by_code, products_by_id = build_product_rows(products, stats, variants=variants)
         variant_rows = build_variant_rows(variants, stocks, products_by_code, products_by_id, stats)
         stats.fetched_products = len(product_rows)
         stats.fetched_variants = len(variant_rows)

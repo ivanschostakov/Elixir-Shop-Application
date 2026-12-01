@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from typing import Any
 from decimal import Decimal
 from uuid import UUID, NAMESPACE_URL, uuid5
@@ -37,8 +38,21 @@ def is_excluded_product_name(name_raw: str | None) -> bool:
     return normalized.startswith(EXCLUDED_NAME_PREFIXES)
 
 
-def build_product_rows(products: list[dict[str, Any]], stats: MoySkladCatalogSyncStats):
+def variant_parent(variant: dict[str, Any]) -> dict[str, Any]:
+    product = variant.get("product")
+    return product if isinstance(product, dict) else {}
+
+
+def build_product_rows(
+    products: list[dict[str, Any]], stats: MoySkladCatalogSyncStats, *, variants: Sequence[dict[str, Any]] = (),
+):
     rows, by_code, by_id = [], {}, {}
+    parent_ids = {
+        parent_id
+        for variant in variants
+        if not variant.get("archived") and coerce_uuid(variant.get("id")) is not None
+        and (parent_id := coerce_uuid(variant_parent(variant).get("id"))) is not None
+    }
 
     for product in products:
         product_id = coerce_uuid(product.get("id"))
@@ -49,14 +63,17 @@ def build_product_rows(products: list[dict[str, Any]], stats: MoySkladCatalogSyn
         external_code = optional_str(product.get("externalCode"))
         name_raw = optional_str(product.get("name"))
 
-        if external_code and "#" in external_code:
+        variant_style_code = bool(external_code and "#" in external_code)
+        if variant_style_code and (product.get("archived") or product_id not in parent_ids):
             stats.skipped_products_variant_external_code += 1
             continue
         if is_excluded_product_name(name_raw):
             stats.skipped_products_excluded_name += 1
             continue
 
-        if external_code: by_code[external_code] = product
+        # A variant-style code is not a safe fallback key for matching another variant.
+        if external_code and not variant_style_code:
+            by_code[external_code] = product
         by_id[product_id] = product
 
         sku = fit_text(product.get("article") or product.get("code"), PRODUCT_SKU_MAX_LENGTH) or str(product_id)[:PRODUCT_SKU_MAX_LENGTH]
@@ -76,7 +93,7 @@ def build_variant_rows(variants, stocks, products_by_code, products_by_id, stats
             stats.skipped_variants_invalid_system_id += 1
             continue
 
-        product_meta = variant.get("product") if isinstance(variant.get("product"), dict) else {}
+        product_meta = variant_parent(variant)
         product_id = coerce_uuid(product_meta.get("id"))
         product = products_by_id.get(product_id) if product_id else None
 
