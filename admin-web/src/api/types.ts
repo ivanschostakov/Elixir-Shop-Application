@@ -220,6 +220,10 @@ export type OrderDetail = OrderListItem & {
     line_total: string
   }>
   benefits: Record<string, unknown>
+  pricing_breakdown?: {
+    discounts: Array<{ source_kind: string; amount: string; code: string | null; discount_percent: string | null }>
+    balance: { status: "pending" | "confirmed" | "released"; before_balance: string | null; amount: string | null } | null
+  }
 }
 
 export type CustomerListItem = CustomerCompact & {

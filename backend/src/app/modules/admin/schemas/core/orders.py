@@ -1,6 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from pydantic import BaseModel, Field
 from src.database.schemas.orders.order import OrderStatusCode
 from .base import CustomerCompact
@@ -45,6 +45,24 @@ class AdminOrderIntegrationLinks(BaseModel):
     delivery: str | None = None
 
 
+class OrderDiscountRead(BaseModel):
+    source_kind: str
+    amount: Decimal
+    code: str | None = None
+    discount_percent: Decimal | None = None
+
+
+class OrderBalanceBreakdownRead(BaseModel):
+    status: Literal["pending", "confirmed", "released"]
+    before_balance: Decimal | None = None
+    amount: Decimal | None = None
+
+
+class OrderPricingBreakdownRead(BaseModel):
+    discounts: list[OrderDiscountRead] = Field(default_factory=list)
+    balance: OrderBalanceBreakdownRead | None = None
+
+
 class AdminOrderDetail(AdminOrderListItem):
     basket_subtotal: Decimal
     delivery_total: Decimal
@@ -65,6 +83,7 @@ class AdminOrderDetail(AdminOrderListItem):
     address: dict[str, Any]
     items: list[AdminOrderItemRead]
     benefits: dict[str, Any]
+    pricing_breakdown: OrderPricingBreakdownRead = Field(default_factory=OrderPricingBreakdownRead)
     integration_links: AdminOrderIntegrationLinks = Field(default_factory=AdminOrderIntegrationLinks)
 
 

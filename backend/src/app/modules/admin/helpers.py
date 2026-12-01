@@ -27,6 +27,7 @@ from src.app.services.catalog_merchandising import (
     product_is_new,
 )
 from src.app.services.review_attachments import build_review_attachment_url
+from src.app.services.admin.order_pricing import order_pricing_breakdown
 from src.database.models import Banner, BusinessContentPage, BusinessContentVersion, Order, Product, ProductCategory, ProductQuestion, Review, ReviewModerationEvent
 from src.database.models.orders.history import get_order_status_code
 from src.integrations.amocrm.links import amocrm_record_url
@@ -101,6 +102,7 @@ def serialize_admin_order_detail(order: Order) -> AdminOrderDetail:
         **base,
         basket_subtotal=order.basket_subtotal,
         delivery_total=order.delivery_total,
+        pricing_breakdown=order_pricing_breakdown(order.checkout_snapshot),
         comment=order.comment,
         delivery_string=order.delivery_string,
         delivery_period_min=order.delivery_period_min,

@@ -120,6 +120,10 @@ button, input, textarea, select { font: inherit; }
 .action-strip .ant-card-body { padding: 14px 16px; }
 .amount-row { display: flex; align-items: center; justify-content: space-between; }
 .amount-row.total { padding-top: 12px; border-top: 1px solid #eef1f4; font-size: 18px; }
+.order-pricing-summary { display: grid; gap: 8px; }
+.order-pricing-summary .amount-row { gap: 12px; }
+.order-pricing-summary .amount-row span { min-width: 0; overflow-wrap: anywhere; }
+.order-pricing-summary .amount-row strong { text-align: right; }
 .customer-identity { margin-bottom: 24px; }
 .customer-identity h4, .review-author h4, .integration-card h4 { margin: 0 !important; }
 .source-lock { display: flex; gap: 12px; margin-bottom: 22px; padding: 14px; border: 1px solid #d8e2e5; border-radius: 10px; background: #f4f8f8; color: #52616b; }
