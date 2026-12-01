@@ -9,6 +9,7 @@ from .base import CustomerCompact
 class AdminOrderListItem(BaseModel):
     id: int
     order_code: str
+    moysklad_customerorder_number: str | None = None
     status: str
     status_code: OrderStatusCode
     customer: CustomerCompact

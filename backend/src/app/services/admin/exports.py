@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import selectinload
 
 from config import PRIVATE_MEDIA_DIR
+from src.app.services.admin.order_search import order_search_clause
 from src.database import SessionLocal
 from src.database.models import Admin, AdminAuditLog, Order, Product, ProductByCategory, Review, User, Variant
 from src.database.models.orders.history import build_status_code_clause, get_order_status_code
@@ -42,6 +43,7 @@ EXPORT_COLUMNS: dict[str, dict[str, tuple[str, str]]] = {
     "orders": {
         "id": ("ID", "ID"),
         "order_code": ("Заказ", "Order"),
+        "moysklad_customerorder_number": ("Номер МойСклада", "MoySklad order number"),
         "status": ("Статус", "Status"),
         "customer": ("Клиент", "Customer"),
         "email": ("Email", "Email"),
@@ -202,16 +204,9 @@ def _review_status(review: Review) -> str:
 async def _order_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
     filters = payload["filters"]
     clauses = []
-    if q := str(filters.get("q") or "").strip():
-        pattern = f"%{q}%"
-        clauses.append(or_(
-            Order.order_code.ilike(pattern),
-            Order.payment_invoice_id.ilike(pattern),
-            User.email.ilike(pattern),
-            User.phone_number.ilike(pattern),
-            User.name.ilike(pattern),
-            User.surname.ilike(pattern),
-        ))
+    search = order_search_clause(str(filters.get("q") or ""), include_customer=True)
+    if search is not None:
+        clauses.append(search)
     if status_code := filters.get("status_code"):
         clauses.append(build_status_code_clause(Order, status_code))
     if payment_status := filters.get("payment_status"):
@@ -234,6 +229,7 @@ async def _order_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return [{
         "id": order.id,
         "order_code": order.order_code,
+        "moysklad_customerorder_number": order.moysklad_customerorder_number,
         "status": get_order_status_code(order),
         "customer": f"{user.name} {user.surname}".strip(),
         "email": user.email,

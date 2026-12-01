@@ -19,6 +19,7 @@ from src.app.modules.admin.schemas import (
 from src.app.modules.admin.helpers import ensure_not_stale
 from src.app.services.admin import AdminContext, add_admin_audit, require_permission
 from src.app.services.admin.abandoned_baskets import count_abandoned_baskets
+from src.app.services.admin.order_search import order_search_clause
 from src.database import get_db
 from src.database.models import AdminDashboardPreference, AdminTask, IntegrationRun, Order, Product, Review, User, Variant
 from starlette import status
@@ -188,11 +189,13 @@ async def global_search(
     db: AsyncSession = Depends(get_db),
     _: AdminContext = Depends(require_permission("dashboard.read")),
 ) -> SearchResponse:
-    pattern = f"%{q.strip()}%"
-    order_rows = list((await db.execute(select(Order).where(or_(
-        Order.order_code.ilike(pattern),
-        Order.payment_invoice_id.ilike(pattern),
-    )).order_by(Order.created_at.desc()).limit(5))).scalars().all())
+    value = q.strip()
+    order_filter = order_search_clause(value)
+    if order_filter is None:
+        return SearchResponse(items=[])
+    pattern = f"%{value}%"
+    order_rows = list((await db.execute(select(Order).where(order_filter)
+        .order_by(Order.created_at.desc()).limit(5))).scalars().all())
     customer_rows = list((await db.execute(select(User).where(or_(
         User.email.ilike(pattern),
         User.phone_number.ilike(pattern),
@@ -204,7 +207,10 @@ async def global_search(
         Product.sku.ilike(pattern),
     )).order_by(Product.id.desc()).limit(5))).scalars().all())
 
-    items = [SearchResultItem(type="order", id=row.id, title=f"Заказ {row.order_code}", subtitle=f"{row.status} · {row.grand_total} {row.currency}", path=f"/sales/orders/{row.id}") for row in order_rows]
+    items = [SearchResultItem(
+        type="order", id=row.id, title=f"Заказ {row.order_code}", path=f"/sales/orders/{row.id}",
+        subtitle=" · ".join(filter(None, (row.moysklad_customerorder_number, row.status, f"{row.grand_total} {row.currency}"))),
+    ) for row in order_rows]
     items.extend(SearchResultItem(type="customer", id=row.id, title=f"{row.name} {row.surname}".strip(), subtitle=row.email or row.phone_number or f"ID {row.id}", path=f"/customers/{row.id}") for row in customer_rows)
     items.extend(SearchResultItem(type="product", id=row.id, title=row.name, subtitle=row.sku, path=_catalog_product_path(row)) for row in product_rows)
     return SearchResponse(items=items)

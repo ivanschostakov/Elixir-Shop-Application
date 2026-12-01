@@ -167,6 +167,7 @@ export type CustomerCompact = {
 export type OrderListItem = {
   id: number
   order_code: string
+  moysklad_customerorder_number?: string | null
   status: string
   status_code: OrderStatusCode
   customer: CustomerCompact

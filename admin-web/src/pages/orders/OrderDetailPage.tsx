@@ -118,7 +118,7 @@ export function OrderDetailPage() {
               <Card title={copy.integrations}>
                 <Space direction="vertical">
                   <OrderIntegrationReference label="amoCRM" reference={order.amocrm_lead_id} href={order.integration_links?.amocrm} linkText={locale === "ru" ? "Открыть сделку" : "Open deal"} />
-                  <OrderIntegrationReference label="МойСклад" reference={order.moysklad_customerorder_id} href={order.integration_links?.moysklad} linkText={locale === "ru" ? "Открыть заказ" : "Open order"} />
+                  <OrderIntegrationReference label="МойСклад" reference={order.moysklad_customerorder_number ?? order.moysklad_customerorder_id} href={order.integration_links?.moysklad} linkText={order.moysklad_customerorder_number || (locale === "ru" ? "Открыть заказ" : "Open order")} />
                   <OrderIntegrationReference label={copy.deliveryRef} reference={order.delivery_provider_ref} href={order.integration_links?.delivery} linkText={locale === "ru" ? "Отследить доставку" : "Track delivery"} />
                 </Space>
                 <Divider />

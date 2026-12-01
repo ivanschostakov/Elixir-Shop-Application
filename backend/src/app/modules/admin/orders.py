@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from starlette import status
@@ -31,6 +31,7 @@ from src.app.services.admin import (
     enqueue_integration_run,
     require_permission,
 )
+from src.app.services.admin.order_search import order_search_clause
 from src.app.services.admin.order_transitions import ALLOWED_TRANSITIONS, transition_is_allowed, transition_status_id
 from src.database import get_db
 from src.database.models import IntegrationRun, Order, User
@@ -70,16 +71,9 @@ async def list_orders(
     _: AdminContext = Depends(require_permission("orders.read")),
 ) -> AdminPage[AdminOrderListItem]:
     filters = []
-    if q:
-        pattern = f"%{q.strip()}%"
-        filters.append(or_(
-            Order.order_code.ilike(pattern),
-            Order.payment_invoice_id.ilike(pattern),
-            User.email.ilike(pattern),
-            User.phone_number.ilike(pattern),
-            User.name.ilike(pattern),
-            User.surname.ilike(pattern),
-        ))
+    search = order_search_clause(q, include_customer=True)
+    if search is not None:
+        filters.append(search)
     if status_code:
         filters.append(build_status_code_clause(Order, status_code))
     if payment_status:

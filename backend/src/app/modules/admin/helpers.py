@@ -65,6 +65,7 @@ def serialize_admin_order(order: Order) -> AdminOrderListItem:
     return AdminOrderListItem(
         id=order.id,
         order_code=order.order_code,
+        moysklad_customerorder_number=order.moysklad_customerorder_number,
         status=order.status,
         status_code=get_order_status_code(order),
         customer=customer_compact(order.user),
