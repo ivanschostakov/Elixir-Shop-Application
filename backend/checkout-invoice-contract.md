@@ -33,7 +33,7 @@ Map the МойСклад status «Новый заказ» to the neutral stage �
 amoCRM. Only that stage runs the sales-channel router. «Сайт» goes to «САЙТ»,
 iOS and Android to «Заказ с приложения», and Telegram to «ЗАКАЗ С ТГ».
 The routing rule must evaluate after the field is present. The dedicated
-zero-spend channel must reach the app stage as well. The app publishes the
+SBP-only channels for zero and positive spend must reach the app stage as well. The app publishes the
 original platform from its checkout snapshot for orders with a known platform.
 
 ## One minute for mobile SBP
@@ -123,7 +123,8 @@ intents rather than granting permission on a different channel.
 New eligible orders freeze an explicit `direct_zero_checkout` quote on that
 exclusive channel. The app verifies the exported order, buyer, reserve, exact
 cash and zero balance without creating or awaiting an MS invoice. For SBP it
-then requests the bank QR; a manager order never requests a QR. A missing
+then requests the bank QR. In automatic SBP a debt has zero spendable balance.
+A manager order never requests a QR. A missing
 balance, changed identity or unexpected MS invoice is not treated as zero.
 
 On shared channels the existing non-settlement SBP v2 protocol is unchanged:
@@ -138,11 +139,9 @@ the marker. After an ambiguous gateway reply read the known invoice or stop.
 
 ## Positive external balance
 
-The available card/report is not a debit or reservation. Today 05/06 own
-the order-to-invoice calculation. The application can **read** the unique
-linked, processed invoice and cross-check exact cash, spend labels, current
-wallet and competing orders. It cannot start or commit an authoritative
-single-order calculation out of turn.
+Outside the isolated direct-SBP channel, 05/06 own the order-to-invoice
+calculation. The app reads the unique linked, processed invoice and checks
+exact cash, spend labels, current wallet and competing orders.
 
 For legacy intents without a frozen one-minute deadline, after an actual
 missing or unprocessed invoice is observed for positive MS
@@ -155,13 +154,21 @@ after a lost response resumes that decision. A late invoice does not resume
 automatic collection. Rate limits, repricing and ambiguous provider submissions
 are not evidence of a slow robot and cannot trigger this switch.
 
-For a fast positive-balance path the missing contract is an operation owned
-by the external ledger/robot: atomically claim a single writer for the order
-revision, reserve the exact balance across sales channels, and return its
-durable operation ID, linked invoice ID, gross, cash due, exact balance used,
-currency and final state. Replays of the same key must read the same result,
-including after timeouts. Repricing or conflicting consent must fail rather
-than creating a replacement; shipment, cancellation and refund must consume
-or release the same reservation exactly once. Alternatively the external
-system can expose a targeted, idempotent invocation of its existing robot
-with these guarantees. A priority queue alone supplies none of them.
+For new automatic IntellectMoney orders with positive external balance,
+`MOY_SKLAD_APP_BALANCE_CHANNEL_ID` enables a separate sales channel.
+Exclude this channel from the same invoice and repricing rules as the zero
+channel. Route it to the app stage in amoCRM and keep order, cash-receipt and
+shipment accounting enabled. Verify those paths on a test-company order
+before setting the channel in production. The ordinary MS account needs to
+show the full amount shipped against the exact cash amount received.
+
+After checking the order, stock and live balance, the app commits a hold per
+MS counterparty with the IntellectMoney send intent. The held amount is exact
+to the kopeck. App retries recover the same attempt and other app orders
+cannot use the same balance while the hold is active. A confirmed bank
+cancellation releases an unpaid hold. After a bank payment, the app checks
+the order and wallet again before advancing it and preserves the bank amount
+if the balance changed. A paid hold clears after the MS order shows the exact
+shipment and cash receipt amounts. A failed reconciliation retains the hold
+and requires review. Other sales channels can still change the MS balance
+because this hold lives in the app.

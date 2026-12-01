@@ -17,9 +17,13 @@ def _build_order_description(order: Order) -> str:
         gross = settlement_money(settlement["gross_rubles"])
         lines = [order.order_code, f"Товары {base_label}: {subtotal:.2f}",
             f"Скидка на товары: {subtotal + delivery - gross:.2f}",
-            f"Стоимость заказа с доставкой: {gross:.2f}", f"Доставка: {delivery:.2f}",
-            "Клиент выбрал оплату с баланса. Точная сумма к оплате определяется связанным счётом МойСклад.",
-            "Не создавать повторное списание или дополнительный входящий платёж на сумму баланса."]
+            f"Стоимость заказа с доставкой: {gross:.2f}", f"Доставка: {delivery:.2f}"]
+        if balance := (order.checkout_snapshot or {}).get("direct_balance_checkout"):
+            lines.extend((f"Списание с баланса к подтверждению: {balance['spend_rubles']} ₽",
+                          f"К оплате по СБП: {balance['cash_rubles']} ₽"))
+        else:
+            lines.append("Клиент выбрал оплату с баланса. Точная сумма к оплате определяется связанным счётом МойСклад.")
+        lines.append("Не создавать повторное списание или дополнительный входящий платёж на сумму баланса.")
     else: lines = [order.order_code, f"Товары {base_label}: {subtotal:.2f}", f"Скидки и бонусы: {subtotal + delivery - total:.2f}", f"Товары после скидок: {total - delivery:.2f}", f"Доставка (отдельное поле): {delivery:.2f}", f"Итого к оплате в приложении: {total:.2f}"]
     for item in order.items: lines.append(f"{item.product_name}: {item.quantity} x {Decimal(item.unit_price):.2f} ({base_label})")
     benefits = extract_dict(extract_dict(order.checkout_snapshot).get("benefits"))

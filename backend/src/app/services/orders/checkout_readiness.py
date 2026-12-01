@@ -4,7 +4,7 @@ import uuid
 
 import config
 from src.database.models.orders.history import get_order_status_code
-from src.integrations.moysklad.app_invoice import direct_zero_checkout
+from src.integrations.moysklad.app_invoice import direct_balance_checkout, direct_zero_checkout
 from src.integrations.moysklad.amgroup import uses_amgroup
 from src.integrations.moysklad.settlement_checkout import awaiting_quoted_invoice, order_settlement
 from .robot_handoff import confirmed_handoff
@@ -26,6 +26,9 @@ def checkout_preparing(order) -> bool:
     if confirmed_handoff(order):
         return False
     direct = direct_zero_checkout(order)
+    if direct_balance_checkout(order):
+        return (awaiting_quoted_invoice(order) or not has_exported_reservation(order)
+                or not order.payment_invoice_id or snapshot.get("sbp_ready_invoice_id") != str(order.payment_invoice_id))
     if direct and not has_exported_reservation(order):
         return True
     if order.payment_method == "later" and snapshot.get("ms_checkout_version") == 2:

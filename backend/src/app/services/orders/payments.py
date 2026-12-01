@@ -36,8 +36,9 @@ from .settlement_payment import (
     verify_manager_handoff, verify_no_unapproved_balance, verify_standard_sbp_invoice,
 )
 from .stock_reservations import has_exported_reservation, require_exported_reservation, verify_remote_reservation
-from src.integrations.moysklad.app_invoice import direct_zero_checkout, owned_channel
+from src.integrations.moysklad.app_invoice import direct_balance_checkout, direct_zero_checkout, invoice_less_checkout, owned_channel
 from src.integrations.moysklad.amgroup import uses_amgroup
+from .balance_checkout import record_bank_result, reserve_balance, verify_balance_order
 from .zero_checkout import finalize_zero_application, verify_zero_order
 from src.integrations.moysklad.settlement_checkout import awaiting_quoted_invoice, money, order_settlement
 
@@ -138,8 +139,9 @@ def _detect_request_ip(request: Request) -> str:
 def _payment_status_payload(order: Order, *, payment_step: str | None = None, qr_url: str | None = None, qr_image: str | None = None, expires_at: datetime | None = None) -> dict[str, Any]:
     payload = {"status": "success", "order_id": order.id, "order_code": order.order_code, "order_number": order.order_number, "payment_method": order.payment_method, "payment_status": order.payment_status, "payment_step": payment_step, "invoice_id": order.payment_invoice_id, "qr_url": qr_url, "qr_image": qr_image, "is_paid": bool(order.payment_status != "refunded" and (order.is_paid or order.payment_status == "paid")), "can_retry": order.payment_status in {"canceled", "error"}, }
     settlement = order_settlement(order)
-    payload["amount_rubles"] = (None if settlement and settlement.get("status") != "confirmed"
-                                else float(order.grand_total))
+    waiting_amount = (awaiting_quoted_invoice(order) if direct_balance_checkout(order)
+                      else settlement and settlement.get("status") != "confirmed")
+    payload["amount_rubles"] = None if waiting_amount else float(order.grand_total)
     payload["ms_reservation_confirmed"] = (
         (order.checkout_snapshot or {}).get("ms_checkout_version") == 2
         and not order.is_canceled and has_exported_reservation(order)
@@ -245,7 +247,11 @@ async def reconcile_sbp_payment(session: AsyncSession, order: Order, *, payment_
         error_text = _payment_error_text(payment_status, payment_step)
         if error_text: patch["payment_error"] = error_text
 
-    if uses_amgroup(order) and payment_status in {"paid", "canceled", "refunded"}:
+    direct_balance = bool(direct_balance_checkout(order))
+    if direct_balance:
+        await record_bank_result(session, order, bank_status=payment_status)
+    if uses_amgroup(order) and payment_status in {"paid", "canceled", "refunded"} and not (
+            direct_balance and payment_status == "paid"):
         stage = get_order_status_code(order)
         advanced = order.is_shipped or stage in {"packaged", "sent", "delivered", "completed"}
         late_payment = payment_status == "paid" and (order.is_canceled or not order.is_active or stage == "canceled")
@@ -295,7 +301,7 @@ async def _verify_provider_purchase(order, invoice_id):
     invoice = result.get("Invoice") or {}
     shop = result.get("Eshop") or {}
     amount = invoice.get("InvoicePayerAmount") or invoice.get("TotalAmount") or {}
-    direct = direct_zero_checkout(order)
+    direct = invoice_less_checkout(order)
     try:
         valid = (str(invoice.get("InvoiceId")) == str(invoice_id)
             and (str(invoice.get("OrderId")) == str(order.order_number) if direct else
@@ -370,8 +376,9 @@ async def _checked_sbp_payment_payload(
     provider_checked = False
 
     checked_invoice_id = str(order.payment_invoice_id)
-    direct = direct_zero_checkout(order)
-    checked_terms = order.checkout_snapshot["direct_zero_checkout"] if direct else None
+    balance = direct_balance_checkout(order)
+    direct = bool(balance) or direct_zero_checkout(order)
+    checked_terms = (balance or order.checkout_snapshot["direct_zero_checkout"]) if direct else None
     app_owned = direct or bool(owned_channel(order))
     if app_owned:
         try:
@@ -391,8 +398,8 @@ async def _checked_sbp_payment_payload(
             payment_status_code = None
         if direct:
             await _lock_payment_state(session, order)
-            if (str(order.payment_invoice_id) != checked_invoice_id or not direct_zero_checkout(order)
-                    or order.checkout_snapshot["direct_zero_checkout"] != checked_terms
+            if (str(order.payment_invoice_id) != checked_invoice_id or not invoice_less_checkout(order)
+                    or (direct_balance_checkout(order) or order.checkout_snapshot.get("direct_zero_checkout")) != checked_terms
                     or order.payment_provider != "intellectmoney"):
                 raise PaymentRejected("payment_attempt_mismatch", "Provider attempt has been superseded")
             if payment_status_raw not in (None, "") and payment_status_code not in PAYMENT_STATUS_BY_CODE:
@@ -428,7 +435,9 @@ async def _checked_sbp_payment_payload(
                    or order.payment_status not in {"created", "pending"}
                    or payment_step not in PENDING_PAYMENT_STEPS):
         return {**_payment_status_payload(order, payment_step=payment_step), "can_retry": False}, False
-    if direct:
+    if balance:
+        await verify_balance_order(session, order, reserved=True)
+    elif direct:
         await verify_zero_order(session, order)
     saved_qr_image = await _resolve_payment_qr_image(request, order, qr_image=qr_image, qr_url=qr_url)
     if payment_step in PENDING_PAYMENT_STEPS and (saved_qr_image or qr_url):
@@ -505,6 +514,9 @@ def _sbp_hold(order, standard):
 async def _verify_sbp_documents(session, order, settlement):
     standard = _uses_standard_document_export(order)
     hold = _sbp_hold(order, standard)
+    if direct_balance_checkout(order):
+        await verify_balance_order(session, order)
+        return
     if direct_zero_checkout(order):
         await verify_zero_order(session, order)
         return
@@ -669,13 +681,17 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
         await session.commit()
     async with payment_backoff(order.id, "sbp"):
         await _verify_sbp_documents(session, order, settlement)
-    direct = direct_zero_checkout(order)
+    balance = direct_balance_checkout(order)
+    direct = bool(balance) or direct_zero_checkout(order)
     if automatic or direct:
         terms = _verified_terms(order)
         await lock_checkout_order(session, order, "sbp")
         if terms != _verified_terms(order):
             raise HTTPException(409, "Verified checkout documents have changed")
-    if direct:
+    if balance:
+        await reserve_balance(session, order)
+        terms = _verified_terms(order)
+    elif direct:
         await finalize_zero_application(session, order)
     if automatic:
         from .automatic_checkout import claim_payment
@@ -808,6 +824,8 @@ async def get_payment_status_for_order(session: AsyncSession, *, request: Reques
                 return {**accepted, "invoice_ready": True}
             await verify_zero_order(session, order)
             return {**_payment_status_payload(order), "invoice_ready": True, "awaiting_settlement": False}
+        if direct_balance_checkout(order):
+            return {**_payment_status_payload(order), "invoice_ready": False, "awaiting_settlement": True}
         if settlement and (settlement.get("status") != "confirmed" or order.payment_method == "sbp"):
             ready = await robot_invoice_ready(order, settlement)
             return {**_payment_status_payload(order), "invoice_ready": ready, "awaiting_settlement": not ready}
@@ -838,7 +856,7 @@ async def get_payment_status_for_order(session: AsyncSession, *, request: Reques
     order = await _ensure_persisted_paid_state(session, order)
     if order.is_paid:
         await sync_paid_order_referral_to_app_safe(session, order=order)
-    if direct_zero_checkout(order) and (order.is_paid or order.is_canceled or order.is_shipped or
+    if invoice_less_checkout(order) and (order.is_paid or order.is_canceled or order.is_shipped or
                                         order.payment_status in FINAL_PAYMENT_STATUSES | LEGACY_PAID_PAYMENT_STATUSES):
         return {**_payment_status_payload(order), "can_retry": False}
     saved_qr_image = await _resolve_payment_qr_image(request, order, qr_image=None, qr_url=None)

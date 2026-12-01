@@ -11,7 +11,7 @@ from config import MOY_SKLAD_ORDER_SYNC_ENABLED
 from src.database.models import IntegrationRun, Order, User
 from src.normalize import coerce_uuid
 from src.integrations.moysklad.client import get_moysklad_client
-from src.integrations.moysklad.app_invoice import direct_zero_checkout, owned_channel, verify_owned_document, verify_owned_order, zero_position_terms
+from src.integrations.moysklad.app_invoice import invoice_less_checkout, owned_channel, verify_owned_document, verify_owned_order, zero_position_terms
 from src.integrations.moysklad.amgroup import uses_amgroup
 from src.integrations.moysklad.idempotency import build_counterparty_external_code, build_customerorder_external_code, build_sync_id
 from src.integrations.moysklad.schemas import MoySkladOrderSyncResult, MoySkladCounterpartySyncResult
@@ -192,16 +192,18 @@ async def sync_order_to_moysklad(session: AsyncSession, *, order: Order, user: U
     custom_refs = await _moysklad_custom_attr_refs(moysklad_client, order)
     if standard_export and ("payment_method" not in custom_refs or "delivery_method" not in custom_refs):
         raise ValueError("MoySklad payment or delivery method is missing from the order directory")
-    direct_zero = direct_zero_checkout(order)
-    if direct_zero:
+    invoice_less = invoice_less_checkout(order)
+    if invoice_less:
         prices = zero_position_terms(positions)
         if "ms_zero_position_terms" not in order.checkout_snapshot and _customerorder_send_mode(order) == "first":
             order.checkout_snapshot = {**order.checkout_snapshot, "ms_zero_position_terms": prices}
         if prices != order.checkout_snapshot.get("ms_zero_position_terms"):
-            raise HTTPException(409, "Exported zero-spend order positions changed")
+            raise HTTPException(409, "Exported order positions changed")
     attr_values = _moysklad_attr_values(order)
-    if direct_zero and "balance_consent" in attr_values:
+    if invoice_less and "balance_consent" in attr_values:
         attr_values["balance_consent"] = False
+        if "balance_amount_kopecks" in attr_values:
+            attr_values["balance_amount_kopecks"] = 0
     attributes = moysklad_client.build_customerorder_attributes(values=attr_values, custom_refs=custom_refs)
     send_mode = _customerorder_send_mode(order)
     if benefits.get("ms_order_promo") and not order.moysklad_customerorder_id and send_mode != "recover":
@@ -264,7 +266,7 @@ async def sync_order_to_moysklad(session: AsyncSession, *, order: Order, user: U
         else:
             raise ValueError("MoySklad stock reservation has not been confirmed")
     invoiceout_result = None
-    if not direct_zero and (channel or (not settlement and (_is_intellectmoney_payment(order) or standard_export))):
+    if not invoice_less and (channel or (not settlement and (_is_intellectmoney_payment(order) or standard_export))):
         await session.execute(select(Order.id).where(Order.id == order.id).with_for_update())
         await session.refresh(order, attribute_names=["moysklad_invoiceout_id", "checkout_snapshot"])
         if (order.checkout_snapshot or {}).get("stock_reservation", {}).get("status") == "released":

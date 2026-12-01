@@ -93,7 +93,7 @@ def make_pre_deadline_sbp(order_id):
 @pytest.fixture
 def submit(client, registered_user, variant_factory, stub_amocrm, monkeypatch):
     providers = []
-    def start(referral, spend, welcome, method, *, delayed=False, shared=False, legacy_manager=False):
+    def start(referral, spend, welcome, method, *, delayed=False, shared=False, legacy_manager=False, direct_balance=False):
         if legacy_manager:
             # Emulate the historical snapshot writer, before the outbox freezes its terms.
             from src.app.services.orders.creation import draft as draft_creation
@@ -107,10 +107,11 @@ def submit(client, registered_user, variant_factory, stub_amocrm, monkeypatch):
             assert method == "later"
             monkeypatch.setattr(draft_creation, "_build_checkout_snapshot", build_unmarked)
         direct = spend == 0 and not shared
-        accounting = Accounting(referral, spend, robot_ready=not direct and not delayed)
+        accounting = Accounting(referral, spend, robot_ready=not direct and not delayed and not direct_balance)
         remote = install_providers(monkeypatch, accounting)
         providers.append(remote.ms)
         monkeypatch.setattr(config, "MOY_SKLAD_APP_INVOICE_CHANNEL_ID", str(uuid4()) if direct else None)
+        monkeypatch.setattr(config, "MOY_SKLAD_APP_BALANCE_CHANNEL_ID", str(uuid4()) if direct_balance else None)
         small = variant_factory(price=Decimal("345"))["variant_id"]
         large = variant_factory(price=Decimal("2790"))["variant_id"]
         small_ref, large_ref = uuid4(), uuid4()
@@ -163,6 +164,8 @@ def submit(client, registered_user, variant_factory, stub_amocrm, monkeypatch):
             assert "direct_zero_checkout" not in snapshot
             assert snapshot["settlement_payment"]["mode"] == "automatic"
             assert Decimal(str(snapshot["settlement_payment"]["maximum_balance_rubles"])) == spend
+            if direct_balance:
+                assert Decimal(snapshot["direct_balance_checkout"]["cash_rubles"]) == cash
         assert not accounting.writes
         remote.create_lead.assert_not_awaited()
         remote.invoice.assert_not_awaited()
@@ -340,6 +343,133 @@ def test_amgroup_manager_waits_for_link_without_issuing_payment(client, submit, 
     c.remote.create_lead.assert_not_awaited()
     c.remote.invoice.assert_not_awaited()
     c.remote.sbp.assert_not_awaited()
+
+
+@pytest.mark.parametrize("referral", [False, True], ids=["cumulative", "referral"])
+@pytest.mark.parametrize("welcome", [False, True], ids=["no-welcome", "welcome"])
+@pytest.mark.parametrize("spend", [Decimal("0"), SPEND], ids=["zero", "positive"])
+def test_intellectmoney_qr_without_moysklad_invoice(client, submit, monkeypatch, referral, welcome, spend):
+    monkeypatch.setattr(config, "MOY_SKLAD_AMGROUP_CHECKOUT_ENABLED", True)
+    c = submit(referral, spend, welcome, "sbp", direct_balance=bool(spend))
+    run = job(c.oid)
+    client.portal.call(jobs.execute_integration_run, run.id)
+
+    completed = job(c.oid)
+    assert completed.status == "success", completed.error
+    assert completed.input_json["qr_ready_at"] < completed.input_json["sbp_deadline_v1"]["deadline_at"]
+    status = replay(client, c)
+    assert status["qr_url"] == c.remote.qr_url
+    assert status["invoice_id"] == "matrix-gateway"
+    assert Decimal(str(status["amount_rubles"])) == c.cash
+    assert_export_readback(c)
+    assert c.accounting.writes == {("POST", "/entity/customerorder"): 1}
+    assert c.accounting.invoice is None
+    c.remote.create_lead.assert_not_awaited()
+    c.remote.invoice.assert_awaited_once()
+    assert c.remote.invoice.await_args.kwargs["amount_rub"] == c.cash
+    c.remote.sbp.assert_awaited_once()
+    with Session(sync_engine) as db:
+        app = db.scalar(select(OrderBenefitApplication).where(
+            OrderBenefitApplication.order_id == c.oid,
+            OrderBenefitApplication.source_kind == "moysklad_settlement"))
+        assert app.status == ("sbp_reserved" if spend else "applied")
+        assert len(db.scalars(select(Order.id).where(Order.user_id == c.uid)).all()) == 1
+        assert not db.scalar(select(IntegrationRun).where(
+            IntegrationRun.idempotency_key == f"ms:prepare-robot-invoice:{c.oid}"))
+
+
+def test_debt_is_zero_spend_for_sbp(client, submit, monkeypatch):
+    monkeypatch.setattr(config, "MOY_SKLAD_AMGROUP_CHECKOUT_ENABLED", True)
+    c = submit(False, Decimal("0"), True, "sbp")
+    c.accounting.report["balance"] = -100000
+    client.portal.call(jobs.execute_integration_run, job(c.oid).id)
+    assert job(c.oid).status == "success", job(c.oid).error
+    assert replay(client, c)["qr_url"] == c.remote.qr_url
+    assert c.remote.invoice.await_args.kwargs["amount_rub"] == c.cash
+    assert c.accounting.invoice is None
+
+
+def test_checkout_fully_covered_by_balance_keeps_balance_only_path(monkeypatch):
+    from src.integrations.moysklad.app_invoice import freeze_balance_checkout
+
+    monkeypatch.setattr(config, "MOY_SKLAD_APP_BALANCE_CHANNEL_ID", str(uuid4()))
+    snapshot = {"payment_method": "sbp", "crm_order_owner": "amgroup", "settlement_payment": {
+        "maximum_balance_rubles": "120.45", "quoted_cash_rubles": "0.00"}}
+    freeze_balance_checkout(snapshot, currency="RUB", automatic=True)
+    assert "direct_balance_checkout" not in snapshot
+
+
+def test_changed_balance_stops_sbp_before_bank_submission(client, submit, monkeypatch):
+    monkeypatch.setattr(config, "MOY_SKLAD_AMGROUP_CHECKOUT_ENABLED", True)
+    c = submit(False, SPEND, False, "sbp", direct_balance=True)
+    c.accounting.report["balance"] = 0
+    client.portal.call(jobs.execute_integration_run, job(c.oid).id)
+    assert job(c.oid).status == "error"
+    assert "Баланс изменился" in job(c.oid).error
+    c.remote.invoice.assert_not_awaited()
+    c.remote.sbp.assert_not_awaited()
+    with Session(sync_engine) as db:
+        app = db.scalar(select(OrderBenefitApplication).where(
+            OrderBenefitApplication.order_id == c.oid,
+            OrderBenefitApplication.source_kind == "moysklad_settlement"))
+        assert app.status == "pending"
+
+
+@pytest.mark.parametrize("outcome", ["canceled", "paid", "review"])
+def test_sbp_balance_reservation_until_cancellation_or_accounting(client, submit, monkeypatch, outcome):
+    from src.app.modules.webhooks import router
+    from src.app.services.orders import balance_checkout
+    from src.app.services.orders.payment_rejection import PaymentRejected
+    from src.database import SessionLocal
+
+    monkeypatch.setattr(config, "MOY_SKLAD_AMGROUP_CHECKOUT_ENABLED", True)
+    monkeypatch.setattr(router.intellectmoney, "shop_id", "matrix-shop")
+    monkeypatch.setattr(router.intellectmoney, "verify_webhook_hash", lambda payload: True)
+    sync_ms = AsyncMock()
+    monkeypatch.setattr("src.integrations.moysklad.order_sync.sync_moysklad_customerorder_state", sync_ms)
+    c = submit(False, SPEND, False, "sbp", direct_balance=True)
+    monkeypatch.setattr(balance_checkout, "get_moysklad_client", lambda: c.remote.ms)
+    client.portal.call(jobs.execute_integration_run, job(c.oid).id)
+    assert job(c.oid).status == "success", job(c.oid).error
+
+    async def check_other_app_checkout():
+        async with SessionLocal() as db:
+            await balance_checkout.require_unreserved_balance(db, c.accounting.buyer)
+            await db.commit()
+
+    with pytest.raises(PaymentRejected, match="Баланс уже используется"):
+        client.portal.call(check_other_app_checkout)
+    order = _get_order(c.oid)
+    spend_status = 4 if outcome == "canceled" else 5
+    if outcome == "review":
+        c.accounting.report["balance"] = 0
+    callback = {"EshopId": "matrix-shop", "OrderId": order.order_number, "PaymentId": order.payment_invoice_id,
+                "RecipientAmount": str(c.cash), "RecipientCurrency": "RUB", "PaymentStatus": str(spend_status)}
+    for _ in range(2):
+        response = client.post("/api/v1/webhooks/intellectmoney", data=callback)
+        assert response.status_code == 200 and response.text == "OK", response.text
+
+    stored = _get_order(c.oid)
+    assert stored.is_paid == (outcome != "canceled")
+    assert stored.grand_total == c.cash
+    assert stored.checkout_snapshot["settlement_payment"]["status"] == {
+        "canceled": "released", "paid": "ready_for_accounting", "review": "review"}[outcome]
+    if outcome == "canceled":
+        client.portal.call(check_other_app_checkout)
+        sync_ms.assert_not_awaited()
+    else:
+        with pytest.raises(PaymentRejected, match="Баланс уже используется"):
+            client.portal.call(check_other_app_checkout)
+        if outcome == "paid":
+            sync_ms.assert_awaited_once()
+            c.accounting.order.update(shippedSum=int(c.gross * 100), payedSum=int(c.cash * 100))
+            client.portal.call(check_other_app_checkout)
+        else:
+            sync_ms.assert_not_awaited()
+            details = client.get(f"{URL}/{c.oid}", headers=c.headers)
+            assert details.json()["status_code"] == "waiting_response", details.text
+    c.remote.invoice.assert_awaited_once()
+    c.remote.sbp.assert_awaited_once()
 
 
 @pytest.mark.parametrize("code,initial,expected,payment_status", [

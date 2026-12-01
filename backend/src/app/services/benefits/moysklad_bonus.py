@@ -133,7 +133,8 @@ async def get_user_moysklad_bonus_wallet(
         return MoySkladBonusWallet()
 
 
-async def get_moysklad_settlement_wallet(counterparty_id: UUID, *, moysklad_client=None, zero_programs=None) -> MoySkladBonusWallet:
+async def get_moysklad_settlement_wallet(counterparty_id: UUID, *, moysklad_client=None,
+                                        zero_programs=None, allow_debt=False) -> MoySkladBonusWallet:
     from .settlement import parse_settlement
 
     client = moysklad_client or get_moysklad_client()
@@ -147,8 +148,10 @@ async def get_moysklad_settlement_wallet(counterparty_id: UUID, *, moysklad_clie
     report.raise_for_status()
     raw = report.json()
     value = parse_settlement(counterparty, raw, expected_id=counterparty_id, now=0)
-    if zero_programs is not None and (value.loyalty_program not in zero_programs or Decimal(str(raw.get("balance"))) != 0):
-        raise ValueError("Live MoySklad balance or program changed; cannot issue a full-price invoice")
+    if zero_programs is not None:
+        live_balance = Decimal(str(raw["balance"]))
+        if (value.loyalty_program not in zero_programs or live_balance > 0 or (live_balance < 0 and not allow_debt)):
+            raise ValueError("Live MoySklad spendable balance or program changed")
     return _settlement_wallet(counterparty_id, value)
 
 

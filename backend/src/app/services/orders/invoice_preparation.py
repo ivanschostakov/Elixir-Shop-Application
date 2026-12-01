@@ -6,6 +6,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from src.database.models import IntegrationRun
 from src.integrations.moysklad.amgroup import uses_amgroup
+from src.integrations.moysklad.app_invoice import invoice_less_checkout
 from src.integrations.moysklad.settlement_checkout import order_settlement
 
 
@@ -60,7 +61,7 @@ async def prepare_robot_invoice(db, order):
     from .payment_attempt import payment_backoff
 
     settlement = order_settlement(order)
-    if not settlement or not settlement.get("counterparty_id"):
+    if not settlement or not settlement.get("counterparty_id") or invoice_less_checkout(order):
         return {"skipped": "not_robot_owned"}
     try:
         async with settlement_lock(settlement["counterparty_id"], payment=True):

@@ -12,7 +12,7 @@ import config
 from src.database.crud import get_order_by_id
 from src.database.models import IntegrationRun
 from src.integrations.moysklad.order_sync import sync_order_to_moysklad
-from src.integrations.moysklad.app_invoice import owned_channel, direct_zero_checkout
+from src.integrations.moysklad.app_invoice import direct_balance_checkout, owned_channel, direct_zero_checkout
 from src.integrations.moysklad.amgroup import uses_amgroup
 from src.integrations.moysklad.settlement_checkout import awaiting_quoted_invoice, order_settlement
 from . import payments
@@ -42,6 +42,8 @@ def _approved_terms(order):
         "counterparty_id", "mode", "gross_rubles", "maximum_balance_rubles", "requested_balance_rubles")}
     if "quoted_cash_rubles" in settlement:
         terms["quoted_cash_rubles"] = settlement["quoted_cash_rubles"]
+    if balance := direct_balance_checkout(order):
+        terms["direct_balance_checkout"] = dict(balance)
     return {"currency": order.currency, "settlement": terms}
 
 

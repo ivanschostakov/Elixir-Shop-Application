@@ -23,6 +23,12 @@ def awaiting_quoted_invoice(order) -> bool:
     if "quoted_cash_rubles" not in settlement:
         return False
     try:
+        if (order.checkout_snapshot or {}).get("direct_balance_checkout"):
+            from .app_invoice import direct_balance_checkout
+            terms = direct_balance_checkout(order)
+            return not (settlement.get("status") in {"reserved", "bank_paid", "ready_for_accounting", "accounted", "review"}
+                        and not order.moysklad_invoiceout_id and terms
+                        and money(settlement.get("cash_rubles")) == money(terms["cash_rubles"]))
         return not (settlement.get("status") == "confirmed" and order.moysklad_invoiceout_id
                     and settlement.get("invoice_id") == str(order.moysklad_invoiceout_id)
                     and money(settlement.get("cash_rubles")) == money(order.grand_total) == money(settlement["quoted_cash_rubles"]))

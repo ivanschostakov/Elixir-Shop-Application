@@ -165,7 +165,7 @@ def setup_confirmation(monkeypatch, *, cash="8532.10", shown=1000):
                 "applications": [{"source_kind": SOURCE_KIND}]}})
     application = SimpleNamespace(status="pending", calculation_snapshot={})
     session = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(moysklad_counterparty_id=CID)),
-        execute=AsyncMock(return_value=SimpleNamespace(scalar_one=lambda: application)), commit=AsyncMock())
+        execute=AsyncMock(return_value=SimpleNamespace(scalar_one=lambda: application, all=lambda: [])), commit=AsyncMock())
     monkeypatch.setattr(service, "ensure_no_pending_balance_order", AsyncMock())
     monkeypatch.setattr(service, "check_open_settlement_orders", AsyncMock())
     monkeypatch.setattr(service, "verify_ruble_currency", AsyncMock(return_value=CURRENCY))

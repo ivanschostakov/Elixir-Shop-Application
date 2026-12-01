@@ -96,7 +96,8 @@ async def ensure_no_pending_balance_order(session, *, counterparty_id, exclude_o
         .join(User, User.id == Order.user_id)
         .where((snapshot["counterparty_id"].as_string() == str(counterparty_id))
                | (snapshot["counterparty_id"].as_string().is_(None) & (User.moysklad_counterparty_id == counterparty_id)),
-               Order.is_shipped.is_(False), Order.is_canceled.is_(False)))
+               Order.is_shipped.is_(False), Order.is_canceled.is_(False),
+               Order.checkout_snapshot["direct_balance_checkout"].astext.is_(None)))
     if exclude_order_id is not None:
         query = query.where(Order.id != exclude_order_id)
     processing = set()
@@ -119,6 +120,9 @@ async def ensure_no_pending_balance_order(session, *, counterparty_id, exclude_o
 async def check_balance_use(session, *, counterparty_id, amount, exclude_order_id=None, remote_id=None, client=None):
     if money(amount) == 0:
         return
+    from .balance_checkout import require_unreserved_balance
+
+    await require_unreserved_balance(session, counterparty_id, exclude_order_id=exclude_order_id)
     processing = await ensure_no_pending_balance_order(session, counterparty_id=counterparty_id, exclude_order_id=exclude_order_id)
     try:
         await check_open_settlement_orders(client or get_moysklad_client(), counterparty_id, exclude_order_id=remote_id,

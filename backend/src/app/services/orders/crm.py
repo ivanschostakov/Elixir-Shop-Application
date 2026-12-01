@@ -24,7 +24,7 @@ from .common import _normalize_phone
 from .fulfillment import create_delivery_for_order
 from .fulfillment_payloads import normalize_address_for_cf
 from src.integrations.moysklad.settlement_checkout import order_settlement
-from src.integrations.moysklad.app_invoice import direct_zero_checkout
+from src.integrations.moysklad.app_invoice import direct_balance_checkout, direct_zero_checkout
 from src.integrations.moysklad.amgroup import uses_amgroup
 from src.integrations.moysklad.order_sync.attributes import customerorder_promo_code
 from src.integrations.moysklad.order_sync.positions import discount_explanation, has_catalog_markdown
@@ -544,6 +544,9 @@ async def apply_amocrm_status_update(session: AsyncSession, *, order: Order, sta
     direct = direct_zero_checkout(order)
     if (direct or uses_amgroup(order)) and order.payment_method == "sbp" and not order.is_paid and status_id in amocrm_client.PAID_STATUS_IDS:
         # Only the verified gateway receipt may trigger paid/fulfillment effects for a QR.
+        return order
+    if (status_id in amocrm_client.PAID_STATUS_IDS and direct_balance_checkout(order)
+            and order.checkout_snapshot["settlement_payment"].get("status") not in {"ready_for_accounting", "accounted"}):
         return order
     previous_status = order.status
     patch = _order_state_patch_for_amocrm_status(status_id)

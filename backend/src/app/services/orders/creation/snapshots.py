@@ -7,7 +7,7 @@ from fastapi import HTTPException
 from starlette import status
 from src.app.services.benefits.money import quantize_money
 from src.database.models import OrderDraft
-from src.integrations.moysklad.app_invoice import assign_invoice_channel, freeze_zero_checkout
+from src.integrations.moysklad.app_invoice import assign_invoice_channel, freeze_balance_checkout, freeze_zero_checkout
 from src.integrations.moysklad.settlement_checkout import money
 
 
@@ -120,6 +120,7 @@ def _build_checkout_snapshot(draft: OrderDraft, *, payment_method: str, selected
         }
     assign_invoice_channel(snapshot)
     freeze_zero_checkout(snapshot, currency=getattr(draft, "currency", None))
+    freeze_balance_checkout(snapshot, currency=getattr(draft, "currency", None), automatic=automatic_checkout)
     if automatic_checkout and payment_method == "later":
         snapshot["manager_order_handoff"] = {"version": 1, "state": "requested"}
     return snapshot

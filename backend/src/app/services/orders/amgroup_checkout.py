@@ -12,6 +12,7 @@ from src.integrations.amocrm.constants import AMGROUP_NEW_ORDER_STATUS_ID, CF, S
 from src.integrations.amocrm.payloads import build_order_lead_custom_fields
 from src.integrations.amocrm.schemas.common import AmoValue
 from src.integrations.moysklad.amgroup import linked_lead_id, uses_amgroup
+from src.integrations.moysklad.app_invoice import direct_balance_checkout
 from src.integrations.moysklad.client import get_moysklad_client
 from src.integrations.moysklad.idempotency import build_customerorder_external_code
 from src.integrations.moysklad.settlement_checkout import entity_id, money, order_settlement
@@ -66,6 +67,12 @@ def _payment_target(order, crm):
         return None
     if (order.is_canceled or not order.is_active) and order.payment_status in {"paid", "hold", "partial", "error"}:
         return None
+    if order.payment_status == "paid" and direct_balance_checkout(order):
+        settlement_status = order_settlement(order).get("status")
+        if settlement_status == "review":
+            return STATUS_IDS["waiting_response"]
+        if settlement_status not in {"ready_for_accounting", "accounted"}:
+            return None
     target = crm._payment_status_to_amocrm_status_id(order.payment_status)
     if (not target and order.payment_status in {"created", "pending"} and order.payment_invoice_id
             and order.checkout_snapshot.get("sbp_ready_invoice_id") == str(order.payment_invoice_id)
@@ -151,6 +158,11 @@ async def sync_amgroup_lead(db, order):
             CF["cash_due"]: float(order.grand_total),
             CF["balance_spent"]: int(settlement["displayed_spent_rubles"]),
         })
+        price = int(order.grand_total.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    elif (balance := direct_balance_checkout(order)) and settlement.get("status") in {
+            "reserved", "bank_paid", "ready_for_accounting", "accounted", "review"}:
+        fields.update({CF["cash_due"]: float(money(balance["cash_rubles"])),
+                       CF["balance_spent"]: settlement["displayed_spent_rubles"]})
         price = int(order.grand_total.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
     changed = _changed_fields(fields, current)
