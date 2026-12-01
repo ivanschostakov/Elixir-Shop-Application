@@ -381,6 +381,8 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
     const transferring = managerHandoffInProgress(order, payment ?? latestPayment.current)
         && (phase === "select" || phase === "processing" || phase === "waiting" || phase === "timeout")
     const checkoutFailed = statusCode === "checkout_failed"
+    const preparingQr = resolvedPaymentMethod === "sbp" && (phase === "processing" || phase === "waiting")
+        && !hasManagerSignal(payment ?? order) && !checkoutFailed && !order?.is_paid && !order?.is_canceled
     const resolvedOrderStatusLabel = statusCode
         ? t(ORDER_STATUS_LABEL_KEYS[statusCode] ?? "profile.history.status.unknown")
         : null
@@ -744,7 +746,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
             return {
                 busy: true,
                 disabled: true,
-                label: t(transferring ? "payment.managerTransferring" : "payment.processingOrder"),
+                label: t(transferring ? "payment.managerTransferring" : preparingQr ? "payment.processingSbp" : "payment.processingOrder"),
                 onPress: null as (() => void) | null,
             }
         }
@@ -811,6 +813,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
         openDiscover,
         order,
         phase,
+        preparingQr,
         routeOrderId,
         qrLinkTarget,
         openQrLink,
@@ -1387,7 +1390,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
 
     if (showForm && CheckoutForm) return (
         <View style={paymentScreenStyles.container} pointerEvents={awaiting ? "none" : "auto"}>
-            <CheckoutForm busy={awaiting} orderDraft={orderDraft} basketSource={basketSource} draftSource={draftSource}
+            <CheckoutForm busy={awaiting} preparingQr={preparingQr} orderDraft={orderDraft} basketSource={basketSource} draftSource={draftSource}
                 onSubmit={input => handleStartPayment(input.method, input)} />
         </View>
     )

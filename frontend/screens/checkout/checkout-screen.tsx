@@ -122,13 +122,14 @@ export type CheckoutSelection = {
 
 export type CheckoutFormProps = {
     busy: boolean
+    preparingQr: boolean
     orderDraft: OrderDraftRead | null
     basketSource: ReturnType<typeof useBasket>
     draftSource: ReturnType<typeof useOrderDraft>
     onSubmit: (selection: CheckoutSelection) => Promise<{ totalKopecks?: number } | void>
 }
 
-export default function CheckoutScreen({ busy, orderDraft, basketSource, draftSource, onSubmit }: CheckoutFormProps) {
+export default function CheckoutScreen({ busy, preparingQr, orderDraft, basketSource, draftSource, onSubmit }: CheckoutFormProps) {
     const contentStyles = useThemeStyles(createContentStyles)
     const checkoutScreenStyles = useThemeStyles(createCheckoutScreenStyles)
     const { palette } = useTheme()
@@ -407,7 +408,8 @@ export default function CheckoutScreen({ busy, orderDraft, basketSource, draftSo
             : needsRecipientCorrection
                 ? recipientCorrectionLabel
                 : t("checkout.payCta")
-    const checkoutFooterCtaLabel = priceReview?.state === "refreshing" ? t("common.loading")
+    const checkoutFooterCtaLabel = preparingQr ? t("payment.processingSbp")
+        : priceReview?.state === "refreshing" ? t("common.loading")
         : needsPriceRefresh ? t("checkout.refreshTotal") : busy ? t("payment.processingOrder") : isCheckingPromoCode
         ? t("checkout.promoCodeChecking")
         : hasUnappliedPromoCode
@@ -415,6 +417,7 @@ export default function CheckoutScreen({ busy, orderDraft, basketSource, draftSo
             : !isPromoRewardReady
                 ? t("checkout.enterPromoCode")
                 : paymentFooterCtaLabel
+    const checkoutFooterCtaText = busy && !preparingQr ? t("checkout.payCta") : checkoutFooterCtaLabel
     const isCheckoutFooterCtaDisabled =
         busy || priceReview?.state === "refreshing" || isCheckingPromoCode
         || isSavingRecipient
@@ -622,7 +625,7 @@ export default function CheckoutScreen({ busy, orderDraft, basketSource, draftSo
                                     isCheckoutFooterCtaDisabled && checkoutScreenStyles.footerCtaButtonTextDisabled,
                                 ]}
                             >
-                                {busy ? t("checkout.payCta") : checkoutFooterCtaLabel}
+                                {checkoutFooterCtaText}
                             </Text>
                         </Pressable>
                     </View>
@@ -636,6 +639,7 @@ export default function CheckoutScreen({ busy, orderDraft, basketSource, draftSo
         benefitCheck,
         checkoutScreenStyles,
         checkoutFooterCtaLabel,
+        checkoutFooterCtaText,
         deliveryCost,
         grandTotal,
         isCheckoutFooterCtaDisabled,

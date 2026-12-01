@@ -283,6 +283,7 @@ test("native checkout waits for the method alert, can be cancelled, and submits 
         assert.deepEqual(app.calls.map(([path]) => path), [guest ? "guest" : "member", "/payments/status"])
         assert.equal(app.calls[0][1].payment_method, method)
         assert.equal(app.cta().disabled, true)
+        assert.equal(app.footer().includes("payment.processingSbp"), method === "sbp")
         assert.ok(app.elements().includes("checkout.positionsTitle"))
     }
 })
@@ -328,7 +329,7 @@ test("new checkout schedules work on order creation; background/foreground recov
         }
         const query = { order_id: 42, automatic_checkout: true, accept_pending_amount: true }
         assert.deepEqual(app.calls.slice(1), [["/payments/status", query]])
-        assert.equal(app.cta().accessibilityLabel, "payment.processingOrder")
+        assert.equal(app.cta().accessibilityLabel, method === "sbp" ? "payment.processingSbp" : "payment.processingOrder")
         app.appState.currentState = "background"
         t.mock.timers.tick(4_000)
         await tick()
@@ -462,12 +463,15 @@ test("checkout keeps its form and one disabled indicator while create or status 
     place()
     place()
     app.render()
-    assert.equal(app.cta().accessibilityLabel, "payment.processingOrder")
+    assert.equal(app.cta().accessibilityLabel, "payment.processingSbp")
+    assert.ok(app.footer().includes("payment.processingSbp"))
+    assert.ok(app.footer().some(n => n.type === "ActivityIndicator"))
     assert.equal(app.cta().disabled, true)
     assert.ok(app.elements().includes("checkout.positionsTitle"))
     receipt.resolve()
     await tick()
     app.render()
+    assert.ok(app.footer().includes("payment.processingSbp"))
     assert.ok(app.elements().includes("checkout.positionsTitle"))
     assert.ok(!app.elements().includes("profile.history.statusMessage.processing"))
     assert.deepEqual(app.pushes, [])
@@ -526,7 +530,8 @@ test("reopened processing orders only read status: transient failures and retrie
     for (let i = 0; i < 2; i++) {
         assert.ok(!app.elements().includes(reason))
         assert.ok(!app.elements().includes("profile.history.statusMessage.processing"))
-        assert.equal(app.cta().accessibilityLabel, "payment.processingOrder")
+        assert.equal(app.cta().accessibilityLabel, "payment.processingSbp")
+        assert.ok(app.footer().includes("payment.processingSbp"))
         t.mock.timers.tick(4_000)
         await tick()
         app.render()
@@ -583,7 +588,7 @@ test("payment-only lifecycle markers prevent legacy adoption and bank retry, eve
         app.render()
         assert.ok(!app.elements().includes(reason))
         assert.ok(!app.elements().includes("profile.history.status.created"))
-        assert.equal(app.cta().accessibilityLabel, code === "processing" ? "payment.processingOrder" : "route.profileHistory")
+        assert.equal(app.cta().accessibilityLabel, code === "processing" ? "payment.processingSbp" : "route.profileHistory")
         assert.deepEqual(app.calls.map(c => c[0]), ["/payments/status"])
     }
 })
@@ -643,7 +648,7 @@ test("recovering a legacy status read can adopt once; losing the POST response n
     assert.deepEqual(app.calls.map(c => c[0]), ["/payments/status", "/payments/status", "/payments/create",
         "/payments/status", "/payments/status"])
     assert.deepEqual(app.calls[2][1], { order_id: 42, payment_method: "sbp", automatic_checkout: true })
-    assert.equal(app.cta().accessibilityLabel, "payment.processingOrder")
+    assert.equal(app.cta().accessibilityLabel, "payment.processingSbp")
 })
 
 test("Android checkout with delivery, recipient and welcome settles chrome context renders before and after submit", async t => {
@@ -838,10 +843,11 @@ test("one minute ends the blocking wait, not the order: only a confirmed status 
     t.mock.timers.tick(59_999)
     await tick()
     app.render()
-    assert.equal(app.cta().accessibilityLabel, "payment.processingOrder")
+    assert.equal(app.cta().accessibilityLabel, "payment.processingSbp")
     t.mock.timers.tick(1)
     app.render()
     assert.equal(app.cta().accessibilityLabel, "payment.checkInvoice")
+    assert.ok(!app.footer().includes("payment.processingSbp"))
     assert.ok(!app.elements().includes("payment.pendingLaterTitle"))
     assert.ok(!app.elements().includes("payment.managerTransferring"))
     routed = true
