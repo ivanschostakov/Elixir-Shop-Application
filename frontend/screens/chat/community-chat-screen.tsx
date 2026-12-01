@@ -512,7 +512,9 @@ export function CommunityChatScreen({ embedded = false, headerInset = 0, onTopic
                                         <CommunityMessageBubble
                                             key={message.id}
                                             message={message}
-                                            onDoubleTap={() => { void handleReaction(message.id, "❤️") }}
+                                            onDoubleTap={() => {
+                                                if (message.can_react !== false) void handleReaction(message.id, "❤️")
+                                            }}
                                             onLongPress={handleMessageLongPress}
                                             onOpenAttachment={(attachment) => handleOpenAttachment(attachment, message.telegram_url)}
                                             onReact={(emoji) => { void handleReaction(message.id, emoji) }}
@@ -665,7 +667,7 @@ function CommunityMessageBubble({ message, onDoubleTap, onLongPress, onOpenAttac
                     <Text style={styles.messageMeta}>{meta}</Text>
                 </Pressable>
             </View>
-            {!message.is_deleted && reactions.length ? <View style={[styles.reactionRow, mine ? styles.reactionRowMine : null]}>{reactions.map((reaction) => <Pressable disabled={reacting} key={reaction.emoji} onPress={() => onReact(reaction.emoji)} style={[styles.reactionChip, reaction.reacted_by_me ? styles.reactionChipMine : null]}><Text style={styles.reactionEmoji}>{reaction.emoji}</Text><Text style={[styles.reactionCount, reaction.reacted_by_me ? styles.reactionCountMine : null]}>{reaction.count}</Text></Pressable>)}</View> : null}
+            {!message.is_deleted && reactions.length ? <View style={[styles.reactionRow, mine ? styles.reactionRowMine : null]}>{reactions.map((reaction) => <Pressable disabled={reacting || (message.can_react === false && !reaction.reacted_by_me)} key={reaction.emoji} onPress={() => onReact(reaction.emoji)} style={[styles.reactionChip, reaction.reacted_by_me ? styles.reactionChipMine : null]}><Text style={styles.reactionEmoji}>{reaction.emoji}</Text><Text style={[styles.reactionCount, reaction.reacted_by_me ? styles.reactionCountMine : null]}>{reaction.count}</Text></Pressable>)}</View> : null}
         </View>
     )
 }
@@ -702,7 +704,7 @@ function CommunityMessageActionMenu({ message, onBlock, onClose, onCopy, onDelet
                 />
                 <Pressable accessibilityLabel={t("common.cancel")} onPress={onClose} style={styles.messageMenuBackdropDismiss} />
                 <View style={[styles.messageMenuStack, { paddingBottom: Math.max(bottom, spacing.md) + 72 }]}>
-                    <BlurView intensity={85} style={styles.messageMenuReactionBar} tint={isDark ? "dark" : "light"} androidBlur>
+                    {message.can_react !== false ? <BlurView intensity={85} style={styles.messageMenuReactionBar} tint={isDark ? "dark" : "light"} androidBlur>
                         <ScrollView contentContainerStyle={styles.messageMenuReactionContent} horizontal showsHorizontalScrollIndicator={false}>
                             {COMMUNITY_REACTION_EMOJIS.map((emoji) => {
                                 const selected = reactions.some((reaction) => reaction.emoji === emoji && reaction.reacted_by_me)
@@ -723,7 +725,7 @@ function CommunityMessageActionMenu({ message, onBlock, onClose, onCopy, onDelet
                                 )
                             })}
                         </ScrollView>
-                    </BlurView>
+                    </BlurView> : null}
                     <CommunityMessageMenuPreview message={message} />
                     <BlurView intensity={90} style={styles.messageMenuCard} tint={isDark ? "dark" : "light"} androidBlur>
                         <CommunityMessageMenuAction icon="reply" label={t("chat.communityReplyAction")} onPress={onReply} />

@@ -8,7 +8,7 @@ from src.database.schemas.community import CommunityAttachmentRead, CommunityAut
 from src.database.models import CommunityMessage, CommunityReaction, CommunityTopic, CommunityTopicRead as CommunityTopicReadModel, User
 from src.integrations.telegram import TelegramBotAPIError, TelegramBotClient, get_telegram_bot_client
 from .common import COMMUNITY_REACTION_EMOJIS
-from .reactions import _normalize_reaction_emoji
+from .reactions import _normalize_reaction_emoji, app_reactions_disabled
 from .media import build_community_media_url
 from .access import require_community_access
 from .blocks import blocked_community_author_ids, visible_community_message
@@ -66,7 +66,8 @@ def serialize_community_message(message: CommunityMessage, *, request: Request, 
     reply = None
     if message.reply_to and not message.reply_to.deleted_at and message.reply_to.author_id not in (blocked_author_ids or set()): reply = CommunityReplyPreviewRead(id=message.reply_to.id, author_id=message.reply_to.author_id, author_name=message.reply_to.author.full_name if message.reply_to.author else "Telegram member", text=(message.reply_to.text or "Attachment")[:160])
     can_mutate = message.source == "app" and message.app_user_id == user_id and not message.deleted_at
-    return CommunityMessageRead(id=message.id, topic_id=message.topic_id, author=author_read, text="" if message.deleted_at else message.text, attachments=attachments, reply_to=reply, reactions=_serialize_reactions(message, user_id=user_id), unsupported_type=None if message.deleted_at else message.unsupported_type, telegram_url=_telegram_message_url(message), delivery_status=message.delivery_status, is_edited=bool(message.edited_at), is_deleted=bool(message.deleted_at), can_edit=can_mutate, can_delete=can_mutate, edited_at=message.edited_at, created_at=message.sent_at)
+    can_react = not message.deleted_at and not (author and author.app_reactions_disabled)
+    return CommunityMessageRead(id=message.id, topic_id=message.topic_id, author=author_read, text="" if message.deleted_at else message.text, attachments=attachments, reply_to=reply, reactions=_serialize_reactions(message, user_id=user_id), unsupported_type=None if message.deleted_at else message.unsupported_type, telegram_url=_telegram_message_url(message), delivery_status=message.delivery_status, is_edited=bool(message.edited_at), is_deleted=bool(message.deleted_at), can_react=can_react, can_edit=can_mutate, can_delete=can_mutate, edited_at=message.edited_at, created_at=message.sent_at)
 
 
 async def _initialize_read_baseline(db: AsyncSession, *, user_id: int, topics: list[CommunityTopic]) -> None:
@@ -164,12 +165,13 @@ async def toggle_community_message_reaction(db: AsyncSession, *, user: User, top
                 )
             except (TelegramBotAPIError, TimeoutError, OSError) as exc: raise HTTPException(status_code=502, detail="Telegram could not remove the reaction reply",) from exc
         await db.delete(existing)
-        reaction = None
     else:
+        if await app_reactions_disabled(db, message.author_id):
+            raise HTTPException(status_code=403, detail="Reactions from the app are disabled for this message")
         reaction = CommunityReaction(message_id=message.id, user_id=user.id, emoji=normalized_emoji, delivery_status="queued",)
         db.add(reaction)
     # Message polling uses the parent timestamp as its reconciliation cursor.
     message.updated_at = ufa_now()
     await db.commit()
-    message = (await db.execute(select(CommunityMessage).where(CommunityMessage.id == message_id).options(selectinload(CommunityMessage.reactions), selectinload(CommunityMessage.telegram_reactions), selectinload(CommunityMessage.telegram_reaction_counts),))).scalar_one()
+    message = (await db.execute(select(CommunityMessage).where(CommunityMessage.id == message_id).options(selectinload(CommunityMessage.reactions), selectinload(CommunityMessage.telegram_reactions), selectinload(CommunityMessage.telegram_reaction_counts),).execution_options(populate_existing=True))).scalar_one()
     return _serialize_reactions(message, user_id=user.id)

@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, String, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, String, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.database import Base
@@ -22,6 +22,7 @@ class CommunityAuthor(Base, IdPkMixin, TimestampMixin):
         index=True,
     )
     full_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    app_reactions_disabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
     avatar_file_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     avatar_local_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
     avatar_refreshed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

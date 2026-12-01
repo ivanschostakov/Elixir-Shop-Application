@@ -8,6 +8,7 @@ from config import TELEGRAM_COMMUNITY_CHAT_ID, TELEGRAM_COMMUNITY_ENABLED, ufa_n
 from src.database.models import CommunityMessage, CommunityReaction, CommunityTelegramPart, User
 from src.integrations.telegram import TelegramBotAPIError, TelegramBotClient, get_telegram_bot_client
 from .common import COMMUNITY_ATTACHMENTS_DIR, lock_community_ingest
+from .reactions import app_reactions_disabled
 from .telegram_helpers import _reply_parameters, _telegram_app_header, _telegram_app_reaction_notification, _telegram_author_entities, _telegram_bot_thread_id, _telegram_retry_delay_seconds, _telegram_text_chunks
 
 
@@ -100,6 +101,11 @@ async def relay_next_community_reaction(db: AsyncSession, *, telegram_client: Te
     reaction = (await db.execute(stmt)).scalar_one_or_none()
     if reaction is None: return False
     message = reaction.message
+    if await app_reactions_disabled(db, message.author_id):
+        await db.delete(reaction)
+        message.updated_at = ufa_now()
+        await db.commit()
+        return True
     active_parts = [part for part in message.telegram_parts if part.deleted_at is None]
     user = await db.get(User, reaction.user_id)
     if user is None or message.topic is None or not active_parts:

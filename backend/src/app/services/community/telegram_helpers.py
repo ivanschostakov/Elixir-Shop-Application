@@ -3,6 +3,22 @@ from src.database.models import CommunityMessage, CommunityTopic, User
 from src.integrations.telegram import TelegramBotAPIError, TelegramBotClient
 
 
+SILENT_REACTIONS_REPLIES = {
+    True: "Реакции из приложения на ваши сообщения отключены. Включить обратно: /silent_reactions off.",
+    False: "Реакции из приложения на ваши сообщения снова включены.",
+}
+
+
+def _silent_reactions_command(text: str) -> tuple[str, str] | None:
+    words = text.split(maxsplit=1)
+    if not words:
+        return None
+    command, _, bot = words[0].partition("@")
+    if command != "/silent_reactions":
+        return None
+    return bot.lower(), words[1].strip().lower() if len(words) > 1 else ""
+
+
 async def _reply_parameters(message: CommunityMessage) -> dict[str, Any] | None:
     if not message.reply_to: return None
     active_parts = [part for part in message.reply_to.telegram_parts if part.deleted_at is None]
