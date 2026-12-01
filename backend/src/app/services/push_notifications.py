@@ -11,6 +11,7 @@ from config import EXPO_PUSH_API_URL, EXPO_PUSH_TIMEOUT_SECONDS
 from src.database.crud import delete_user_push_token, get_user_push_tokens
 from src.database.models import Order, UserPushToken
 from src.database.models.orders.history import get_order_history_bucket, normalize_order_status
+from src.database.models.orders.order import customer_order_number
 
 log = logging.getLogger(__name__)
 
@@ -49,7 +50,7 @@ def _build_order_status_data(order: Order) -> dict[str, Any]:
     return {
         "type": "order_status_changed",
         "order_id": order.id,
-        "order_number": order.order_number,
+        "order_number": customer_order_number(order),
         "status": "Оформляем заказ" if code == "preparing" else order.status,
         "status_code": code,
         "history_bucket": get_order_history_bucket(order),
@@ -260,7 +261,7 @@ async def send_push_to_users(session: AsyncSession, *, user_ids: list[int], titl
 
 
 async def send_order_status_change_notification(session: AsyncSession, order: Order) -> None:
-    try: await send_push_to_user(session, user_id=order.user_id, title=f"Заказ №{order.order_number}", body=_build_order_status_body(order), data=_build_order_status_data(order))
+    try: await send_push_to_user(session, user_id=order.user_id, title=f"Заказ №{customer_order_number(order)}", body=_build_order_status_body(order), data=_build_order_status_data(order))
     except Exception as e: log.exception(f"Failed to send order status notification for order: {e} %s", order.order_number)
     return None
 

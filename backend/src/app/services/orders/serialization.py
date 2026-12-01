@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.database.models import IntegrationRun, Order, OrderItem, Product, Variant
 from src.database.models.orders.history import STATUS_LABELS_BY_CODE, get_order_history_bucket, get_order_status_code
+from src.database.models.orders.order import customer_order_number
 from .checkout_lifecycle import public_issue
 from src.database.schemas import OrderItemRead, OrderRead
 from .serialization_utils import build_order_item_image_url, get_products_by_id, get_variants_by_id
@@ -63,7 +64,7 @@ def _serialize_order(request: Request, order: Order, *, products_by_id: dict[int
         manager_handoff_reason=delivered.get("reason"),
         id=order.id,
         order_code=order.order_code,
-        order_number=order.order_number,
+        order_number=customer_order_number(order),
         draft_id=order.draft_id,
         user_id=order.user_id,
         delivery_address_id=order.delivery_address_id,

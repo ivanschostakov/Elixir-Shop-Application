@@ -215,7 +215,7 @@ def test_customerorder_id_is_committed_before_invoice_failure_and_reused(monkeyp
         async def execute(self, *args): pass
         async def refresh(self, *args, **kwargs): pass
         async def flush(self): pass
-        async def commit(self): committed.append((order.moysklad_customerorder_id, order.moysklad_invoiceout_id))
+        async def commit(self): committed.append((order.moysklad_customerorder_id, order.moysklad_invoiceout_id, order.moysklad_customerorder_number))
     class Client(MoySkladClient):
         fail_invoice = True
         customer_creates = 0
@@ -226,9 +226,9 @@ def test_customerorder_id_is_committed_before_invoice_failure_and_reused(monkeyp
             if not exists: self.customer_creates += 1
             assert sum(p["price"] * p["quantity"] for p in kwargs["positions"]) == 890252
             assert kwargs["positions"][-1]["price"] == 41592
-            return MoySkladCustomerOrderSyncResult(customerorder_id=ENTITY_ID, external_code="app_order:22", created=not exists, name="123")
+            return MoySkladCustomerOrderSyncResult(customerorder_id=ENTITY_ID, external_code="app_order:22", created=not exists, name="01-P58DS8")
         async def resolve_or_sync_invoiceout(self, **kwargs):
-            assert committed[0] == (ENTITY_ID, None)
+            assert committed[0] == (ENTITY_ID, None, "01-P58DS8")
             if self.fail_invoice: raise TimeoutError("invoice failed")
             assert [a["meta"]["href"].rsplit("/", 1)[-1] for a in kwargs["attributes"]] == [
                 "5e19b6f1-9237-11f1-0a80-165d0006d805", "c30a00ec-9238-11f1-0a80-1e970007bc2a"]
@@ -268,8 +268,28 @@ def test_customerorder_id_is_committed_before_invoice_failure_and_reused(monkeyp
     client.fail_invoice = False
     asyncio.run(order_sync.sync_order_to_moysklad(Session(), order=order, user=user))
     assert client.customer_creates == 1
-    assert committed[-1] == (ENTITY_ID, INVOICE_ID)
-    links.assert_awaited_once_with(order, customerorder_name="123", invoice_name="456")
+    assert committed[-1] == (ENTITY_ID, INVOICE_ID, "01-P58DS8")
+    links.assert_awaited_once_with(order, customerorder_name="01-P58DS8", invoice_name="456")
+
+
+def test_payment_keeps_original_reference_when_displaying_moysklad_order_number(monkeypatch):
+    from src.app.services.orders import payments
+    from src.database.models import Order
+
+    order = Order(id=22, order_code="EP-TEST", grand_total=Decimal("25.00"),
+                  payment_method="sbp", payment_status="created", payment_invoice_id="invoice-1",
+                  checkout_snapshot={}, moysklad_customerorder_id=ENTITY_ID, moysklad_customerorder_number="01-P58DS8")
+    purchase = AsyncMock(return_value={"Result": {
+        "Invoice": {"InvoiceId": "invoice-1", "OrderId": "EP-TEST",
+                    "InvoicePayerAmount": {"Amount": "25.00", "Currency": "RUB"}},
+        "Eshop": {"EshopId": "shop-1"},
+    }})
+    monkeypatch.setattr(payments, "intellectmoney", SimpleNamespace(shop_id="shop-1", get_purchase_info=purchase))
+
+    result = payments._payment_status_payload(order)
+    assert result["order_number"] == "01-P58DS8"
+    assert result["order_code"] == order.order_number == "EP-TEST"
+    asyncio.run(payments._verify_provider_purchase(order, "invoice-1"))
 
 
 @pytest.mark.parametrize("export_started", [False, True])

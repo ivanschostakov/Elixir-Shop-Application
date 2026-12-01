@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from config import MOY_SKLAD_ORDER_SYNC_ENABLED
 from src.database.models import IntegrationRun, Order, User
-from src.normalize import coerce_uuid
+from src.normalize import coerce_uuid, optional_str
 from src.integrations.moysklad.client import get_moysklad_client
 from src.integrations.moysklad.app_invoice import invoice_less_checkout, owned_channel, verify_owned_document, verify_owned_order, zero_position_terms
 from src.integrations.moysklad.amgroup import uses_amgroup
@@ -223,8 +223,10 @@ async def sync_order_to_moysklad(session: AsyncSession, *, order: Order, user: U
             order.checkout_snapshot = {**order.checkout_snapshot, "ms_post_status": "rejected"}
             await session.commit()
         raise
-    if order.moysklad_customerorder_id != customerorder_result.customerorder_id:
+    new_customerorder_link = order.moysklad_customerorder_id != customerorder_result.customerorder_id
+    if new_customerorder_link:
         order.moysklad_customerorder_id = customerorder_result.customerorder_id
+        order.moysklad_customerorder_number = optional_str(customerorder_result.name)
         if uses_amgroup(order):
             from src.app.services.orders.amgroup_checkout import queue_amgroup_sync
             await queue_amgroup_sync(session, order, "exported")
@@ -244,6 +246,8 @@ async def sync_order_to_moysklad(session: AsyncSession, *, order: Order, user: U
             raise ValueError("MoySklad order changed before reserve confirmation")
         if send_mode != "legacy":
             moysklad_client._validate_document_sum(remote, positions)
+        if new_customerorder_link and not order.moysklad_customerorder_number and entity_id(remote) == customerorder_result.customerorder_id:
+            order.moysklad_customerorder_number = optional_str(remote.get("name"))
         remote_positions = (remote or {}).get("positions", {}).get("rows", [])
         reserved = bool(remote_positions) and len(remote_positions) == (remote or {}).get("positions", {}).get("meta", {}).get("size", len(remote_positions)) and all(
             p.get("reserve", 0) >= p.get("quantity", 0) for p in remote_positions
@@ -341,6 +345,7 @@ async def sync_order_to_moysklad(session: AsyncSession, *, order: Order, user: U
     needs_commit = False
     if order.moysklad_customerorder_id != customerorder_result.customerorder_id:
         order.moysklad_customerorder_id = customerorder_result.customerorder_id
+        order.moysklad_customerorder_number = optional_str(customerorder_result.name)
         needs_commit = True
     if invoiceout_result is not None and order.moysklad_invoiceout_id != invoiceout_result.invoiceout_id:
         order.moysklad_invoiceout_id = invoiceout_result.invoiceout_id

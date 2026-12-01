@@ -1512,6 +1512,7 @@ def test_list_orders_supports_history_filters_and_history_fields(
         delivered_order["id"],
         created_at=datetime(2026, 4, 12, 9, 0, tzinfo=timezone.utc),
         status=amocrm_client.STATUS_WORDS[amocrm_client.STATUS_IDS["package_delivered"]],
+        moysklad_customerorder_number="01-P58DS8",
         is_active=True,
         is_paid=True,
         is_canceled=False,
@@ -1548,10 +1549,13 @@ def test_list_orders_supports_history_filters_and_history_fields(
     assert set(payload_by_id) == {created_order["id"], sent_order["id"], delivered_order["id"], unknown_order["id"]}
     assert payload_by_id[created_order["id"]]["status_code"] == "created"
     assert payload_by_id[created_order["id"]]["history_bucket"] == "active"
+    assert payload_by_id[created_order["id"]]["order_number"] == created_order["order_code"]
     assert payload_by_id[sent_order["id"]]["status_code"] == "sent"
     assert payload_by_id[sent_order["id"]]["history_bucket"] == "active"
     assert payload_by_id[delivered_order["id"]]["status_code"] == "delivered"
     assert payload_by_id[delivered_order["id"]]["history_bucket"] == "completed"
+    assert payload_by_id[delivered_order["id"]]["order_number"] == "01-P58DS8"
+    assert payload_by_id[delivered_order["id"]]["order_code"] == delivered_order["order_code"]
     assert payload_by_id[unknown_order["id"]]["status_code"] == "created"
     assert payload_by_id[unknown_order["id"]]["history_bucket"] == "active"
 
@@ -1653,7 +1657,7 @@ def test_amocrm_webhook_sends_push_notification_on_order_status_change(
     assert order_response.status_code == 200, order_response.text
     order_id = order_response.json()["id"]
     order_number = order_response.json()["order_number"]
-    _update_order(order_id, delivery_created_at=datetime.now(timezone.utc))
+    _update_order(order_id, delivery_created_at=datetime.now(timezone.utc), moysklad_customerorder_number="01-P58DS8")
 
     token_response = client.post(
         "/api/v1/users/me/push-tokens",
@@ -1689,7 +1693,8 @@ def test_amocrm_webhook_sends_push_notification_on_order_status_change(
     assert webhook_response.status_code == 200, webhook_response.text
     assert len(sent_messages) == 1
     assert sent_messages[0]["to"] == "ExponentPushToken[notify-me]"
-    assert sent_messages[0]["title"] == f"Заказ №{order_number}"
+    assert sent_messages[0]["title"] == "Заказ №01-P58DS8"
+    assert sent_messages[0]["data"]["order_number"] == "01-P58DS8"
     assert sent_messages[0]["data"]["order_id"] == order_id
     assert sent_messages[0]["data"]["status_code"] == "sent"
     assert sent_messages[0]["data"]["history_bucket"] == "active"

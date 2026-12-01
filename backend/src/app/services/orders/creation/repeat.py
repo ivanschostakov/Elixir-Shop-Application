@@ -10,6 +10,7 @@ from src.app.services.stock_visibility import get_stock_visibility_policy
 from src.database.crud import create_order_draft, get_order_by_id, get_order_draft_by_id, get_orders_for_user as get_orders_for_user_crud
 from src.database.models import Order, OrderDraft, OrderDraftItem, Product, ProductByCategory, Variant
 from src.database.models.orders.history import OrderHistoryBucket, OrderStatusCode, get_order_history_bucket
+from src.database.models.orders.order import customer_order_number
 from src.database.schemas import OrderDraftCreate
 
 
@@ -51,7 +52,7 @@ async def repeat_order_as_draft_for_user(session: AsyncSession, *, user_id: int,
         total_quantity += order_item.quantity
         draft_items.append(OrderDraftItem(user_id=user_id, draft_id=0, product_id=variant.product_id, variant_id=variant.id, product_name=variant.product.name, product_sku=variant.product.sku, variant_name=variant.name, variant_sku=variant.sku, quantity=order_item.quantity, unit_price=unit_price, line_total=line_total,))
 
-    draft = await create_order_draft(session, OrderDraftCreate(user_id=user_id, delivery_address_id=order.delivery_address_id, recipient_id=order.recipient_id, status="draft", items_count=len(draft_items), total_quantity=total_quantity, basket_subtotal=basket_subtotal, delivery_total=order.delivery_total, grand_total=basket_subtotal + order.delivery_total, currency=order.currency, delivery_period_min=order.delivery_period_min, delivery_period_max=order.delivery_period_max, draft_name=f"Повтор заказа №{order.order_number}", comment=order.comment,), commit=False,)
+    draft = await create_order_draft(session, OrderDraftCreate(user_id=user_id, delivery_address_id=order.delivery_address_id, recipient_id=order.recipient_id, status="draft", items_count=len(draft_items), total_quantity=total_quantity, basket_subtotal=basket_subtotal, delivery_total=order.delivery_total, grand_total=basket_subtotal + order.delivery_total, currency=order.currency, delivery_period_min=order.delivery_period_min, delivery_period_max=order.delivery_period_max, draft_name=f"Повтор заказа №{customer_order_number(order)}", comment=order.comment,), commit=False,)
 
     for draft_item in draft_items: draft_item.draft_id = draft.id
     session.add_all(draft_items)

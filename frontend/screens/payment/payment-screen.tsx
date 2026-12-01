@@ -333,7 +333,6 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
     const resolvedRecipient = order?.recipient ?? getDraftRecipient(orderDraft) ?? getSelfRecipient(user)
     const resolvedItemsCount = order?.items.length ?? orderDraft?.items.length ?? 0
     const resolvedOrderNumber = payment?.order_number ?? order?.order_number ?? null
-    const resolvedOrderCode = payment?.order_code ?? order?.order_code ?? resolvedOrderNumber
     const resolvedAddress = order?.delivery_address?.full_address ?? orderDraft?.delivery_address?.full_address ?? "—"
     const resolvedItems = useMemo<(OrderItemRead | OrderDraftItemRead)[]>(
         () => order?.items ?? orderDraft?.items ?? [],
@@ -399,15 +398,15 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
         resolvedAddress,
     ].filter(Boolean).join(" • ") || "—"
 
-    const handleCopyOrderCode = useCallback(async () => {
-        if (!resolvedOrderCode) {
+    const handleCopyOrderNumber = useCallback(async () => {
+        if (!resolvedOrderNumber) {
             return
         }
 
-        const copiedCode = resolvedOrderCode.startsWith("#") ? resolvedOrderCode : `#${resolvedOrderCode}`
-        await Clipboard.setStringAsync(copiedCode)
-        Alert.alert(t("payment.orderCopiedTitle"), copiedCode)
-    }, [resolvedOrderCode, t])
+        const copiedNumber = resolvedOrderNumber.startsWith("#") ? resolvedOrderNumber : `#${resolvedOrderNumber}`
+        await Clipboard.setStringAsync(copiedNumber)
+        Alert.alert(t("payment.orderCopiedTitle"), copiedNumber)
+    }, [resolvedOrderNumber, t])
 
     const handleRepeatOrder = useCallback(async () => {
         if (!order?.id || isRepeating || !isRepeatableOrder) {
@@ -832,7 +831,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
                 accessibilityLabel={t("payment.copyOrderNumber")}
                 accessibilityRole="button"
                 onPress={() => {
-                    void handleCopyOrderCode()
+                    void handleCopyOrderNumber()
                 }}
                 style={({ pressed }) => [
                     paymentScreenStyles.headerTitleButton,
@@ -842,7 +841,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
                 <Text numberOfLines={1} style={paymentScreenStyles.headerTitleText}>{headerTitle}</Text>
             </Pressable>
         )
-    }, [handleCopyOrderCode, headerTitle, paymentScreenStyles, resolvedOrderNumber, t])
+    }, [handleCopyOrderNumber, headerTitle, paymentScreenStyles, resolvedOrderNumber, t])
 
     const footerPress = useRef(footerCtaState.onPress)
     footerPress.current = footerCtaState.onPress

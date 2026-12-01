@@ -22,6 +22,7 @@ from src.app.services.benefits.redemption import reverse_order_bonus_safe
 from src.database.crud import update_order
 from src.database.models import Order, User
 from src.database.models.orders.history import get_order_status_code
+from src.database.models.orders.order import customer_order_number
 from src.database.schemas import OrderUpdate
 from src.integrations.intellectmoney import IntellectMoneyError, get_intellectmoney_client
 from src.integrations.moysklad.order_sync import MOY_SKLAD_INVOICEOUT_STATE_PAID, MOY_SKLAD_STATE_INVOICE_PAID, MOY_SKLAD_STATE_INVOICE_SENT, sync_moysklad_customerorder_state, sync_moysklad_invoiceout_state
@@ -137,7 +138,7 @@ def _detect_request_ip(request: Request) -> str:
     return "127.0.0.1"
 
 def _payment_status_payload(order: Order, *, payment_step: str | None = None, qr_url: str | None = None, qr_image: str | None = None, expires_at: datetime | None = None) -> dict[str, Any]:
-    payload = {"status": "success", "order_id": order.id, "order_code": order.order_code, "order_number": order.order_number, "payment_method": order.payment_method, "payment_status": order.payment_status, "payment_step": payment_step, "invoice_id": order.payment_invoice_id, "qr_url": qr_url, "qr_image": qr_image, "is_paid": bool(order.payment_status != "refunded" and (order.is_paid or order.payment_status == "paid")), "can_retry": order.payment_status in {"canceled", "error"}, }
+    payload = {"status": "success", "order_id": order.id, "order_code": order.order_code, "order_number": customer_order_number(order), "payment_method": order.payment_method, "payment_status": order.payment_status, "payment_step": payment_step, "invoice_id": order.payment_invoice_id, "qr_url": qr_url, "qr_image": qr_image, "is_paid": bool(order.payment_status != "refunded" and (order.is_paid or order.payment_status == "paid")), "can_retry": order.payment_status in {"canceled", "error"}, }
     settlement = order_settlement(order)
     waiting_amount = (awaiting_quoted_invoice(order) if direct_balance_checkout(order)
                       else settlement and settlement.get("status") != "confirmed")

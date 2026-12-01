@@ -4,6 +4,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from src.database.models import IntegrationRun, Order, User
 from src.database.models.orders.history import STATUS_LABELS_BY_CODE
+from src.database.models.orders.order import customer_order_number
 from src.integrations.moysklad.amgroup import uses_amgroup
 from src.integrations.moysklad.settlement_checkout import awaiting_quoted_invoice
 from .robot_handoff import confirmed_handoff
@@ -157,14 +158,15 @@ async def notify_result(db, order_id, state):
     if ok and state == "created":
         from .checkout_readiness import record_created_when_ready
         await record_created_when_ready(db, order, verified_checkout=True)
-    title = f"Заказ №{order.order_number}"
+    order_number = customer_order_number(order)
+    title = f"Заказ №{order_number}"
     body = "Заказ оформлен." if ok else "Не удалось завершить оформление. Причина указана в истории заказов."
     if ok and managed:
         body = MANAGER_MESSAGES[managed["reason"]]
     elif ok and confirmed_handoff(order):
         body = "Заказ у менеджера. Он сверит бонусы и свяжется с вами по оплате. Оформлять заново не нужно."
     sent = await send_push_to_user(db, user_id=order.user_id, title=title, body=body, checkout_result=True,
-        data={"type": "order_status_changed", "order_id": order.id, "order_number": order.order_number,
+        data={"type": "order_status_changed", "order_id": order.id, "order_number": order_number,
               "status_code": state, "history_bucket": "active"})
     if sent:
         return {"sent": True, "channel": "push"}
