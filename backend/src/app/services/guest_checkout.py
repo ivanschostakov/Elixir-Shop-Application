@@ -197,7 +197,6 @@ async def quote_guest_cdek_delivery(
     _validate_guest_variants(items_by_variant_id, variants_by_id, await get_stock_visibility_policy(session))
     result = await calculate_authoritative_cdek_quote(
         session,
-        user=None,
         address={
             "provider": "CDEK",
             "mode": payload.mode,
@@ -299,10 +298,10 @@ async def create_guest_order(session: AsyncSession, request: Request, payload: G
         )
 
     client_calculation = payload.delivery_address.delivery_calculation
+    authoritative_quote = None
     if str(delivery_address.provider).upper() == "CDEK":
         authoritative_quote = await calculate_authoritative_cdek_quote(
             session,
-            user=user,
             address=delivery_address,
             items=[
                 SimpleNamespace(variant_id=variant_id, quantity=quantity)
@@ -339,7 +338,7 @@ async def create_guest_order(session: AsyncSession, request: Request, payload: G
         delivery_period_max=delivery_period_max,
         comment=None,
     )
-    selected_delivery_service, selected_delivery_payload = await _build_selected_delivery_payload(checkout_source)
+    selected_delivery_service, selected_delivery_payload = await _build_selected_delivery_payload(checkout_source, cdek_quote=authoritative_quote)
     checkout_snapshot = _build_checkout_snapshot(
         checkout_source,
         payment_method=payload.payment_method,

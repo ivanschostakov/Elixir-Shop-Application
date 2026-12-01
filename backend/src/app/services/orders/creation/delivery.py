@@ -46,7 +46,9 @@ async def _enrich_selected_delivery_address_payload(address_payload: dict[str, A
     if optional_str(address_payload.get("house")) is None and geocode_result.house: address_payload["house"] = geocode_result.house
 
 
-async def _build_selected_delivery_payload(draft: OrderDraft) -> tuple[str, dict[str, Any]]:
+async def _build_selected_delivery_payload(
+    draft: OrderDraft, *, cdek_quote: dict[str, str | float | int] | None = None,
+) -> tuple[str, dict[str, Any]]:
     if draft.delivery_address is None: raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Delivery address is required")
 
     delivery_address = draft.delivery_address
@@ -68,11 +70,12 @@ async def _build_selected_delivery_payload(draft: OrderDraft) -> tuple[str, dict
     delivery_total = float(draft.delivery_total)
 
     if delivery_address.provider == "CDEK":
-        delivery_mode = "office" if delivery_address.mode == "pickup" else "door"
+        delivery_mode = "office" if delivery_address.mode in {"pickup", "office"} else "door"
+        tariff_code = cdek_quote["tariff_code"] if cdek_quote is not None else get_cdek_client().tariff_codes[delivery_mode]
         payload = {
             "deliveryMode": delivery_mode,
             "tariff": {
-                "tariff_code": get_cdek_client().tariff_codes[delivery_mode],
+                "tariff_code": tariff_code,
                 "tariff_name": delivery_mode,
                 "delivery_sum": delivery_total,
             },

@@ -9,7 +9,7 @@ from src.app.modules.auth.dependencies import get_current_user
 from src.app.services.benefits import app_welcome
 from src.app.services.benefits.service import resolve_benefits_for_user
 from src.app.services.catalog_merchandising import catalog_unit_price
-from src.app.services.delivery_quotes import build_bitrix_delivery_items
+from src.app.services.delivery_quotes import build_bitrix_promo_items
 from src.app.services.discounts import discountable_subtotal_for_lines
 from src.database import get_db
 from src.database.crud import get_basket_by_user_id, get_order_draft_by_id
@@ -78,7 +78,7 @@ async def check_my_benefits(payload: BenefitCheckPayload, request: Request, db: 
         )
         currency = draft.currency
         delivery_total = draft.delivery_total
-        quote_items = await build_bitrix_delivery_items(db, draft.items)
+        quote_items = await build_bitrix_promo_items(db, draft.items)
     elif payload.use_basket:
         basket = await get_basket_by_user_id(db, current_user.id)
         if basket is None or not basket.items:

@@ -84,11 +84,12 @@ def stub_app_integrity_for_unrelated_tests(request, monkeypatch: pytest.MonkeyPa
 
 
 @pytest.fixture(autouse=True)
-def stub_authoritative_bitrix_delivery(monkeypatch: pytest.MonkeyPatch):
-    async def fake_quote(_session, *, user, address, items, cdek=None):
+def stub_authoritative_cdek_delivery(monkeypatch: pytest.MonkeyPatch):
+    async def fake_quote(_session, *, address, items, cdek=None):
         mode = address.get("mode") if isinstance(address, dict) else getattr(address, "mode", None)
         is_door = mode == "door"
         return {
+            "tariff_code": 137 if is_door else 136,
             "delivery_sum": 299.0 if is_door else 199.0,
             "period_min": 1 if is_door else 2,
             "period_max": 2 if is_door else 4,

@@ -338,7 +338,7 @@ def test_benefit_check_uses_owned_order_draft_context(monkeypatch):
 
     monkeypatch.setattr(benefits_module, "get_order_draft_by_id", fake_get_order_draft)
     monkeypatch.setattr(benefits_module, "discountable_subtotal_for_lines", fake_discountable_subtotal)
-    monkeypatch.setattr(benefits_module, "build_bitrix_delivery_items", fake_build_quote_items)
+    monkeypatch.setattr(benefits_module, "build_bitrix_promo_items", fake_build_quote_items)
     monkeypatch.setattr(benefits_module, "resolve_benefits_for_user", fake_resolve)
 
     db = FakeDB()

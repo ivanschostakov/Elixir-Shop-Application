@@ -212,7 +212,6 @@ async def update_basket_checkout_for_user(request: Request, db: AsyncSession, *,
         if str(address.provider).upper() == "CDEK":
             authoritative_quote = await calculate_authoritative_cdek_quote(
                 db,
-                user=user,
                 address=address,
                 items=basket.items,
             )
@@ -233,7 +232,6 @@ async def update_basket_checkout_for_user(request: Request, db: AsyncSession, *,
     ):
         authoritative_quote = await calculate_authoritative_cdek_quote(
             db,
-            user=user,
             address=address_for_quote,
             items=basket.items,
         )

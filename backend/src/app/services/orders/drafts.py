@@ -83,7 +83,6 @@ async def create_order_draft_for_user(session: AsyncSession, *, user: User, payl
     if delivery_address is not None and str(delivery_address.provider).upper() == "CDEK":
         authoritative_quote = await calculate_authoritative_cdek_quote(
             session,
-            user=user,
             address=delivery_address,
             items=basket_items,
         )
@@ -312,7 +311,6 @@ async def update_order_draft_for_user(session: AsyncSession, *, user: User, draf
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Покупатель не найден.")
         authoritative_quote = await calculate_authoritative_cdek_quote(
             session,
-            user=user,
             address=effective_delivery_address,
             items=draft_items,
         )

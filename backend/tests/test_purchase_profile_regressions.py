@@ -21,7 +21,6 @@ from src.app.modules.users.me.schemas.order_draft import (
 )
 from src.app.modules.users.me.schemas.profile import PersonalDataUpdatePayload
 from src.app.services import basket as basket_service
-from src.app.services.delivery_quotes import build_bitrix_delivery_items
 from src.app.services.orders import drafts, recipients
 from src.app.services.stock_visibility import StockVisibilityPolicy
 from src.database import Base, get_db
@@ -245,11 +244,7 @@ def test_sync_empty_basket_to_cdek_draft_does_not_request_empty_quote(db, monkey
     db.session.add_all([address, draft, Basket(id=3, user_id=1)])
     db.session.commit()
 
-    async def strict_quote(session, *, items, **kwargs):
-        await build_bitrix_delivery_items(session, items)
-        raise AssertionError("An empty draft must not reach a delivery provider")
-
-    quote = AsyncMock(side_effect=strict_quote)
+    quote = AsyncMock(side_effect=AssertionError("An empty draft must not reach a delivery provider"))
     monkeypatch.setattr(drafts, "calculate_authoritative_cdek_quote", quote)
     result = asyncio.run(drafts.update_order_draft_for_user(
         db, user=db.session.get(User, 1), draft_id=draft.id,

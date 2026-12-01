@@ -66,8 +66,9 @@ async def create_order_from_basket_for_user(session: AsyncSession, *, user: User
         order_item_rows.append((basket_item, unit_price, line_total))
         snapshot_items.append(SimpleNamespace(product_id=basket_item.product_id, variant_id=basket_item.variant_id, product_name=basket_item.product.name, product_sku=basket_item.product.sku, variant_name=variant.name, quantity=basket_item.quantity, unit_price=unit_price, line_total=line_total,))
 
+    authoritative_quote = None
     if str(basket.delivery_address.provider).upper() == "CDEK":
-        authoritative_quote = await calculate_authoritative_cdek_quote(session, user=user, address=basket.delivery_address, items=basket.items,)
+        authoritative_quote = await calculate_authoritative_cdek_quote(session, address=basket.delivery_address, items=basket.items)
         basket.delivery_total = Decimal(str(authoritative_quote["delivery_sum"]))
         basket.currency = str(authoritative_quote["currency"])
         basket.delivery_period_min = int(authoritative_quote["period_min"])
@@ -75,7 +76,7 @@ async def create_order_from_basket_for_user(session: AsyncSession, *, user: User
         await session.flush()
 
     checkout_source = SimpleNamespace(delivery_address=basket.delivery_address, delivery_address_id=basket.delivery_address_id, recipient=basket.recipient, recipient_id=basket.recipient_id, items=snapshot_items, basket_subtotal=basket_subtotal, delivery_total=basket.delivery_total, grand_total=basket_subtotal + basket.delivery_total, currency=basket.currency, delivery_period_min=basket.delivery_period_min, delivery_period_max=basket.delivery_period_max, comment=None,)
-    selected_delivery_service, selected_delivery_payload = await _build_selected_delivery_payload(checkout_source)
+    selected_delivery_service, selected_delivery_payload = await _build_selected_delivery_payload(checkout_source, cdek_quote=authoritative_quote)
     discountable_subtotal = await discountable_subtotal_for_lines(session, ((item.product_id, line_total) for item, _, line_total in order_item_rows),)
     resolved_benefits = await _resolve_checkout_benefits(
         session,

@@ -10,7 +10,7 @@
    начислений в Bitrix, учёт прогресса покупок и автоматическое создание купона
    из `UF_PROMO`.
 2. `elixir.reviewsync` — двусторонний обмен отзывами сайта и приложения.
-3. `elixir.delivery` — расчёт доставки приложения через Bitrix Sale и активные настройки IPOL.СДЭК.
+3. Расчёт доставки приложения выполняется напрямую через СДЭК. Настройки договора описаны в [инструкции выкладки backend](../../docs/backend-release-consistency.md#cdek-shipping-prices).
 4. `elixir.catalogsync` — односторонняя синхронизация описания, применения и хранения из закрытых полей Bitrix в приложение.
 5. `app_integration.php` — вход покупателей приложения через учётную запись сайта с последующей локальной email-2FA.
 6. `giveaways.php` — совместимый защищённый endpoint действующего giveaway-бота.
@@ -81,16 +81,8 @@ elixir.reviewsync → <DOCUMENT_ROOT>/local/modules/elixir.reviewsync
 
 ### 5.1. Расчёт доставки приложения
 
-Скопировать `elixir.delivery` в `local/modules`, установить и задать отдельный
-HMAC secret. Разрешить только IP production backend. Endpoint:
-
-```text
-https://elixirpeptide.com:8443/bitrix/tools/elixir.delivery/quote.php
-```
-
-Приложение отправляет адрес, а backend сам добавляет фактическую серверную
-корзину. Расчёт выполняет активный профиль IPOL.СДЭК; цена, переданная мобильным
-клиентом, для CDEK игнорируется. Публичный сайт и его шаблон не изменяются.
+Backend приложения рассчитывает цену по договору СДЭК и параметрам упаковки
+витрины. Для настройки см. [инструкцию выкладки backend](../../docs/backend-release-consistency.md#cdek-shipping-prices).
 
 ### 5.2. Контент карточек приложения
 
@@ -130,10 +122,6 @@ app-only свойства могут использоваться как точ�
 BITRIX_PROMO_ENDPOINT=https://elixirpeptide.com:8443/bitrix/tools/elixir.promo/api.php
 BITRIX_PROMO_TOKEN=<отдельный_секрет>
 BITRIX_PROMO_TIMEOUT_SECONDS=15
-
-BITRIX_DELIVERY_ENDPOINT=https://elixirpeptide.com:8443/bitrix/tools/elixir.delivery/quote.php
-BITRIX_DELIVERY_SECRET=<отдельный_секрет>
-BITRIX_DELIVERY_TIMEOUT_SECONDS=30
 
 WEBSITE_IDENTITY_ENDPOINT=https://elixirpeptide.com:8443/local/api/app_integration.php
 WEBSITE_IDENTITY_TOKEN=<отдельный_секрет>

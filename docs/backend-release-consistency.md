@@ -14,3 +14,16 @@ Compose configuration or overrides containing credentials.
 Recreate the API and workers from the same release, verify API readiness at
 `/api/v1/health/ready`, and verify each worker stays running without restarts.
 Persistent media, logs, database data and secrets must remain outside the image.
+
+## CDEK shipping prices
+
+Before starting the API, set `CDEK_PRICING_ACCOUNT` and
+`CDEK_PRICING_SECURE_PASSWORD` to the CDEK contract used for storefront prices.
+The account used to create shipments can differ. Keep both credentials in the
+backend environment outside Git. Review the sender, parcel, tariff and markup
+settings in `backend/.env.example` against the pricing policy before rollout.
+
+Verify a live pickup quote before switching traffic. The BRN2 comparison for
+the standard parcel returned 423.55 RUB and 4–5 days when the contract tariff
+was 352.96 RUB. CDEK can update the contract tariff over time, so compare with
+the current contract rate and the configured markup at release time.

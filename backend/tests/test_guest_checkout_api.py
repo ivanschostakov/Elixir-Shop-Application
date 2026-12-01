@@ -236,7 +236,7 @@ def test_guest_basket_quote_returns_hydrated_totals_without_auth(client: TestCli
     assert _decimal(payload["grand_total"]) == Decimal("25.00")
 
 
-def test_guest_cdek_pickup_quote_uses_cart_quantities_without_auth(client: TestClient, variant_factory, monkeypatch):
+def test_guest_cdek_pickup_quote_validates_quantities_and_prices_one_parcel(client: TestClient, variant_factory, monkeypatch):
     catalog = variant_factory(stock=5)
     city_code = AsyncMock(return_value=44)
     cdek = SimpleNamespace(get_delivery_point_city_code=city_code)
@@ -247,10 +247,10 @@ def test_guest_cdek_pickup_quote_uses_cart_quantities_without_auth(client: TestC
         "weight_calc": 357,
         "currency": "RUB",
     }
-    bitrix_quote = AsyncMock(return_value=quote)
+    cdek_quote = AsyncMock(return_value={**quote, "tariff_code": 136})
     monkeypatch.setattr(guest_checkout, "calculate_authoritative_cdek_quote", delivery_quotes.calculate_authoritative_cdek_quote)
     monkeypatch.setattr(delivery_quotes, "get_cdek_client", lambda: cdek)
-    monkeypatch.setattr(delivery_quotes, "BitrixDeliveryClient", lambda: SimpleNamespace(quote=bitrix_quote))
+    monkeypatch.setattr(delivery_quotes, "quote_cdek_tariff", cdek_quote)
 
     endpoint = "/api/v1/guest/delivery/cdek/quote"
     item = {"variant_id": catalog["variant_id"], "quantity": 2}
@@ -266,15 +266,15 @@ def test_guest_cdek_pickup_quote_uses_cart_quantities_without_auth(client: TestC
     assert response.status_code == 200, response.text
     assert response.json() == quote
     city_code.assert_awaited_once_with("MSK-PVZ-10", country_code="RU")
-    bitrix_quote.assert_awaited_once()
-    bitrix_args = bitrix_quote.await_args.kwargs
-    assert bitrix_args["user_email"] is None
-    assert bitrix_args["destination"]["cdek_city_code"] == 44
-    assert [line["quantity"] for line in bitrix_args["items"]] == [4]
+    cdek_quote.assert_awaited_once()
+    quote_args = cdek_quote.await_args.kwargs
+    assert quote_args["destination_city_code"] == 44
+    assert quote_args["package"] == {"weight": 357, "length": 25, "width": 18, "height": 7}
+    assert 136 in quote_args["tariff_codes"]
 
-    unavailable = client.post(endpoint, json={**destination, "items": [{**item, "quantity": 6}]})
+    unavailable = client.post(endpoint, json={**destination, "items": [{**item, "quantity": 3}, {**item, "quantity": 3}]})
     assert unavailable.status_code == 409, unavailable.text
-    bitrix_quote.assert_awaited_once()
+    cdek_quote.assert_awaited_once()
 
     signed_in_endpoint = client.get("/api/v1/delivery/cdek/calculate", params={**destination, "draft_id": 42})
     assert signed_in_endpoint.status_code == 401, signed_in_endpoint.text
@@ -289,8 +289,12 @@ def test_guest_order_creates_user_order_session_with_recovery_email(
     guest_handoff,
     automatic,
     expected_status,
+    monkeypatch,
 ):
     catalog = variant_factory(stock=5, price=Decimal("19.00"))
+    monkeypatch.setattr(guest_checkout, "calculate_authoritative_cdek_quote", AsyncMock(return_value={
+        "tariff_code": 234, "delivery_sum": 199.0, "period_min": 2, "period_max": 4, "currency": "RUB",
+    }))
     body = _build_guest_order_payload(variant_id=catalog["variant_id"], email=guest_email)
     if automatic:
         body["automatic_checkout"] = True
@@ -307,6 +311,8 @@ def test_guest_order_creates_user_order_session_with_recovery_email(
     assert payload["user"]["phone_number"] == body["recipient"]["phone"]
     assert payload["order"]["user_id"] == payload["user"]["id"]
     assert payload["order"]["recipient"]["email"] == guest_email
+    assert payload["order"]["selected_delivery_payload"]["tariff"]["tariff_code"] == 234
+    assert _decimal(payload["order"]["delivery_total"]) == Decimal("199.00")
     export, wake = guest_handoff
     if automatic:
         wake.assert_awaited_once()

@@ -73,7 +73,6 @@ async def cdek_delivery_calculate(
 
     result = await calculate_authoritative_cdek_quote(
         db,
-        user=current_user,
         address={
             "provider": "CDEK",
             "mode": mode,

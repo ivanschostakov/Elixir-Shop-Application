@@ -83,8 +83,9 @@ async def create_order_from_draft_for_user(session: AsyncSession, *, user: User,
         await session.commit()
         raise HTTPException(409, {"code": "draft_repriced", "message": "Цена товаров изменилась. Проверьте новый итог и подтвердите заказ ещё раз."})
 
+    authoritative_quote = None
     if str(draft.delivery_address.provider).upper() == "CDEK":
-        authoritative_quote = await calculate_authoritative_cdek_quote(session, user=user, address=draft.delivery_address, items=draft.items,)
+        authoritative_quote = await calculate_authoritative_cdek_quote(session, address=draft.delivery_address, items=draft.items)
         draft.delivery_total = Decimal(str(authoritative_quote["delivery_sum"]))
         draft.currency = str(authoritative_quote["currency"])
         draft.delivery_period_min = int(authoritative_quote["period_min"])
@@ -92,7 +93,7 @@ async def create_order_from_draft_for_user(session: AsyncSession, *, user: User,
         draft.grand_total = draft.basket_subtotal + draft.delivery_total
         await session.flush()
 
-    selected_delivery_service, selected_delivery_payload = await _build_selected_delivery_payload(draft)
+    selected_delivery_service, selected_delivery_payload = await _build_selected_delivery_payload(draft, cdek_quote=authoritative_quote)
     discountable_subtotal = await discountable_subtotal_for_lines(session, ((item.product_id, item.line_total) for item in draft.items),)
     resolved_benefits = await _resolve_checkout_benefits(
         session,

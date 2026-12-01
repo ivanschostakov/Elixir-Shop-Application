@@ -65,8 +65,7 @@ def test_delivery_calculation_uses_owned_order_draft_items(monkeypatch):
     async def fake_get_basket(*_args, **_kwargs):
         raise AssertionError("The live basket must not be read for a draft calculation")
 
-    async def fake_quote(_db, *, user, address, items, cdek=None):
-        assert user.id == 7
+    async def fake_quote(_db, *, address, items, cdek=None):
         assert address["provider_reference"] == "MSK1"
         assert items is draft_items
         assert cdek is not None

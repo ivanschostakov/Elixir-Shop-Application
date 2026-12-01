@@ -86,14 +86,18 @@ class AsyncCDEKClient:
     async def aclose(self) -> None: await self._httpx_client.aclose()
 
     async def get_access_token(self) -> tuple[str, int]:
-        resp = await self._httpx_client.post("/v2/oauth/token", params={"grant_type": "client_credentials", "client_id": self.__account, "client_secret": self.__secure_password})
+        resp = await self._httpx_client.post(
+            "/v2/oauth/token",
+            data={"grant_type": "client_credentials", "client_id": self.__account, "client_secret": self.__secure_password},
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
         try: resp.raise_for_status()
         except httpx.HTTPError as e:
             raise external_service_http_exception(
                 service="cdek",
                 operation="oauth",
                 public_detail="Delivery provider authentication failed",
-                raw_detail={"status_code": resp.status_code, "body": resp.text},
+                raw_detail={"status_code": resp.status_code},
                 exc=e,
             ) from e
 
@@ -192,22 +196,6 @@ class AsyncCDEKClient:
                 raw_detail=response,
             )
         return response
-
-    async def city_fias_guid(self, city_code: int) -> str | None:
-        from uuid import UUID
-
-        cities = await self._request("GET", "/v2/location/cities", params={"code": city_code, "country_codes": "RU"})
-        if not isinstance(cities, list):
-            return None
-        matches = [row for row in cities if isinstance(row, dict)
-                   and row.get("code") == city_code and row.get("country_code") == "RU"]
-        if len(matches) != 1:
-            return None
-        try:
-            guid = UUID(str(matches[0].get("fias_guid")))
-        except ValueError:
-            return None
-        return str(guid) if guid.int else None
 
     async def get_delivery_point_city_code(
         self,

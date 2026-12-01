@@ -19,6 +19,7 @@ from .router import api_router
 from ..integrations.ai import get_professor_client
 from ..integrations.delivery.geo import get_geo_client
 from ..integrations.delivery.cdek import get_cdek_client
+from ..integrations.delivery.cdek.pricing import close_cdek_pricing_client
 from ..integrations.moysklad import get_moysklad_catalog_client
 
 logger = logging.getLogger("app")
@@ -35,6 +36,7 @@ async def lifespan(_: FastAPI):
     finally:
         await get_geo_client().aclose()
         await get_cdek_client().aclose()
+        await close_cdek_pricing_client()
         await get_professor_client().aclose()
         await get_moysklad_catalog_client().aclose()
         await get_cache_service().close()
