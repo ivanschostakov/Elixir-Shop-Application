@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from config import LOYALTY_USE_SETTLEMENT_BALANCE
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -352,9 +352,6 @@ async def process_community_message_notifications(session: AsyncSession, *, now:
     if not events:
         return 0
 
-    registered_user_ids = [int(user_id) for user_id in (await session.execute(
-        select(UserPushToken.user_id).distinct().order_by(UserPushToken.user_id.asc())
-    )).scalars().all()]
     processed_count = 0
     for event in events:
         message = event.message
@@ -365,13 +362,30 @@ async def process_community_message_notifications(session: AsyncSession, *, now:
             continue
         author_id = message.author.id if message.author else None
         linked_user_id = getattr(message.author, "app_user_id", None) if message.author else None
-        blocked_authors = select(CommunityAuthor.id).where(CommunityAuthor.app_user_id == linked_user_id) if linked_user_id else [author_id]
-        blocked_by = set((await session.execute(select(CommunityAuthorBlock.user_id).where(CommunityAuthorBlock.author_id.in_(blocked_authors)))).scalars().all()) if author_id else set()
-        muted_by = set((await session.execute(select(CommunityNotificationMute.user_id).where(
-            CommunityNotificationMute.telegram_chat_id == message.topic.telegram_chat_id,
-            or_(CommunityNotificationMute.topic_id.is_(None), CommunityNotificationMute.topic_id == message.topic_id),
-        ))).scalars().all())
-        recipient_ids = [user_id for user_id in registered_user_ids if user_id != message.app_user_id and user_id not in blocked_by and user_id not in muted_by]
+        chat_id = message.topic.telegram_chat_id
+        muted_topic_users = select(CommunityNotificationMute.user_id).where(
+            CommunityNotificationMute.telegram_chat_id == chat_id,
+            CommunityNotificationMute.topic_id == message.topic_id,
+            CommunityNotificationMute.muted.is_(True),
+        )
+        recipients = (
+            select(UserPushToken.user_id)
+            .join(CommunityNotificationMute, CommunityNotificationMute.user_id == UserPushToken.user_id)
+            .where(
+                CommunityNotificationMute.telegram_chat_id == chat_id,
+                CommunityNotificationMute.topic_id.is_(None),
+                CommunityNotificationMute.muted.is_(False),
+                UserPushToken.user_id != message.app_user_id,
+                UserPushToken.user_id.not_in(muted_topic_users),
+            )
+            .distinct()
+            .order_by(UserPushToken.user_id)
+        )
+        if author_id:
+            blocked_authors = select(CommunityAuthor.id).where(CommunityAuthor.app_user_id == linked_user_id) if linked_user_id else [author_id]
+            blocked_users = select(CommunityAuthorBlock.user_id).where(CommunityAuthorBlock.author_id.in_(blocked_authors))
+            recipients = recipients.where(UserPushToken.user_id.not_in(blocked_users))
+        recipient_ids = list((await session.execute(recipients)).scalars().all())
         author_name = message.author.full_name if message.author else "Участник сообщества"
         preview = " ".join((message.text or "").split())
         if not preview:

@@ -38,7 +38,7 @@ import Svg, { Path } from "react-native-svg"
 import { ChatKeyboardPane, ChatMessageScrollView, ChatComposerDock } from "@/components/platform/chat-layout"
 import { useChatScroll } from "@/hooks/chat/use-chat-scroll"
 import { ChatTopicTitle, type ChatTopicNavigation } from "@/screens/chat/chat-topic-title"
-import { CommunityGroupNotificationSwitch, CommunityNotificationButton } from "@/screens/chat/community-notifications"
+import { CommunityNotificationButton } from "@/screens/chat/community-notifications"
 import { AppEdgeMaterial as ChatEdgeBlur } from "@/components/platform/app-edge-material"
 import { ROUTES } from "@/constants/routes"
 import { useCommunityChat } from "@/hooks/chat/use-community-chat"
@@ -134,7 +134,6 @@ export function CommunityChatScreen({ embedded = false, headerInset = 0, onTopic
     const chatScroll = useChatScroll(scrollRef, null)
     const { followLatest, onScroll: trackScroll } = chatScroll
     const shouldAutoScrollRef = useRef(true)
-    const pushPermissionRequestedRef = useRef(false)
     const [draft, setDraft] = useState("")
     const [attachments, setAttachments] = useState<UploadableChatAttachment[]>([])
     const [attachmentSheetVisible, setAttachmentSheetVisible] = useState(false)
@@ -156,10 +155,9 @@ export function CommunityChatScreen({ embedded = false, headerInset = 0, onTopic
     const setNotificationsMuted = chat.setNotificationsMuted
     const topicTitle = chat.selectedTopic?.name
     const hasNotificationSettings = chat.notificationSettings !== null
-    const groupMuted = chat.notificationSettings?.muted ?? false
-    const topicMuted = groupMuted || !!chat.selectedTopicId && !!chat.notificationSettings?.muted_topic_ids.includes(chat.selectedTopicId)
-    const notificationDisabled = chat.notificationsBusy || groupMuted
-    const changeNotifications = useCallback((muted: boolean, topicId?: number) => {
+    const topicMuted = chat.selectedTopicId !== null && !!chat.notificationSettings?.muted_topic_ids.includes(chat.selectedTopicId)
+    const notificationDisabled = chat.notificationsBusy
+    const changeNotifications = useCallback((muted: boolean, topicId: number) => {
         void setNotificationsMuted(muted, topicId).catch(error => Alert.alert(t("chat.communityNotifications"), error instanceof Error ? error.message : t("chat.communityNotificationSaveFailed")))
     }, [setNotificationsMuted, t])
     const toggleTopicNotifications = useCallback(() => {
@@ -181,12 +179,6 @@ export function CommunityChatScreen({ embedded = false, headerInset = 0, onTopic
         if (!active || !newestMessageId || !shouldAutoScrollRef.current) return
         markRead(newestMessageId)
     }, [active, markRead, newestMessageId])
-
-    useEffect(() => {
-        if (!active || chat.status?.access !== "granted" || pushPermissionRequestedRef.current) return
-        pushPermissionRequestedRef.current = true
-        void syncPushNotifications({ requestPermissions: true })
-    }, [active, chat.status?.access])
 
     useEffect(() => {
         if (!active) return
@@ -584,7 +576,8 @@ function CommunityAccessState({ actionUrl, enabled, onRefresh, state }: { action
     return <View style={styles.stateCenter}><View style={styles.stateIcon}><Text style={styles.stateIconText}>{copy.icon}</Text></View><Text style={styles.stateTitle}>{copy.title}</Text><Text style={styles.stateBody}>{copy.body}</Text>{copy.action && actionUrl ? <Pressable onPress={() => { void Linking.openURL(actionUrl) }} style={styles.primaryButton}><Text style={styles.primaryButtonText}>{copy.action}</Text></Pressable> : null}<Pressable onPress={onRefresh} style={styles.secondaryButton}><Text style={styles.secondaryButtonText}>{t("chat.communityRefresh")}</Text></Pressable></View>
 }
 
-function TopicList({ headerInset, onOpen, onOpenBlocks, onRefresh, refreshing, status, topics, notifications, notificationsBusy, onNotificationChange }: { headerInset: number; onOpenBlocks: () => void; onOpen: (topicId: number) => void; onRefresh: () => void; refreshing: boolean; status: { group: { title: string; image_url: string | null } | null }; topics: CommunityTopic[]; notifications: CommunityNotificationSettings | null; notificationsBusy: boolean; onNotificationChange: (muted: boolean, topicId?: number) => void }) {
+function TopicList({ headerInset, onOpen, onOpenBlocks, onRefresh, refreshing, status, topics, notifications, notificationsBusy, onNotificationChange }: { headerInset: number; onOpenBlocks: () => void; onOpen: (topicId: number) => void; onRefresh: () => void; refreshing: boolean; status: { group: { title: string; image_url: string | null } | null }; topics: CommunityTopic[]; notifications: CommunityNotificationSettings | null; notificationsBusy: boolean; onNotificationChange: (muted: boolean, topicId: number) => void }) {
+    const router = useRouter()
     const styles = useThemeStyles(createCommunityChatStyles)
     const { palette } = useTheme()
     const { t } = useLanguage()
@@ -598,7 +591,11 @@ function TopicList({ headerInset, onOpen, onOpenBlocks, onRefresh, refreshing, s
             <CommunityGroupAvatar name={title} uri={status.group?.image_url} />
             <View style={styles.groupCopy}><Text style={styles.groupTitle}>{title}</Text><Text style={styles.groupSubtitle}>{t("chat.communityTopicsSubtitle")}</Text></View>
         </View>
-        {notifications ? <CommunityGroupNotificationSwitch muted={notifications.muted} busy={notificationsBusy} onChange={muted => onNotificationChange(muted)} /> : null}
+        {notifications?.muted ? (
+            <Pressable accessibilityRole="link" onPress={() => router.push(ROUTES.profileNotifications)} style={styles.secondaryButton}>
+                <Text style={styles.secondaryButtonText}>{t("chat.communityNotificationsOff")}</Text>
+            </Pressable>
+        ) : null}
         <Pressable accessibilityRole="button" onPress={onOpenBlocks} style={styles.secondaryButton}><Text style={styles.secondaryButtonText}>{t("chat.communityBlockedAuthors")}</Text></Pressable>
         <Text style={styles.sectionLabel}>{t("chat.communityTopicsTitle")}</Text>
         {!topics.length ? <View style={styles.stateCenter}><Text style={styles.stateTitle}>{t("chat.communityNoTopicsTitle")}</Text><Text style={styles.stateBody}>{t("chat.communityNoTopicsMessage")}</Text></View> : topics.map(topic => <View key={topic.id} style={styles.topicCard}>
@@ -613,7 +610,7 @@ function TopicList({ headerInset, onOpen, onOpenBlocks, onRefresh, refreshing, s
                     {topic.unread_count ? <View style={styles.unreadBadge}><Text style={styles.unreadText}>{topic.unread_count > 99 ? "99+" : topic.unread_count}</Text></View> : null}
                 </View>
             </Pressable>
-            {notifications ? <CommunityNotificationButton muted={notifications.muted || notifications.muted_topic_ids.includes(topic.id)} disabled={notificationsBusy || notifications.muted} onPress={() => onNotificationChange(!notifications.muted_topic_ids.includes(topic.id), topic.id)} /> : null}
+            {notifications ? <CommunityNotificationButton muted={notifications.muted_topic_ids.includes(topic.id)} disabled={notificationsBusy} onPress={() => onNotificationChange(!notifications.muted_topic_ids.includes(topic.id), topic.id)} /> : null}
         </View>)}
     </ScrollView>
 }

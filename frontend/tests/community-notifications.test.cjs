@@ -31,13 +31,16 @@ function harness() {
     }
 }
 
-test("group and topic notification switches use scoped authenticated PATCH routes", async () => {
+test("profile and topic notification preferences use scoped authenticated routes", async () => {
     const calls = []
-    const api = loadTs("services/api/community.ts", { "@/services/api/client": { apiPatch: async (...args) => calls.push(args) } })
+    const recordCall = async (...args) => calls.push(args)
+    const api = loadTs("services/api/community.ts", { "@/services/api/client": { apiGet: recordCall, apiPatch: recordCall } })
+    await api.getCommunityNotificationSettings()
     await api.setCommunityNotificationsMuted(true)
     await api.setCommunityNotificationsMuted(false, 7)
-    assert.deepEqual(calls[0], ["/v1/users/me/community/notifications", { muted: true }, { appIntegrityAction: "community:read" }])
-    assert.deepEqual(calls[1], ["/v1/users/me/community/topics/7/notifications", { muted: false }, { appIntegrityAction: "community:read" }])
+    assert.deepEqual(calls[0], ["/v1/users/me/community/notifications", undefined, { appIntegrityAction: "community:read" }])
+    assert.deepEqual(calls[1], ["/v1/users/me/community/notifications", { muted: true }, { appIntegrityAction: "community:read" }])
+    assert.deepEqual(calls[2], ["/v1/users/me/community/topics/7/notifications", { muted: false }, { appIntegrityAction: "community:read" }])
 })
 
 test("settings apply after server success and repeated taps cannot issue conflicting saves", async () => {

@@ -63,12 +63,13 @@ def db(monkeypatch):
 def test_group_switch_preserves_topic_choices_and_is_scoped_to_the_account(db):
     async def run():
         first, second = SimpleNamespace(id=1), SimpleNamespace(id=2)
-        assert (await settings.get_community_notification_settings(db, user=first)).model_dump() == {"muted": False, "muted_topic_ids": []}
+        assert (await settings.get_community_notification_settings(db, user=first)).model_dump() == {"muted": True, "muted_topic_ids": []}
         await settings.set_community_notification_muted(db, user=first, muted=True, topic_id=101)
         muted = await settings.set_community_notification_muted(db, user=first, muted=True)
         assert muted.muted and muted.muted_topic_ids == [101]
         resumed = await settings.set_community_notification_muted(db, user=first, muted=False)
         assert not resumed.muted and resumed.muted_topic_ids == [101]
+        assert (await settings.get_community_notification_settings(db, user=second)).muted
         muted = await settings.set_community_notification_muted(db, user=first, muted=True, topic_id=102)
         assert muted.muted_topic_ids == [101, 102]
         assert (await settings.get_community_notification_settings(db, user=second)).muted_topic_ids == []
@@ -81,10 +82,15 @@ def test_group_switch_preserves_topic_choices_and_is_scoped_to_the_account(db):
 def test_duplicate_mute_and_unmute_requests_are_idempotent(db, topic_id):
     async def run():
         user = SimpleNamespace(id=1)
-        for _ in range(2): await settings.set_community_notification_muted(db, user=user, muted=True, topic_id=topic_id)
+        for _ in range(2):
+            saved = await settings.set_community_notification_muted(db, user=user, muted=True, topic_id=topic_id)
+            assert saved.muted and saved.muted_topic_ids == ([topic_id] if topic_id is not None else [])
         assert db.session.scalar(select(func.count(CommunityNotificationMute.id))) == 1
-        for _ in range(2): await settings.set_community_notification_muted(db, user=user, muted=False, topic_id=topic_id)
-        assert db.session.scalar(select(func.count(CommunityNotificationMute.id))) == 0
+        for _ in range(2):
+            saved = await settings.set_community_notification_muted(db, user=user, muted=False, topic_id=topic_id)
+            assert saved.muted == (topic_id is not None)
+            assert saved.muted_topic_ids == []
+        assert db.session.scalar(select(func.count(CommunityNotificationMute.id))) == (1 if topic_id is None else 0)
     asyncio.run(run())
 
 

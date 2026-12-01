@@ -1,4 +1,4 @@
-from sqlalchemy import BigInteger, ForeignKey, Index, UniqueConstraint, text
+from sqlalchemy import BigInteger, ForeignKey, Index, UniqueConstraint, text, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.database import Base
@@ -14,5 +14,6 @@ class CommunityNotificationMute(Base, IdPkMixin, TimestampMixin):
 
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     telegram_chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
-    # NULL silences the whole group; other rows preserve individual topic choices.
+    # A NULL topic stores the group choice. An absent group row defaults to muted.
     topic_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("community_topics.id", ondelete="CASCADE"), nullable=True, index=True)
+    muted: Mapped[bool] = mapped_column(nullable=False, server_default=true())

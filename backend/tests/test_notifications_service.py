@@ -4,8 +4,10 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import BigInteger, Column, MetaData, Table, create_engine
 
 import src.app.services.notifications.core as notifications_service
+from src.database.models import CommunityAuthor, CommunityAuthorBlock, CommunityNotificationMute, UserPushToken
 
 
 @dataclass
@@ -269,7 +271,7 @@ def test_bonus_expiry_processor_warns_once_fourteen_days_before(monkeypatch: pyt
 
 
 @pytest.mark.parametrize("blocked_by, muted_by, recipients", [([], [], [12, 13]), ([12], [], [13]), ([], [12], [13]), ([12], [13], [])])
-def test_community_message_processor_excludes_sender(monkeypatch: pytest.MonkeyPatch, blocked_by, muted_by, recipients):
+def test_community_message_processor_only_notifies_eligible_opted_in_accounts(monkeypatch: pytest.MonkeyPatch, blocked_by, muted_by, recipients):
     now = notifications_service.ufa_now()
     message = SimpleNamespace(
         id=501,
@@ -288,12 +290,7 @@ def test_community_message_processor_excludes_sender(monkeypatch: pytest.MonkeyP
         sent_at=None,
         last_error=None,
     )
-    session = _FakeSession([
-        _FakeScalarResult(rows=[event]),
-        _FakeScalarResult(rows=[11, 12, 13]),
-        _FakeScalarResult(rows=blocked_by),
-        _FakeScalarResult(rows=muted_by),
-    ])
+    session = _FakeSession([])
     captured: dict[str, object] = {}
 
     async def fake_send_push_to_users(*args, **kwargs):
@@ -302,7 +299,43 @@ def test_community_message_processor_excludes_sender(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(notifications_service, "send_push_to_users", fake_send_push_to_users)
 
-    processed = asyncio.run(notifications_service.process_community_message_notifications(session, now=now))
+    metadata = MetaData()
+    Table("users", metadata, Column("id", BigInteger, primary_key=True))
+    Table("community_topics", metadata, Column("id", BigInteger, primary_key=True))
+    tokens, preferences, authors, blocks = [model.__table__.to_metadata(metadata) for model in (
+        UserPushToken, CommunityNotificationMute, CommunityAuthor, CommunityAuthorBlock,
+    )]
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as connection:
+        metadata.create_all(connection)
+        connection.execute(tokens.insert(), [
+            {"id": i, "user_id": user_id, "expo_push_token": f"token-{i}"}
+            for i, user_id in enumerate([11, 12, 12, 13, 14, 15, 16], start=1)
+        ])
+        choices = [
+            (11, -10099, None, False), (12, -10099, None, False), (13, -10099, None, False),
+            (15, -20099, None, False), (16, -10099, None, True), (13, -10099, 24, True),
+        ]
+        choices.extend((user_id, -10099, 23, True) for user_id in muted_by)
+        connection.execute(preferences.insert(), [
+            {"id": i, "user_id": user_id, "telegram_chat_id": chat_id, "topic_id": topic_id, "muted": muted}
+            for i, (user_id, chat_id, topic_id, muted) in enumerate(choices, start=1)
+        ])
+        connection.execute(authors.insert(), {"id": 22, "kind": "telegram", "telegram_peer_id": 22, "app_user_id": 11, "full_name": "Татьяна"})
+        if blocked_by:
+            connection.execute(blocks.insert(), [
+                {"id": i, "user_id": user_id, "author_id": 22}
+                for i, user_id in enumerate(blocked_by, start=1)
+            ])
+
+        async def execute(statement):
+            if statement.column_descriptions[0]["entity"] is notifications_service.CommunityNotificationEvent:
+                return _FakeScalarResult(rows=[event])
+            return connection.execute(statement)
+
+        session.execute = execute
+        processed = asyncio.run(notifications_service.process_community_message_notifications(session, now=now))
+    engine.dispose()
 
     assert processed == 1
     if not recipients:
@@ -341,8 +374,6 @@ def test_community_message_processor_retries_failed_delivery(monkeypatch: pytest
     session = _FakeSession([
         _FakeScalarResult(rows=[event]),
         _FakeScalarResult(rows=[12]),
-        _FakeScalarResult(rows=[]),
-        _FakeScalarResult(rows=[]),
     ])
 
     async def fake_send_push_to_users(*args, **kwargs):

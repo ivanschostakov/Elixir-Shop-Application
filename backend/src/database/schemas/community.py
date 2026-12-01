@@ -93,7 +93,7 @@ class CommunityTopicRead(BaseModel):
 
 
 class CommunityNotificationSettingsRead(BaseModel):
-    muted: bool = False
+    muted: bool = True
     muted_topic_ids: list[int] = Field(default_factory=list)
 
 

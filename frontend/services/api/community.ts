@@ -21,6 +21,10 @@ export function getCommunityTopics() {
     return apiGet<CommunityTopicList>(`${communityEndpoint}/topics`, undefined, readOptions)
 }
 
+export function getCommunityNotificationSettings() {
+    return apiGet<CommunityNotificationSettings>(`${communityEndpoint}/notifications`, undefined, readOptions)
+}
+
 export function setCommunityNotificationsMuted(muted: boolean, topicId?: number) {
     const path = topicId == null ? `${communityEndpoint}/notifications` : `${communityEndpoint}/topics/${topicId}/notifications`
     return apiPatch<CommunityNotificationSettings, { muted: boolean }>(path, { muted }, readOptions)

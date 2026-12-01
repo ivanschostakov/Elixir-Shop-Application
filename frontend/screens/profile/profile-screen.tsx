@@ -87,6 +87,25 @@ export default function ProfileScreen() {
                 </View>
             </Pressable>
 
+            <Pressable
+                accessibilityLabel={t("route.profileNotifications")}
+                accessibilityRole="button"
+                onPress={() => router.push(ROUTES.profileNotifications)}
+                style={({ pressed }) => [
+                    ProfileScreenStyles.historyCardButton,
+                    pressed && ProfileScreenStyles.historyCardButtonPressed,
+                ]}
+            >
+                <View style={ProfileScreenStyles.sectionCard}>
+                    <View style={ProfileScreenStyles.historyCardHeader}>
+                        <View style={ProfileScreenStyles.historyCardCopy}>
+                            <Text style={ProfileScreenStyles.historyCardTitle}>{t("route.profileNotifications")}</Text>
+                        </View>
+                        <Text accessible={false} style={ProfileScreenStyles.historyCardArrow}>{">"}</Text>
+                    </View>
+                </View>
+            </Pressable>
+
             <View style={ProfileScreenStyles.sectionCard}>
                 <Text style={ProfileScreenStyles.sectionTitle}>{t("profile.language")}</Text>
                 <Text style={ProfileScreenStyles.sectionDescription}>{t("profile.languageSubtitle")}</Text>
