@@ -9,10 +9,32 @@ accepts an unknown amount can receive `pending`, `amount_rubles: null` and
 A handoff for manual review does not confirm that amount or mark the order paid.
 A zero allowance alone is not evidence of a settled invoice.
 
-For a quoted settlement, the linked order and invoice IDs and the exact amoCRM
-cash-due field must match the verified MS documents. The reporting order budget
-may equal the verified gross or its whole-ruble truncation; the native deal
-budget is not authoritative. Neither is a substitute for cash due.
+For a quoted settlement the accounting order, invoice, and cash due must
+match. For orders already owned by the backend, the existing verification of
+the amoCRM cash-due field also applies. For an amgroup-owned order, the app
+publishes the verified figures to the linked deal asynchronously. The deal
+budget is a reporting field. Payment uses the amount verified in МойСклад.
+
+## Ownership and routing with amgroup
+
+`MOY_SKLAD_AMGROUP_CHECKOUT_ENABLED=true` selects this ownership for new app
+orders. The API and checkout workers must run the same release. The order
+snapshot fixes ownership at creation, so changing the flag applies to new
+orders and preserves the owner of work in progress.
+
+The application creates and verifies the order in МойСклад. It exports a new
+order with the integration marker cleared. amgroup creates the deal and writes
+the link back to the order. The app reads this link from the original order and
+checks the CRM account, pipeline, and document IDs before saving the deal ID.
+The QR can be issued while the deal is still being routed. Confirming transfer
+to a manager requires a verified deal and its acknowledgement.
+
+Map the МойСклад status «Новый заказ» to the neutral stage «Новый заказ» in
+amoCRM. Only that stage runs the sales-channel router. «Сайт» goes to «САЙТ»,
+iOS and Android to «Заказ с приложения», and Telegram to «ЗАКАЗ С ТГ».
+The routing rule must evaluate after the field is present. The dedicated
+zero-spend channel must reach the app stage as well. The app publishes the
+original platform from its checkout snapshot for orders with a known platform.
 
 ## One minute for mobile SBP
 
@@ -56,15 +78,17 @@ only from the verified gross to obtain cash due. For example, 690.00 and
 dedicated MS sales channel, not an existing platform analytics channel.
 Before setting it, the MS administrator must verify in a test company that
 all other invoice issuers and order/invoice repricing rules (including robots
-05/06 and the CRM widget) exclude that channel. Keep fulfillment, shipment
-and ordinary accounting enabled as appropriate. An app lock cannot fence an
-external issuer. No robot configuration is installed by this code.
+05/06) exclude that channel. If a widget action can change prices or issue
+invoices, verify its behavior on the same channel. Keep amgroup deal creation,
+fulfillment, shipment, and ordinary accounting enabled as appropriate. An app
+lock cannot fence an external issuer. Configure the robots in МойСклад before
+enabling this setting.
 
 ### Production channel: provisioned, not released (2026-11-28)
 
-The unused sales channel `elixir-app-direct-zero-v1` has MS ID
-`626728e1-eb42-11f1-0a80-1a2e0063fa86`. Its existence is not an
-activation signal. Leave the backend setting unset until the release check passes.
+The dedicated sales channel «Приложение — QR без списания МС» has MS ID
+`626728e1-eb42-11f1-0a80-1a2e0063fa86`. Leave the backend setting unset until
+the release check passes.
 
 * Robots 365 subscribes robot 05 to customer-order creation. Its entry guards
   check for no invoice, no processed-bonus flag and no shipment; they do not
@@ -75,9 +99,9 @@ activation signal. Leave the backend setting unset until the release check passe
   The displayed change-price and set-discount permissions are per user. Do
   not disable them for all users or disable deal creation as a substitute.
 * Require an explicit channel exclusion for invoice issuance and repricing.
-  Keep the app-created deal, the manager's access, the order reservation and
-  fulfillment updates intact. Confirm unchanged behavior on the ordinary channel.
-* Before activation, use a labeled test order with a linked deal, discounted
+  Keep deal creation, the manager's access, the order reservation and
+  fulfillment updates active. Confirm the ordinary-channel behavior.
+* Before activation, use a labeled test order that amgroup links, with discounted
   merchandise, nonzero delivery and zero requested MS debit. Process the MS
   create and update events and save the linked deal in the widget. Require
   evidence the events were handled or explicitly skipped, not simply queued

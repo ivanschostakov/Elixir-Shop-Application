@@ -36,6 +36,7 @@ from src.app.services.orders.creation import (
 from src.app.services.orders.automatic_checkout import commit_created_order
 from src.app.services.orders.creation.quote import verify_checkout_total
 from src.app.services.orders.crm import ensure_order_has_amocrm_lead
+from src.integrations.moysklad.amgroup import uses_amgroup
 from src.app.services.orders.fulfillment_payloads import normalize_address_for_cf
 from src.app.services.recommendations import record_purchase
 from src.app.services.security import hash_password
@@ -347,6 +348,7 @@ async def create_guest_order(session: AsyncSession, request: Request, payload: G
         resolved_benefits=None,
         catalog_sources={vid: (v.price, v.product) for vid, v in variants_by_id.items()},
         client_platform="ios" if is_ios_request(request.headers) else request.headers.get("X-App-Platform"),
+        automatic_checkout=payload.automatic_checkout,
     )
     delivery_string = _delivery_string(selected_delivery_service, normalize_address_for_cf(selected_delivery_payload.get("address")))
     order_code = await _generate_order_code(session)
@@ -415,7 +417,7 @@ async def create_guest_order(session: AsyncSession, request: Request, payload: G
     from src.app.services.orders.stock_reservations import reserve_order_stock
     await reserve_order_stock(session, order)
     for order_item in order_items: await record_purchase(session, user_id=user.id, product_id=order_item.product_id, quantity=order_item.quantity, commit=False)
-    if not payload.automatic_checkout:
+    if not payload.automatic_checkout and not uses_amgroup(order):
         await ensure_order_has_amocrm_lead(session, order, user=user)
     await commit_created_order(session, order, request if payload.automatic_checkout else None)
     await session.refresh(user)

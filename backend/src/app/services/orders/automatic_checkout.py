@@ -13,6 +13,7 @@ from src.database.crud import get_order_by_id
 from src.database.models import IntegrationRun
 from src.integrations.moysklad.order_sync import sync_order_to_moysklad
 from src.integrations.moysklad.app_invoice import owned_channel, direct_zero_checkout
+from src.integrations.moysklad.amgroup import uses_amgroup
 from src.integrations.moysklad.settlement_checkout import awaiting_quoted_invoice, order_settlement
 from . import payments
 from . import checkout_deadline, robot_handoff
@@ -139,8 +140,10 @@ async def checkout_response(db, order, request, *, submit=False, automatic=False
     if not run and not (automatic and (order.checkout_snapshot or {}).get("ms_checkout_version") == 2):
         return None
     if order.is_paid or order.payment_status in {"paid", "refunded", "canceled"} or order.is_canceled:
-        return {**payments._payment_status_payload(order), "can_retry": False,
-                **({"payment_status": "canceled"} if order.is_canceled and not order.is_paid else {})}
+        result = {**payments._payment_status_payload(order), "can_retry": False}
+        if order.is_canceled and not order.is_paid and order.payment_status != "refunded":
+            result["payment_status"] = "canceled"
+        return result
     snapshot = order.checkout_snapshot or {}
     if snapshot.get("manager_delivery"):
         from . import manager_delivery
@@ -304,7 +307,7 @@ async def _prepare_order(db, order, method, *, from_creation):
             raise payments.settlement_pending()
         if previous in {"error", "canceled"}:
             raise HTTPException(409, "Previous export requires reconciliation")
-    if not order.amocrm_lead_id:
+    if not order.amocrm_lead_id and not uses_amgroup(order):
         await payments.lock_checkout_order(db, order, method)
         verify_window()
         fenced = checkout_deadline.CLOCK in order.checkout_snapshot or "manager_order_handoff" in order.checkout_snapshot
@@ -363,12 +366,12 @@ async def complete_checkout(db, order_id, intent):
                 if (not order.is_canceled and order.payment_status != "refunded"
                         and not awaiting_quoted_invoice(order)
                         and (order.is_paid or order.payment_status == "paid")
-                        and order.amocrm_lead_id and payments.has_exported_reservation(order)):
+                        and (order.amocrm_lead_id or uses_amgroup(order)) and payments.has_exported_reservation(order)):
                     return {"order_id": order_id}
                 if order.is_canceled or order.is_paid or order.is_shipped or order.payment_status in {"paid", "refunded", "canceled"}:
                     return {"skipped": "superseded"}
                 if (method == order.payment_method == "sbp" and order.payment_invoice_id
-                        and order.amocrm_lead_id and payments.has_exported_reservation(order)
+                        and (order.amocrm_lead_id or uses_amgroup(order)) and payments.has_exported_reservation(order)
                         and intent.get("payment_submitted") and intent.get("submitted_invoice_id") == order.payment_invoice_id):
                     # A lost QR response can be recovered by reading the known invoice, never by issuing another.
                     receipt = await payments.get_payment_status_for_order(db, request=_worker_request(intent.get("ip")), order=order)
@@ -391,8 +394,10 @@ async def complete_checkout(db, order_id, intent):
             if "terms" in intent and _approved_terms(order) != intent["terms"]:
                 raise HTTPException(409, "Checkout terms have changed")
             request = _worker_request(intent.get("ip")) if method == "sbp" else None
-            if not order.amocrm_lead_id or not payments.has_exported_reservation(order):
-                raise HTTPException(503, "MoySklad order or CRM handoff not confirmed")
+            if not payments.has_exported_reservation(order):
+                raise HTTPException(503, "MoySklad order reservation not confirmed")
+            if not order.amocrm_lead_id and not uses_amgroup(order):
+                raise HTTPException(503, "amoCRM handoff not confirmed")
             if explicit_manager:
                 primary = await checkout_deadline.intent_row(db, order_id)
                 if not primary or primary.input_json.get("terms") != _approved_terms(order):

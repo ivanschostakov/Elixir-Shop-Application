@@ -13,6 +13,7 @@ from src.app.services.orders import automatic_checkout as auto, checkout_deadlin
 from src.database import SessionLocal
 from src.database.crud import get_order_by_id
 from src.database.models import AdminAlert, IntegrationRun, Order
+from src.integrations.amocrm.constants import AMGROUP_NEW_ORDER_STATUS_ID, CF, PIPELINE_ID, STATUS_IDS
 from test_automatic_checkout_db import checkout, guest_email, registered_user, stub_amocrm, variant_factory, _due, _run
 from test_orders_api import _get_order, sync_engine
 
@@ -54,6 +55,26 @@ def test_clock_from_ingress_and_duplicate_stage_is_inert(client, checkout, monke
     client.portal.call(repeat)
     assert _get_order(oid).checkout_snapshot[deadline.CLOCK] == deadline.freeze(received)
     assert watch(oid).next_attempt_at == cutoff(oid)
+
+
+def test_manager_delivery_waits_for_amgroup_routing(client, monkeypatch):
+    order = SimpleNamespace(amocrm_lead_id=123, moysklad_customerorder_id="test-order-id",
+                            checkout_snapshot={"crm_order_owner": "amgroup"})
+    lead = {"id": 123, "pipeline_id": PIPELINE_ID, "status_id": AMGROUP_NEW_ORDER_STATUS_ID,
+            "custom_fields_values": [{"field_id": CF["ms_order_id"], "values": [{"value": "test-order-id"}]}]}
+    crm = manager_delivery.crm.amocrm_client
+    monkeypatch.setattr(crm, "get_lead", AsyncMock(return_value=lead))
+    update = AsyncMock()
+    monkeypatch.setattr(crm, "update_lead_order_fields", update)
+    with pytest.raises(HTTPException) as exc:
+        client.portal.call(manager_delivery._ack_existing, order, "selected_manager")
+    assert exc.value.status_code == 503
+    update.assert_not_awaited()
+
+    lead["status_id"] = STATUS_IDS["main"]
+    lead["_embedded"] = {"tags": [{"name": manager_delivery.TAGS["order_reconciliation"]}]}
+    client.portal.call(manager_delivery._ack_existing, order, "order_reconciliation")
+    update.assert_not_awaited()
 
 
 @pytest.mark.parametrize("primary_status", ["queued", "retrying", "running", "error"])

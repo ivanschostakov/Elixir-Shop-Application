@@ -89,7 +89,10 @@ def direct_zero_checkout(order):
     if "direct_zero_checkout" not in snapshot:
         return False
     terms = snapshot["direct_zero_checkout"]
-    if (not isinstance(terms, dict) or not eligible(snapshot) or terms["method"] != order.payment_method
+    handoff = snapshot.get("manager_delivery") or {}
+    method = (handoff.get("original_method") if handoff.get("state") == "confirmed"
+              and order.payment_method == "later" and order.payment_provider == "manager" else order.payment_method)
+    if (not isinstance(terms, dict) or not eligible(snapshot) or terms["method"] != method
             or terms["currency"] != order.currency or money(terms["cash_rubles"]) != money(order.grand_total)
             or snapshot.get("ms_checkout_version") != 2 or snapshot.get("order_export_version") != 1):
         raise HTTPException(409, "Frozen zero-spend checkout terms changed")

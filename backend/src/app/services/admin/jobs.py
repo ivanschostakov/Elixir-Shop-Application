@@ -433,6 +433,12 @@ async def _execute_operation(run_id: int) -> dict[str, Any]:
         target_type = run.target_type
         target_id = run.target_id
         input_json = run.input_json
+    if provider == "amocrm" and operation == "sync_amgroup_lead" and target_type == "order":
+        from src.app.services.orders.amgroup_checkout import sync_amgroup_lead
+        async with SessionLocal() as db:
+            order = await get_order_by_id(db, int(target_id))
+            return await sync_amgroup_lead(db, order) if order else {"skipped": "order_missing"}
+
     if provider == "app" and operation == "payment_effects":
         from src.app.services.orders.payment_effects import apply_payment_effects
         async with SessionLocal() as db:

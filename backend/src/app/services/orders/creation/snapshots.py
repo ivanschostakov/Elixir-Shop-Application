@@ -2,6 +2,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
+import config
 from fastapi import HTTPException
 from starlette import status
 from src.app.services.benefits.money import quantize_money
@@ -101,6 +102,8 @@ def _build_checkout_snapshot(draft: OrderDraft, *, payment_method: str, selected
         "commentary": draft.comment or "Не указан",
         "order_date": datetime.now(timezone.utc).isoformat(),
     }
+    if config.MOY_SKLAD_ORDER_SYNC_ENABLED and config.MOY_SKLAD_AMGROUP_CHECKOUT_ENABLED:
+        snapshot["crm_order_owner"] = "amgroup"
     benefits = snapshot["benefits"]
     if benefits.get("settlement_counterparty_id") and benefits.get("use_bonus_rubles"):
         quoted_cash = quantize_money(

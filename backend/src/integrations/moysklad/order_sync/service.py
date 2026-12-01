@@ -12,6 +12,7 @@ from src.database.models import IntegrationRun, Order, User
 from src.normalize import coerce_uuid
 from src.integrations.moysklad.client import get_moysklad_client
 from src.integrations.moysklad.app_invoice import direct_zero_checkout, owned_channel, verify_owned_document, verify_owned_order, zero_position_terms
+from src.integrations.moysklad.amgroup import uses_amgroup
 from src.integrations.moysklad.idempotency import build_counterparty_external_code, build_customerorder_external_code, build_sync_id
 from src.integrations.moysklad.schemas import MoySkladOrderSyncResult, MoySkladCounterpartySyncResult
 from src.integrations.moysklad.identity import CounterpartyReviewRequired
@@ -222,6 +223,9 @@ async def sync_order_to_moysklad(session: AsyncSession, *, order: Order, user: U
         raise
     if order.moysklad_customerorder_id != customerorder_result.customerorder_id:
         order.moysklad_customerorder_id = customerorder_result.customerorder_id
+        if uses_amgroup(order):
+            from src.app.services.orders.amgroup_checkout import queue_amgroup_sync
+            await queue_amgroup_sync(session, order, "exported")
         await session.flush()
         await session.commit()
     hold = (order.checkout_snapshot or {}).get("stock_reservation") or {}
@@ -338,12 +342,15 @@ async def sync_order_to_moysklad(session: AsyncSession, *, order: Order, user: U
         needs_commit = True
     if invoiceout_result is not None and order.moysklad_invoiceout_id != invoiceout_result.invoiceout_id:
         order.moysklad_invoiceout_id = invoiceout_result.invoiceout_id
+        if uses_amgroup(order):
+            from src.app.services.orders.amgroup_checkout import queue_amgroup_sync
+            await queue_amgroup_sync(session, order, f"invoice:{order.moysklad_invoiceout_id}")
         needs_commit = True
     if needs_commit:
         await session.flush()
         await session.commit()
 
-    if standard_export:
+    if standard_export and not uses_amgroup(order):
         from src.app.services.orders.crm import sync_moysklad_document_links
         await sync_moysklad_document_links(order, customerorder_name=customerorder_result.name,
                                             invoice_name=invoiceout_result.name if invoiceout_result else None)

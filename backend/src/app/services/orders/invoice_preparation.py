@@ -5,6 +5,7 @@ from fastapi import HTTPException
 from sqlalchemy.dialects.postgresql import insert
 
 from src.database.models import IntegrationRun
+from src.integrations.moysklad.amgroup import uses_amgroup
 from src.integrations.moysklad.settlement_checkout import order_settlement
 
 
@@ -73,8 +74,13 @@ async def prepare_robot_invoice(db, order):
                     or not state):
                 return {"skipped": "no_longer_waiting"}
             if state.get("status") == "confirmed":
-                from .crm import sync_settlement_amount_to_crm
-                await sync_settlement_amount_to_crm(db, order)
+                if uses_amgroup(order):
+                    from .amgroup_checkout import queue_amgroup_sync
+                    await queue_amgroup_sync(db, order, f"settlement:{order.moysklad_invoiceout_id}")
+                    await db.commit()
+                else:
+                    from .crm import sync_settlement_amount_to_crm
+                    await sync_settlement_amount_to_crm(db, order)
                 return {"skipped": "invoice_already_confirmed"}
             hold = (order.checkout_snapshot or {}).get("stock_reservation") or {}
             if hold.get("status") != "exported" or not order.moysklad_customerorder_id:

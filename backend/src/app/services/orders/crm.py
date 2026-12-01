@@ -14,7 +14,7 @@ from src.database.crud import get_order_by_id, update_order
 from src.database.models import Order, User
 from src.database.schemas import OrderUpdate
 from src.integrations.amocrm import get_amocrm_client
-from src.integrations.amocrm.constants import CF, CHECKOUT_CHANNEL_ENUMS, CHECKOUT_DELIVERY_ENUMS, CHECKOUT_PAYMENT_ENUMS
+from src.integrations.amocrm.constants import CF, CHECKOUT_CHANNEL_ENUMS, CHECKOUT_DELIVERY_ENUMS, CHECKOUT_PAYMENT_ENUMS, NEW_ORDER_STATUS_IDS
 from src.integrations.amocrm.schemas.common import AmoValue
 from src.integrations.moysklad.order_sync import MOY_SKLAD_INVOICEOUT_STATE_PAID, MOY_SKLAD_STATE_INVOICE_PAID, sync_moysklad_customerorder_state, sync_moysklad_invoiceout_state
 from src.app.services.referrals.paid_orders import sync_paid_order_referral_to_app_safe
@@ -25,6 +25,7 @@ from .fulfillment import create_delivery_for_order
 from .fulfillment_payloads import normalize_address_for_cf
 from src.integrations.moysklad.settlement_checkout import order_settlement
 from src.integrations.moysklad.app_invoice import direct_zero_checkout
+from src.integrations.moysklad.amgroup import uses_amgroup
 from src.integrations.moysklad.order_sync.attributes import customerorder_promo_code
 from src.integrations.moysklad.order_sync.positions import discount_explanation, has_catalog_markdown
 
@@ -364,6 +365,10 @@ async def sync_settlement_amount_to_crm(session: AsyncSession, order: Order) -> 
     await session.commit()
 
 async def ensure_order_has_amocrm_lead(session: AsyncSession, order: Order, *, user: User, single_send: bool = False) -> int:
+    if uses_amgroup(order):
+        if not order.amocrm_lead_id:
+            raise HTTPException(503, "Waiting for amgroup to link the MoySklad order")
+        return int(order.amocrm_lead_id)
     promo = customerorder_promo_code(order.checkout_snapshot or {})
     exported = bool(getattr(order, "moysklad_customerorder_id", None))
     if order.amocrm_lead_id:
@@ -475,6 +480,16 @@ async def _move_lead_to_pending_payment(session: AsyncSession, order: Order, *, 
             order.checkout_snapshot = {**snapshot, "sbp_ready_invoice_id": str(qr_invoice_id)}
             qr_changed = True
     pending_status_id = amocrm_client.STATUS_IDS.get("pending_payment")
+    if uses_amgroup(order):
+        if qr_changed:
+            from .amgroup_checkout import queue_amgroup_sync
+            await queue_amgroup_sync(session, order, f"qr:{qr_invoice_id}")
+            if pending_status_id is not None and order.status in {
+                amocrm_client.STATUS_WORDS.get(stage) for stage in NEW_ORDER_STATUS_IDS
+            }:
+                order.status = amocrm_client.STATUS_WORDS[pending_status_id]
+            await session.commit()
+        return order
     if not order.amocrm_lead_id or pending_status_id is None:
         if qr_changed: await session.commit()
         return order
@@ -527,7 +542,7 @@ async def apply_amocrm_status_update(session: AsyncSession, *, order: Order, sta
     if order.payment_status == "refunded" and status_id in amocrm_client.PAID_STATUS_IDS:
         return order
     direct = direct_zero_checkout(order)
-    if direct and order.payment_method == "sbp" and not order.is_paid and status_id in amocrm_client.PAID_STATUS_IDS:
+    if (direct or uses_amgroup(order)) and order.payment_method == "sbp" and not order.is_paid and status_id in amocrm_client.PAID_STATUS_IDS:
         # Only the verified gateway receipt may trigger paid/fulfillment effects for a QR.
         return order
     previous_status = order.status

@@ -4,11 +4,15 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from src.database.models import IntegrationRun
 from src.integrations.moysklad.app_invoice import direct_zero_checkout
+from src.integrations.moysklad.amgroup import uses_amgroup
 
 async def queue_payment_effects(db, order):
     if order.payment_status not in {"paid", "refunded", "canceled", "error", "hold", "partial"}:
         return None
     key = "payment-effects:" + sha256(f"{order.id}:{order.payment_invoice_id}:{order.payment_status}".encode()).hexdigest()
+    if uses_amgroup(order):
+        from .amgroup_checkout import queue_amgroup_sync
+        await queue_amgroup_sync(db, order, key)
     await db.execute(insert(IntegrationRun).values(provider="app", operation="payment_effects",
         target_type="order", target_id=str(order.id), status="queued", attempts=0, max_attempts=12,
         next_attempt_at=datetime.now(timezone.utc), idempotency_key=key,
@@ -34,7 +38,8 @@ async def apply_payment_effects(db, order, expected):
         return {"skipped": "superseded"}
     from .crm import _move_lead_to_payment_result_status
     from src.integrations.moysklad.order_sync import sync_moysklad_customerorder_state, sync_moysklad_invoiceout_state, MOY_SKLAD_STATE_INVOICE_PAID, MOY_SKLAD_INVOICEOUT_STATE_PAID
-    await _move_lead_to_payment_result_status(db, order, payment_status=order.payment_status)
+    if not uses_amgroup(order):
+        await _move_lead_to_payment_result_status(db, order, payment_status=order.payment_status)
     await db.execute(select(Order.id).where(Order.id == order.id).with_for_update())
     await db.refresh(order)
     if order.payment_status != expected.get("payment_status") or order.payment_invoice_id != expected.get("invoice_id"):

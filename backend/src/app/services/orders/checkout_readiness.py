@@ -5,6 +5,7 @@ import uuid
 import config
 from src.database.models.orders.history import get_order_status_code
 from src.integrations.moysklad.app_invoice import direct_zero_checkout
+from src.integrations.moysklad.amgroup import uses_amgroup
 from src.integrations.moysklad.settlement_checkout import awaiting_quoted_invoice, order_settlement
 from .robot_handoff import confirmed_handoff
 from .stock_reservations import has_exported_reservation
@@ -19,7 +20,8 @@ def checkout_preparing(order) -> bool:
         return False
     if manager_delivery_accepted(order):
         return False
-    if not order.amocrm_lead_id or not order.moysklad_customerorder_id:
+    if not order.moysklad_customerorder_id or (not order.amocrm_lead_id and (
+            not uses_amgroup(order) or order.payment_method == "later")):
         return True
     if confirmed_handoff(order):
         return False

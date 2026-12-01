@@ -8,8 +8,9 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from src.database.models import Order
-from src.integrations.amocrm.constants import CF, CHECKOUT_PAYMENT_ENUMS, NEW_ORDER_STATUS_IDS, STATUS_IDS
+from src.integrations.amocrm.constants import AMGROUP_NEW_ORDER_STATUS_ID, CF, CHECKOUT_PAYMENT_ENUMS, NEW_ORDER_STATUS_IDS, STATUS_IDS
 from src.integrations.amocrm.schemas.common import AmoValue
+from src.integrations.moysklad.amgroup import uses_amgroup
 from src.integrations.moysklad.settlement_checkout import entity_id, money, order_settlement, verify_ruble_currency
 from src.normalize import coerce_uuid
 from . import crm
@@ -99,15 +100,21 @@ async def _ack_existing(order, reason):
     change_method = reason in {"selected_manager", "qr_timeout"}
     async def read():
         lead = await crm.amocrm_client.get_lead(lead_id)
-        if (not lead or str(lead.get("id")) != str(lead_id) or lead.get("is_deleted")
-                or lead.get("status_id") not in NEW_ORDER_STATUS_IDS | {STATUS_IDS["waiting_response"],
-                                                                      STATUS_IDS["pending_payment"]}):
+        if not lead or str(lead.get("id")) != str(lead_id) or lead.get("is_deleted"):
+            raise HTTPException(409, "CRM deal no longer open for manager delivery")
+        stage = lead.get("status_id")
+        if stage not in NEW_ORDER_STATUS_IDS | {STATUS_IDS["waiting_response"], STATUS_IDS["pending_payment"]}:
+            if (uses_amgroup(order) and stage == AMGROUP_NEW_ORDER_STATUS_ID
+                    and lead.get("pipeline_id") == crm.amocrm_client.PIPELINE_ID):
+                raise HTTPException(503, "Waiting for amoCRM sales-channel routing after amgroup export")
             raise HTTPException(409, "CRM deal no longer open for manager delivery")
         fields = {f["field_id"]: f.get("values") or [] for f in lead.get("custom_fields_values") or []}
         linked = [str(v.get("value")) for v in fields.get(CF["ms_order_id"], []) if v.get("value")]
         if linked and linked != [str(order.moysklad_customerorder_id)]:
             raise HTTPException(409, "Manager deal linked to a different MoySklad order")
         if not linked:
+            if uses_amgroup(order):
+                raise HTTPException(503, "Waiting for the amgroup deal document link")
             if reason in {"selected_manager", "qr_timeout"}:
                 raise _UnlinkedDeal()
             found = await crm.amocrm_client.find_lead_by_order_number(order.order_number)
@@ -142,6 +149,8 @@ async def ensure_delivery(db, order, *, original_method, reconcile_payment=False
         order.checkout_snapshot = {**order.checkout_snapshot, KEY: r}
     await db.commit()
     if not order.amocrm_lead_id:
+        if uses_amgroup(order):
+            raise HTTPException(503, "Waiting for amgroup to link the MoySklad order")
         await crm.ensure_order_has_amocrm_lead(db, order, user=order.user, single_send=True)
         await db.commit()
     try:

@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from src.database.models import OrderBenefitApplication, User
 from src.integrations.moysklad.app_invoice import direct_zero_checkout, verify_owned_order
+from src.integrations.moysklad.amgroup import uses_amgroup
 from src.integrations.moysklad.settlement_checkout import entity_id, money, SOURCE_KIND
 from .payment_attempt import PaymentDocuments, settlement_pending
 from .payment_rejection import PaymentRejected
@@ -12,7 +13,7 @@ from .stock_reservations import require_exported_reservation, verify_remote_rese
 
 
 async def verify_zero_order(db, order):
-    if not direct_zero_checkout(order) or not order.amocrm_lead_id:
+    if not direct_zero_checkout(order) or not (order.amocrm_lead_id or uses_amgroup(order)):
         raise PaymentRejected("zero_order_unverified", "Zero-spend checkout has no verified handoff")
     require_exported_reservation(order)
     documents = PaymentDocuments(with_stock=True)

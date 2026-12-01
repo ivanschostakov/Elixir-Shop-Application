@@ -13,6 +13,7 @@ from starlette.responses import JSONResponse, PlainTextResponse
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.app.services.orders import apply_amocrm_status_update, reconcile_sbp_payment
+from src.app.services.orders.amgroup_checkout import AMGROUP_ROUTING_STAGES, lock_amgroup_deal
 from src.app.services.rate_limit import enforce_rate_limit
 from src.app.services.telegram_updates import process_telegram_update
 from src.database import get_db
@@ -24,6 +25,7 @@ from fastapi import HTTPException
 from src.database.schemas import OrderUpdate
 from src.integrations.amocrm import get_amocrm_client
 from src.integrations.intellectmoney import get_intellectmoney_client
+from src.integrations.moysklad.amgroup import uses_amgroup
 
 from .service import _amocrm_payload_int, _amocrm_webhook_verified, _coerce_amocrm_int, _first_payload_value, _header_value, _parse_intellectmoney_payload, _request_client_ip
 from .service import AMO_LINK_WINDOW, amocrm_event_time, amocrm_title_code, amocrm_transition_concern, amocrm_website_order
@@ -118,10 +120,19 @@ async def _apply_amocrm_event(db, payload, received_at):
             if order is None:
                 raise _AwaitingAmoOrder(lead_id, public_code)
 
-    # Read current CRM state *after* taking the same order lock used by the
-    # status writer. Two overlapping callbacks cannot apply snapshots in reverse.
-    await db.refresh(order, with_for_update=True)
-    lead = await _current_amo_lead(lead_id)
+    if uses_amgroup(order):
+        if order.amocrm_lead_id is None:
+            raise _AwaitingAmoOrder(lead_id, order.order_code)
+        if status_id in AMGROUP_ROUTING_STAGES:
+            return {"ok": True, "ignored": "amgroup_routing"}
+        # Serialize CRM readers and writers without locking the checkout during CRM I/O.
+        await lock_amgroup_deal(db, lead_id)
+        lead = await _current_amo_lead(lead_id)
+        await db.refresh(order, with_for_update=True)
+    else:
+        # Legacy writers serialize using the existing order lock.
+        await db.refresh(order, with_for_update=True)
+        lead = await _current_amo_lead(lead_id)
     if lead["pipeline_id"] != amocrm_client.PIPELINE_ID:
         return {"ok": True, "ignored": "pipeline mismatch"}
     if order.amocrm_lead_id != lead_id and (

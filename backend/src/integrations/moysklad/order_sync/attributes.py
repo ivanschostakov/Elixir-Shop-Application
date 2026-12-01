@@ -5,6 +5,7 @@ from src.database.models import Order
 from src.normalize import coerce_uuid, extract_dict, lower_optional_str, ms_referrer_code, optional_str
 from src.integrations.moysklad.client import MoySkladClient
 from src.integrations.moysklad.client.common import CUSTOMER_ORDER_ATTR_IDS
+from src.integrations.moysklad.amgroup import uses_amgroup
 from src.integrations.moysklad.idempotency import build_customerorder_external_code
 from src.integrations.moysklad.settlement_checkout import order_bonus_consent
 from .common import MOY_SKLAD_DEFAULT_DELIVERY_METHOD_NAMES, MOY_SKLAD_PAYMENT_INTELLECT, MOY_SKLAD_PAYMENT_LATER, MOY_SKLAD_REQUIRED_STORE_NAME, MOY_SKLAD_STATE_NEW_ORDER
@@ -92,12 +93,10 @@ def _moysklad_attr_values(order: Order) -> dict[str, Any]:
     snapshot = extract_dict(order.checkout_snapshot)
     data = _moysklad_order_data(order)
     raw_values = extract_dict(data.get("attributes"))
-    # The MoySklad↔amoCRM widget treats false as a new unlinked order and creates
-    # a second amoCRM lead. The app has already created and linked its lead, so
-    # mark the order as widget-linked before it reaches MoySklad.
+    # Keep the original owner for in-flight orders created before the cutover.
     values: dict[str, Any] = {
         "delivery_cost": optional_str(raw_values.get("delivery_cost")) or _delivery_cost_value(order),
-        "created_by_widget": True,
+        "created_by_widget": not uses_amgroup(order) or bool(order.amocrm_lead_id),
     }
     settlement = snapshot.get("settlement_payment") or {}
     automatic = settlement.get("mode") == "automatic"
@@ -110,7 +109,9 @@ def _moysklad_attr_values(order: Order) -> dict[str, Any]:
 
     promo_code = customerorder_promo_code(snapshot)
     if promo_code: values["promo_code"] = promo_code
-    deal_link = _amocrm_lead_link(order) or optional_str(raw_values.get("deal_link")) or optional_str(data.get("deal_link"))
+    deal_link = _amocrm_lead_link(order)
+    if not uses_amgroup(order):
+        deal_link = deal_link or optional_str(raw_values.get("deal_link")) or optional_str(data.get("deal_link"))
     if deal_link: values["deal_link"] = deal_link
     for key in ("client_waybill_link", "tracking_number", "site_order_link", "delivery_tracking"):
         value = optional_str(raw_values.get(key)) or optional_str(data.get(key))

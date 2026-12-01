@@ -47,14 +47,16 @@ def snapshot(draft, buyer, method, resolved):
         selected_delivery_payload={}, resolved_benefits=resolved, linked_buyer_id=buyer, catalog_sources=catalog_sources)
 
 
-@pytest.mark.parametrize("case", ["no_channel", "guest", "missing_spend", "missing_points", "no_cash",
+@pytest.mark.parametrize("case", ["no_channel", "guest", "guest_amgroup", "missing_spend", "missing_points", "no_cash",
                                    "unknown_wallet", "positive_wallet", "positive_spend", "conflicting_application"])
 def test_no_inferred_zero(monkeypatch, case, draft):
     buyer = UUID(int=2)
     monkeypatch.setattr(config, "MOY_SKLAD_APP_INVOICE_CHANNEL_ID", None if case == "no_channel" else str(UUID(int=10)))
     data = benefits(buyer, case not in {"missing_spend", "missing_points"})
-    if case == "guest":
+    if case in {"guest", "guest_amgroup"}:
         data = None
+        monkeypatch.setattr(config, "MOY_SKLAD_AMGROUP_CHECKOUT_ENABLED", case == "guest_amgroup")
+        monkeypatch.setattr(config, "MOY_SKLAD_ORDER_SYNC_ENABLED", True)
     elif case in {"missing_spend", "missing_points", "unknown_wallet", "no_cash"}:
         del data[{"missing_spend": "bonus_applied_rubles", "missing_points": "bonus_applied_points",
                   "unknown_wallet": "settlement_balance_rubles", "no_cash": "cash_total"}[case]]
@@ -66,6 +68,8 @@ def test_no_inferred_zero(monkeypatch, case, draft):
         data["stacked_discount_options"][-1]["applied_discount_amount"] = 1
     result = snapshot(draft, buyer, "sbp", data)
     assert "direct_zero_checkout" not in result
+    if case == "guest_amgroup":
+        assert result["crm_order_owner"] == "amgroup"
     if case == "unknown_wallet":
         assert result["benefits"]["settlement_balance_rubles"] is None
 

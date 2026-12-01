@@ -4,6 +4,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from src.database.models import IntegrationRun, Order, User
 from src.database.models.orders.history import STATUS_LABELS_BY_CODE
+from src.integrations.moysklad.amgroup import uses_amgroup
 from src.integrations.moysklad.settlement_checkout import awaiting_quoted_invoice
 from .robot_handoff import confirmed_handoff
 from .checkout_deadline import CLOCK, WATCH
@@ -63,7 +64,9 @@ def public_issue(run, order=None):
                 message += " Не удалось получить страну для заказа."
         else:
             code, message = "RATE_LIMIT", "Сервис оформления временно ограничил число запросов (429)."
-    elif "контакт" in error or "amocrm" in error or "амосрм" in error:
+    elif ("moysklad" in error or "мойсклад" in error) and ("карточк" in error or "counterparty" in error):
+        code, message = "MS_EXPORT", "Нужно сверить карточку покупателя в МойСкладе."
+    elif "amgroup" in error or "контакт" in error or "amocrm" in error or "амосрм" in error:
         code, message = "CRM_CONTACT", "Не удалось подтвердить данные сделки в amoCRM."
         if "неоднознач" in error:
             message = "В amoCRM найдено несколько подходящих контактов покупателя."
@@ -83,7 +86,7 @@ def public_issue(run, order=None):
         code, message = "TIMEOUT", "Сервис оформления не ответил вовремя."
     elif "worker" in error or "deadline" in error:
         code, message = "CHECKOUT_TIMEOUT", "Обработчик не успел завершить оформление."
-    elif order is not None and not order.amocrm_lead_id:
+    elif order is not None and not order.amocrm_lead_id and not uses_amgroup(order):
         code, message = "CRM_CONTACT", "Не удалось подтвердить создание сделки в amoCRM."
     elif order is not None and not order.moysklad_customerorder_id:
         code, message = "MS_EXPORT", "Не удалось подтвердить создание заказа в МойСкладе."

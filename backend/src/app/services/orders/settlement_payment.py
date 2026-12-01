@@ -17,6 +17,7 @@ from src.database import engine
 from src.database.models import Order, OrderBenefitApplication, User
 from src.integrations.moysklad.client import get_moysklad_client
 from src.integrations.moysklad.app_invoice import owned_channel, verify_owned_document, verify_owned_order
+from src.integrations.moysklad.amgroup import uses_amgroup
 from src.integrations.moysklad.client.utils import moysklad_retry_after_seconds
 from src.integrations.moysklad.settlement_checkout import (
     INVOICE_PROCESSED_ATTRIBUTE, SOURCE_KIND, SettlementInvoice, SettlementNotReady, RobotNotCalculated, attributes,
@@ -337,8 +338,13 @@ async def prepare_settlement_payment(session, *, order):
         return
     try:
         await confirm_settlement_invoice(session, order=order)
-        from .crm import sync_settlement_amount_to_crm
-        await sync_settlement_amount_to_crm(session, order)
+        if uses_amgroup(order):
+            from .amgroup_checkout import queue_amgroup_sync
+            await queue_amgroup_sync(session, order, f"settlement:{order.moysklad_invoiceout_id}")
+            await session.commit()
+        else:
+            from .crm import sync_settlement_amount_to_crm
+            await sync_settlement_amount_to_crm(session, order)
     except RobotNotCalculated as exc:
         raise RobotInvoicePending() from exc
     except SettlementNotReady as exc:

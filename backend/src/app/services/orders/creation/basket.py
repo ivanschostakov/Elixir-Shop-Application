@@ -22,6 +22,7 @@ from src.app.services.orders.recipients import is_profile_recipient
 from src.app.services.orders.automatic_checkout import commit_created_order
 from src.app.services.orders.creation.quote import verify_checkout_total
 from src.app.services.orders.crm import ensure_order_has_amocrm_lead
+from src.integrations.moysklad.amgroup import uses_amgroup
 from src.app.services.orders.fulfillment_payloads import normalize_address_for_cf
 from src.app.services.orders.settlement_payment import serialized_settlement_checkout
 from .helpers import _generate_order_code, _get_or_create_self_recipient
@@ -116,7 +117,7 @@ async def create_order_from_basket_for_user(session: AsyncSession, *, user: User
     from src.app.services.orders.stock_reservations import reserve_order_stock
     await reserve_order_stock(session, order)
     for item, _, _ in order_item_rows: await record_purchase(session, user_id=user_id, product_id=item.product_id, quantity=item.quantity, commit=False)
-    if checkout_request is None and recovery_key is None:
+    if checkout_request is None and recovery_key is None and not uses_amgroup(order):
         await ensure_order_has_amocrm_lead(session, order, user=user)
     await session.execute(delete(BasketItem).where(BasketItem.basket_id == basket.id))
     basket.delivery_address_id = None
@@ -131,7 +132,7 @@ async def create_order_from_basket_for_user(session: AsyncSession, *, user: User
     if created_order is None: raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load created order")
     if checkout_request is not None:
         return created_order
-    if recovery_key is not None:
+    if recovery_key is not None and not uses_amgroup(created_order):
         # Commit identity before the first irreversible external operation.
         await ensure_order_has_amocrm_lead(session, created_order, user=user)
         await session.commit()

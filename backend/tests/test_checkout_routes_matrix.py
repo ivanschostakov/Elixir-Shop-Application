@@ -3,6 +3,7 @@ from collections import Counter, OrderedDict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -14,7 +15,8 @@ import config
 from src.app.services.admin import jobs
 from src.app.services.orders import payment_attempt
 from src.database.models import IntegrationRun, LoyaltyBonusCredit, Order, OrderBenefitApplication, User, Variant
-from src.integrations.amocrm.constants import CF
+from src.integrations.amocrm.constants import CF, STATUS_IDS, STATUS_WORDS
+from src.integrations.moysklad.client.common import CUSTOMER_ORDER_ATTR_IDS
 from test_checkout_routes_matrix_providers import Accounting, install_providers, readback_lines
 from test_orders_api import _create_ready_draft, _get_order, registered_user, stub_amocrm, sync_engine, variant_factory
 
@@ -280,6 +282,106 @@ def test_checkout_routes_matrix(client, submit, referral, spend, welcome, method
                 OrderBenefitApplication.source_kind == "moysklad_settlement")).one()
             assert balance.status == "applied" and not balance.external_reference
             assert Decimal(balance.calculation_snapshot["exact_balance_rubles"]) == 0
+
+
+@pytest.mark.parametrize("spend", [Decimal("0"), SPEND], ids=["zero", "positive"])
+def test_amgroup_sbp_does_not_wait_for_crm(client, submit, monkeypatch, advance_payment_wait, spend):
+    monkeypatch.setattr(config, "MOY_SKLAD_AMGROUP_CHECKOUT_ENABLED", True)
+    c = submit(True, spend, True, "sbp", delayed=True)
+    run = job(c.oid)
+    client.portal.call(jobs.execute_integration_run, run.id)
+    order = _get_order(c.oid)
+    assert order.moysklad_customerorder_id == c.accounting.oid
+    assert order.amocrm_lead_id is None
+    assert order.checkout_snapshot["client_platform"] == "android"
+    attributes = {row["meta"]["href"].rsplit("/", 1)[-1]: row["value"] for row in c.accounting.order["attributes"]}
+    assert attributes[CUSTOMER_ORDER_ATTR_IDS["created_by_widget"]] is False
+    assert CUSTOMER_ORDER_ATTR_IDS["deal_link"] not in attributes
+
+    if spend:
+        waiting = job(c.oid)
+        assert waiting.status == "retrying", waiting.error
+        c.remote.invoice.assert_not_awaited()
+        c.remote.sbp.assert_not_awaited()
+        assert c.accounting.invoice is None and order.moysklad_invoiceout_id is None
+        c.accounting.publish_robot_invoice()
+        advance_payment_wait(c.oid, "sbp")
+        run_now(client, waiting)
+
+    finished = job(c.oid)
+    assert finished.status == "success", finished.error
+    status = replay(client, c)
+    assert status["qr_url"] == c.remote.qr_url
+    assert Decimal(str(status["amount_rubles"])) == c.cash
+    assert _get_order(c.oid).moysklad_invoiceout_id == (c.accounting.iid if spend else None)
+    assert c.accounting.writes == {("POST", "/entity/customerorder"): 1}
+    c.remote.invoice.assert_awaited_once()
+    c.remote.sbp.assert_awaited_once()
+    c.remote.create_lead.assert_not_awaited()
+    c.remote.get_lead.assert_not_awaited()
+    c.remote.patch_fields.assert_not_awaited()
+
+
+def test_amgroup_manager_waits_for_link_without_issuing_payment(client, submit, monkeypatch):
+    monkeypatch.setattr(config, "MOY_SKLAD_AMGROUP_CHECKOUT_ENABLED", True)
+    c = submit(False, Decimal("0"), False, "later")
+    run = job(c.oid)
+    client.portal.call(jobs.execute_integration_run, run.id)
+
+    waiting = job(c.oid)
+    assert waiting.status == "retrying", waiting.error
+    order = _get_order(c.oid)
+    assert order.moysklad_customerorder_id == c.accounting.oid
+    assert order.amocrm_lead_id is None and order.payment_provider is None
+    status = replay(client, c)
+    assert status["checkout_progress"] == "processing"
+    assert not status.get("invoice_id") and not status.get("qr_url")
+    assert c.accounting.writes == {("POST", "/entity/customerorder"): 1}
+    c.remote.create_lead.assert_not_awaited()
+    c.remote.invoice.assert_not_awaited()
+    c.remote.sbp.assert_not_awaited()
+
+
+@pytest.mark.parametrize("code,initial,expected,payment_status", [
+    (5, None, "paid", "paid"),
+    (4, None, "canceled", "canceled"),
+    (8, None, "refund_declined", "refunded"),
+    (8, "packaged", "packaged", "refunded"),
+    (5, "canceled", "canceled", "paid"),
+], ids=["paid", "canceled", "refunded", "refund-after-packing", "paid-after-cancel"])
+def test_amgroup_bank_result_is_visible_before_crm(client, submit, monkeypatch, code, initial, expected, payment_status):
+    from src.app.modules.webhooks import router
+
+    monkeypatch.setattr(config, "MOY_SKLAD_AMGROUP_CHECKOUT_ENABLED", True)
+    monkeypatch.setattr(router.intellectmoney, "shop_id", "matrix-shop")
+    monkeypatch.setattr(router.intellectmoney, "verify_webhook_hash", lambda payload: True)
+    monkeypatch.setattr("src.integrations.moysklad.order_sync.sync_moysklad_customerorder_state", AsyncMock())
+    c = submit(False, Decimal("0"), False, "sbp")
+    client.portal.call(jobs.execute_integration_run, job(c.oid).id)
+    assert job(c.oid).status == "success"
+    if initial:
+        with Session(sync_engine) as db:
+            order = db.get(Order, c.oid)
+            order.status = STATUS_WORDS[STATUS_IDS[initial]]
+            if initial == "canceled":
+                order.is_canceled, order.is_active = True, False
+            db.commit()
+
+    order = _get_order(c.oid)
+    result = client.post("/api/v1/webhooks/intellectmoney", data={
+        "EshopId": "matrix-shop", "OrderId": order.order_number, "PaymentId": order.payment_invoice_id,
+        "RecipientAmount": str(c.cash), "RecipientCurrency": "RUB", "PaymentStatus": str(code),
+    })
+    assert result.status_code == 200 and result.text == "OK", result.text
+    details = client.get(f"{URL}/{c.oid}", headers=c.headers)
+    assert details.json()["status_code"] == expected, details.text
+    assert _get_order(c.oid).amocrm_lead_id is None
+    params = {"order_id": c.oid, "automatic_checkout": True, "check_invoice": True}
+    payment = client.get("/api/v1/payments/status", headers=c.headers, params=params)
+    assert payment.json()["payment_status"] == payment_status, payment.text
+    c.remote.create_lead.assert_not_awaited()
+    c.remote.get_lead.assert_not_awaited()
+    c.remote.patch_fields.assert_not_awaited()
 
 
 @pytest.mark.parametrize("referral", [False, True], ids=["cumulative", "referral"])

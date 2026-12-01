@@ -21,11 +21,12 @@ from src.app.services.customer_intelligence import record_customer_event_safe
 from src.app.services.benefits.redemption import reverse_order_bonus_safe
 from src.database.crud import update_order
 from src.database.models import Order, User
+from src.database.models.orders.history import get_order_status_code
 from src.database.schemas import OrderUpdate
 from src.integrations.intellectmoney import IntellectMoneyError, get_intellectmoney_client
 from src.integrations.moysklad.order_sync import MOY_SKLAD_INVOICEOUT_STATE_PAID, MOY_SKLAD_STATE_INVOICE_PAID, MOY_SKLAD_STATE_INVOICE_SENT, sync_moysklad_customerorder_state, sync_moysklad_invoiceout_state
 
-from .crm import _move_lead_to_payment_result_status, _move_lead_to_pending_payment
+from .crm import _move_lead_to_pending_payment, _order_state_patch_for_amocrm_status, _payment_status_to_amocrm_status_id
 from . import checkout_deadline
 from src.app.services.referrals.paid_orders import sync_paid_order_referral_to_app_safe
 from .payment_qr_storage import build_order_payment_qr_url, find_order_payment_qr_path, save_order_payment_qr
@@ -36,6 +37,7 @@ from .settlement_payment import (
 )
 from .stock_reservations import has_exported_reservation, require_exported_reservation, verify_remote_reservation
 from src.integrations.moysklad.app_invoice import direct_zero_checkout, owned_channel
+from src.integrations.moysklad.amgroup import uses_amgroup
 from .zero_checkout import finalize_zero_application, verify_zero_order
 from src.integrations.moysklad.settlement_checkout import awaiting_quoted_invoice, money, order_settlement
 
@@ -242,6 +244,14 @@ async def reconcile_sbp_payment(session: AsyncSession, order: Order, *, payment_
         patch["payment_status"] = payment_status
         error_text = _payment_error_text(payment_status, payment_step)
         if error_text: patch["payment_error"] = error_text
+
+    if uses_amgroup(order) and payment_status in {"paid", "canceled", "refunded"}:
+        stage = get_order_status_code(order)
+        advanced = order.is_shipped or stage in {"packaged", "sent", "delivered", "completed"}
+        late_payment = payment_status == "paid" and (order.is_canceled or not order.is_active or stage == "canceled")
+        if not advanced and not late_payment:
+            local_state = _order_state_patch_for_amocrm_status(_payment_status_to_amocrm_status_id(payment_status))
+            patch.update({key: local_state[key] for key in ("status", "is_canceled", "is_active")})
 
     updated_order = await update_order(session, order, OrderUpdate(**patch), commit=False)
     from .payment_effects import queue_payment_effects, try_payment_effects
@@ -547,7 +557,7 @@ async def lock_checkout_order(session, order, method):
 
 
 def _verified_terms(order):
-    return (order.grand_total, order.currency, order.amocrm_lead_id, order.moysklad_customerorder_id,
+    return (order.grand_total, order.currency, None if uses_amgroup(order) else order.amocrm_lead_id, order.moysklad_customerorder_id,
             order.moysklad_invoiceout_id, order.checkout_snapshot)
 
 
@@ -783,7 +793,8 @@ async def get_payment_status_for_order(session: AsyncSession, *, request: Reques
     if (manager_delivery.receipt(order) and not order.is_paid and not order.is_canceled
             and order.payment_status not in {"paid", "canceled", "refunded"}):
         return manager_delivery.response(order)
-    if check_invoice and order.is_canceled and not order.is_paid:
+    if (check_invoice and order.is_canceled and not order.is_paid
+            and not (uses_amgroup(order) and order.payment_status == "refunded")):
         return {**_payment_status_payload(order), "payment_status": "canceled", "can_retry": False}
     if (check_invoice and not order.is_paid and not order.payment_invoice_id
             and order.payment_status in {"draft", "pending"}):
