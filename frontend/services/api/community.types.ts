@@ -53,7 +53,6 @@ export type CommunityMessage = {
     delivery_status: CommunityDeliveryStatus
     is_edited: boolean
     is_deleted: boolean
-    can_react?: boolean
     can_edit: boolean
     can_delete: boolean
     edited_at: string | null

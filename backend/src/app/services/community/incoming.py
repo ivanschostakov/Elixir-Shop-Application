@@ -58,12 +58,12 @@ async def _set_silent_reactions(
         db, kind="user", telegram_peer_id=sender_id, full_name=_message_full_name(sender),
         refresh_avatar=False,
     )
-    disabled = option != "off"
-    author.app_reactions_disabled = disabled
+    silent = option != "off"
+    author.silent_app_reactions = silent
     await db.commit()
     data = {
         "chat_id": TELEGRAM_COMMUNITY_CHAT_ID,
-        "text": SILENT_REACTIONS_REPLIES[disabled],
+        "text": SILENT_REACTIONS_REPLIES[silent],
         "reply_parameters": {"message_id": int(message["message_id"])},
         "disable_notification": True,
     }
@@ -74,7 +74,7 @@ async def _set_silent_reactions(
         await client.call("sendMessage", data=data)
     except (TelegramBotAPIError, TimeoutError, OSError):
         pass
-    return {"ok": True, "app_reactions_disabled": disabled}
+    return {"ok": True, "silent_app_reactions": silent}
 
 
 async def process_community_telegram_reaction(db: AsyncSession, payload: dict[str, Any]) -> dict[str, Any]:

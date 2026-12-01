@@ -22,7 +22,9 @@ class CommunityAuthor(Base, IdPkMixin, TimestampMixin):
         index=True,
     )
     full_name: Mapped[str] = mapped_column(String(255), nullable=False)
-    app_reactions_disabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
+    silent_app_reactions: Mapped[bool] = mapped_column(
+        "app_reactions_disabled", Boolean, nullable=False, server_default=false(),
+    )
     avatar_file_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     avatar_local_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
     avatar_refreshed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -1,4 +1,4 @@
-"""Let Telegram authors opt out of reactions from the app."""
+"""Let Telegram authors suppress notifications for reactions from the app."""
 
 import sqlalchemy as sa
 from alembic import op

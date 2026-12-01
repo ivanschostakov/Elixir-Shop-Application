@@ -6,11 +6,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.database.models import CommunityAuthor
 
 
-async def app_reactions_disabled(db: AsyncSession, author_id: int | None) -> bool:
+async def silent_app_reactions(db: AsyncSession, author_id: int | None) -> bool:
     if author_id is None:
         return False
-    # Serialize app reactions and bot delivery against a change to the preference.
-    statement = select(CommunityAuthor.app_reactions_disabled).where(
+    # Serialize Telegram delivery against a change to the preference.
+    statement = select(CommunityAuthor.silent_app_reactions).where(
         CommunityAuthor.id == author_id,
     ).with_for_update(read=True)
     return bool(await db.scalar(statement))

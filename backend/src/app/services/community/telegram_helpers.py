@@ -4,8 +4,8 @@ from src.integrations.telegram import TelegramBotAPIError, TelegramBotClient
 
 
 SILENT_REACTIONS_REPLIES = {
-    True: "Реакции из приложения на ваши сообщения отключены. Включить обратно: /silent_reactions off.",
-    False: "Реакции из приложения на ваши сообщения снова включены.",
+    True: "Реакции на ваши сообщения останутся в приложении. Бот не будет пересылать их в Telegram. Включить пересылку: /silent_reactions off.",
+    False: "Бот снова будет пересылать новые реакции из приложения в Telegram.",
 }
 
 

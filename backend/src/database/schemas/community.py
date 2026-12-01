@@ -66,7 +66,6 @@ class CommunityMessageRead(BaseModel):
     delivery_status: CommunityDeliveryStatus
     is_edited: bool = False
     is_deleted: bool = False
-    can_react: bool = True
     can_edit: bool = False
     can_delete: bool = False
     edited_at: datetime | None = None
