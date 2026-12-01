@@ -10,7 +10,7 @@ from src.app.services.orders import checkout_deadline as deadline, payments
 
 def test_started_bank_request_cannot_hold_the_order_past_deadline():
     async def check():
-        clock = deadline.freeze(deadline.now() - timedelta(seconds=59.96))
+        clock = deadline.freeze(deadline.now() - deadline.QR_WAIT_LIMIT + timedelta(milliseconds=40))
         order = SimpleNamespace(checkout_snapshot={deadline.CLOCK: clock})
         canceled = asyncio.Event()
         async def stalled():

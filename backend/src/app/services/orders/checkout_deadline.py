@@ -11,7 +11,8 @@ from src.database.models import IntegrationRun
 
 CLOCK = "sbp_deadline_v1"
 WATCH = "watch_sbp_checkout_deadline"
-LIMIT = timedelta(seconds=60)
+QR_WAIT_LIMIT = timedelta(seconds=150)
+QR_PUBLICATION_WINDOW = timedelta(seconds=60)
 
 
 class DeadlineExpired(HTTPException):
@@ -25,7 +26,7 @@ def now():
 
 def freeze(start):
     start = start.astimezone(timezone.utc)
-    return {"started_at": start.isoformat(), "deadline_at": (start + LIMIT).isoformat()}
+    return {"started_at": start.isoformat(), "deadline_at": (start + QR_WAIT_LIMIT).isoformat()}
 
 
 def elapsed(data):
@@ -57,7 +58,7 @@ def pinned_qr(run, order):
         return None
     fields = run.input_json.get("ready_qr") or {}
     # This is a short publication bridge, not a replacement for subsequent bank polling.
-    if now() >= datetime.fromisoformat(run.input_json["qr_ready_at"]) + LIMIT:
+    if now() >= datetime.fromisoformat(run.input_json["qr_ready_at"]) + QR_PUBLICATION_WINDOW:
         return None
     if fields.get("expires_at") and now() >= datetime.fromisoformat(fields["expires_at"]).astimezone(timezone.utc):
         return None

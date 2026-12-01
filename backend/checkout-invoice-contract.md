@@ -36,12 +36,12 @@ The routing rule must evaluate after the field is present. The dedicated
 SBP-only channels for zero and positive spend must reach the app stage as well. The app publishes the
 original platform from its checkout snapshot for orders with a known platform.
 
-## One minute for mobile SBP
+## QR deadline for mobile SBP
 
 New automatic SBP checkouts freeze a single UTC deadline at request ingress.
 Retrying, closing the app, or restarting the worker does not reset it. The
 first verified QR must be bound to the original provider invoice **before**
-the deadline. At 60 seconds without that receipt, collection stops. A separate
+the deadline. At 150 seconds without that receipt, collection stops. A separate
 SQL-backed worker delivers the same order to its CRM deal; it does not need a
 robot invoice or a running Redis queue. If a bank submission may have happened,
 the deal is marked for payment reconciliation, not a replacement payment.

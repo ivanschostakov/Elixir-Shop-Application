@@ -46,7 +46,7 @@ def test_clock_from_ingress_and_duplicate_stage_is_inert(client, checkout, monke
     monkeypatch.setattr(auto, "stage_checkout", slow_quote)
     oid, _ = checkout.submit()
     assert _run(oid).input_json[deadline.CLOCK] == deadline.freeze(received)
-    assert watch(oid).next_attempt_at == received + timedelta(seconds=60)
+    assert watch(oid).next_attempt_at == received + timedelta(seconds=150)
     async def repeat():
         async with SessionLocal() as db:
             order = await get_order_by_id(db, oid)
@@ -194,14 +194,15 @@ def test_manual_notice_does_not_record_created_or_ask_for_payment(client, checko
     record.assert_not_awaited()
 
 
-@pytest.mark.parametrize("offset", [-0.001, 0, 0.001])
+@pytest.mark.parametrize("offset", [-60, -0.001, 0, 0.001])
 def test_first_verified_receipt_strict_boundary_and_paid_priority(client, checkout, manager, monkeypatch, offset):
     oid, headers = checkout.submit()
     boundary = cutoff(oid)
-    clock = [boundary - timedelta(seconds=1)]
+    receipt_at = boundary + timedelta(seconds=offset)
+    clock = [min(receipt_at, boundary) - timedelta(seconds=1)]
     monkeypatch.setattr(deadline, "now", lambda: clock[0])
     def gateway(**kw):
-        clock[0] = boundary + timedelta(seconds=offset)
+        clock[0] = receipt_at
         return {"Result": {"PaymentStep": "Created", "Form3DS": '{"SbpQrCodeUrl":"https://example.test/pay"}'}}
     checkout.sbp.side_effect = gateway
     client.portal.call(jobs.execute_integration_run, _run(oid).id)
