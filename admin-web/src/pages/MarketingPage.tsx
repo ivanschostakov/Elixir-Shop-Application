@@ -268,7 +268,10 @@ export function MarketingPage() {
   })
   const toggleAutomation = useMutation({
     mutationFn: (row: MarketingAutomation) => apiRequest<MarketingAutomation>(`/automations/${row.id}`, { method: "PATCH", body: JSON.stringify({ is_enabled: !row.is_enabled, settings_json: row.settings_json, expected_updated_at: row.updated_at }) }),
-    onSuccess: () => void client.invalidateQueries({ queryKey: ["automations"] }),
+    onSuccess: (updated) => {
+      client.setQueryData<MarketingAutomation[]>(["automations"], (rows) => rows?.map((row) => row.id === updated.id ? updated : row))
+      void client.invalidateQueries({ queryKey: ["automations"] })
+    },
     onError: (error: Error) => void message.error(error.message),
   })
   const saveAutomation = useMutation({
@@ -494,7 +497,28 @@ export function MarketingPage() {
       { title: "", align: "right", render: (_: unknown, row) => <Space><Button size="small" icon={<EyeOutlined />} onClick={() => openCampaignDetails(row)}>{copy.details}</Button>{row.status === "draft" && hasPermission("campaigns.manage") ? <Button size="small" icon={<EditOutlined />} onClick={() => openCampaign(row)}>{copy.edit}</Button> : null}{row.status === "draft" && hasPermission("campaigns.send") ? <Button size="small" type="primary" icon={<RocketOutlined />} disabled={!segments.data?.find((segment) => segment.id === row.segment_id)?.push_reachable_count} onClick={() => setLaunchTarget(row)}>{copy.launch}</Button> : null}{["scheduled", "queued"].includes(row.status) && hasPermission("campaigns.send") ? <Button size="small" danger onClick={() => cancelCampaign.mutate(row)}>{copy.cancel}</Button> : null}</Space> },
     ]} /> : null}
 
-    {tab === "automations" ? <Row gutter={[16, 16]}>{(automations.data || []).map((row) => <Col xs={24} lg={12} key={row.id}><Card className="automation-card"><div className="automation-card-header"><div><Typography.Title level={5}>{locale === "ru" ? row.name_ru : row.name_en}</Typography.Title><Typography.Text type="secondary">{copy.lastRun}: {dateTime(row.last_run_at, locale)}</Typography.Text></div><Switch checked={row.is_enabled} disabled={!hasPermission("campaigns.manage")} loading={toggleAutomation.isPending} onChange={() => toggleAutomation.mutate(row)} /></div><Typography.Paragraph type="secondary" ellipsis={{ rows: 2 }}>{String(row.settings_json.body || "")}</Typography.Paragraph><Space><Tag color={row.is_enabled ? "green" : "default"}>{row.is_enabled ? copy.enabled : copy.disabled}</Tag><Typography.Text>{copy.processed}: {String(row.last_result_json.processed ?? 0)}</Typography.Text>{hasPermission("campaigns.manage") ? <Button size="small" icon={<EditOutlined />} onClick={() => openAutomation(row)}>{copy.edit}</Button> : null}</Space>{row.last_error ? <Alert type="error" showIcon message={humanizeApiError(row.last_error, 500, locale)} /> : null}</Card></Col>)}</Row> : null}
+    {tab === "automations" ? <Row gutter={[16, 16]}>{(automations.data || []).map((row) => {
+      const community = row.code === "community_push"
+      const title = locale === "ru" ? row.name_ru : row.name_en
+      return <Col xs={24} lg={12} key={row.id}>
+        <Card className="automation-card">
+          <div className="automation-card-header">
+            <div><Typography.Title level={5}>{title}</Typography.Title>
+              {!community ? <Typography.Text type="secondary">{copy.lastRun}: {dateTime(row.last_run_at, locale)}</Typography.Text> : null}
+            </div>
+            <Switch aria-label={title} checked={row.is_enabled} disabled={!hasPermission("campaigns.manage") || toggleAutomation.isPending}
+              loading={toggleAutomation.isPending && toggleAutomation.variables?.id === row.id} onChange={() => toggleAutomation.mutate(row)} />
+          </div>
+          {!community ? <Typography.Paragraph type="secondary" ellipsis={{ rows: 2 }}>{String(row.settings_json.body || "")}</Typography.Paragraph> : null}
+          <Space>
+            <Tag color={row.is_enabled ? "green" : "default"}>{row.is_enabled ? copy.enabled : copy.disabled}</Tag>
+            {!community ? <Typography.Text>{copy.processed}: {String(row.last_result_json.processed ?? 0)}</Typography.Text> : null}
+            {!community && hasPermission("campaigns.manage") ? <Button size="small" icon={<EditOutlined />} onClick={() => openAutomation(row)}>{copy.edit}</Button> : null}
+          </Space>
+          {row.last_error ? <Alert type="error" showIcon message={humanizeApiError(row.last_error, 500, locale)} /> : null}
+        </Card>
+      </Col>
+    })}</Row> : null}
 
     <Drawer width={760} open={segmentDrawer} title={editingSegment ? copy.edit : copy.newSegment} onClose={() => setSegmentDrawer(false)} extra={<Button type="primary" loading={saveSegment.isPending} onClick={() => void segmentForm.validateFields().then((values) => saveSegment.mutate(values))}>{copy.save}</Button>}>
       <Form form={segmentForm} layout="vertical" requiredMark={false}>

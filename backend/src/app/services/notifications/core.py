@@ -21,6 +21,7 @@ DISPATCH_TYPE_REVIEW_REMINDER = "review_reminder"
 DISPATCH_TYPE_BONUS_EXPIRY = "bonus_expiry"
 DISPATCH_TYPE_AI_REPLY = "ai_reply"
 DISPATCH_TYPE_COMMUNITY_MESSAGE = "community_message"
+COMMUNITY_PUSH_AUTOMATION_CODE = "community_push"
 DISPATCH_TYPE_REWARD_PROGRAM_CHOICE = "reward_program_choice"
 
 
@@ -82,6 +83,8 @@ DEFAULT_AUTOMATION_SETTINGS: dict[str, dict[str, Any]] = {
 
 
 def normalize_marketing_automation_settings(code: str, value: dict[str, Any] | None) -> dict[str, Any]:
+    if code == COMMUNITY_PUSH_AUTOMATION_CODE:
+        return {}
     if code not in DEFAULT_AUTOMATION_SETTINGS:
         raise ValueError("Unsupported marketing automation")
     merged = {**DEFAULT_AUTOMATION_SETTINGS[code], **(value or {})}
@@ -355,8 +358,14 @@ async def process_community_message_notifications(session: AsyncSession, *, now:
     processed_count = 0
     for event in events:
         message = event.message
-        if message.deleted_at is not None:
+        policy = (await session.execute(
+            select(AdminMarketingAutomation.is_enabled, AdminMarketingAutomation.updated_at).where(
+                AdminMarketingAutomation.code == COMMUNITY_PUSH_AUTOMATION_CODE,
+            )
+        )).one_or_none()
+        if message.deleted_at is not None or policy is None or not policy.is_enabled or event.created_at < policy.updated_at:
             event.sent_at = current_time
+            event.next_attempt_at = None
             event.last_error = None
             processed_count += 1
             continue

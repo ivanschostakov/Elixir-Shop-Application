@@ -27,6 +27,9 @@ class _FakeScalarResult:
     def scalar_one_or_none(self):
         return self.scalar_value
 
+    def one_or_none(self):
+        return self.scalar_value
+
 
 class _FakeSession:
     def __init__(self, responses: list[_FakeScalarResult]):
@@ -285,6 +288,7 @@ def test_community_message_processor_only_notifies_eligible_opted_in_accounts(mo
     )
     event = SimpleNamespace(
         message=message,
+        created_at=now,
         attempts=0,
         next_attempt_at=None,
         sent_at=None,
@@ -331,6 +335,8 @@ def test_community_message_processor_only_notifies_eligible_opted_in_accounts(mo
         async def execute(statement):
             if statement.column_descriptions[0]["entity"] is notifications_service.CommunityNotificationEvent:
                 return _FakeScalarResult(rows=[event])
+            if statement.column_descriptions[0]["entity"] is notifications_service.AdminMarketingAutomation:
+                return _FakeScalarResult(scalar_value=SimpleNamespace(is_enabled=True, updated_at=now))
             return connection.execute(statement)
 
         session.execute = execute
@@ -366,6 +372,7 @@ def test_community_message_processor_retries_failed_delivery(monkeypatch: pytest
     )
     event = SimpleNamespace(
         message=message,
+        created_at=now,
         attempts=0,
         next_attempt_at=None,
         sent_at=None,
@@ -373,6 +380,7 @@ def test_community_message_processor_retries_failed_delivery(monkeypatch: pytest
     )
     session = _FakeSession([
         _FakeScalarResult(rows=[event]),
+        _FakeScalarResult(scalar_value=SimpleNamespace(is_enabled=True, updated_at=now)),
         _FakeScalarResult(rows=[12]),
     ])
 
@@ -389,3 +397,33 @@ def test_community_message_processor_retries_failed_delivery(monkeypatch: pytest
     assert event.last_error == "temporary push outage"
     assert event.next_attempt_at == now + timedelta(seconds=5)
     assert session.commits == 1
+
+
+@pytest.mark.parametrize("enabled", [None, False, True])
+def test_community_switch_discards_muted_messages_without_replaying_them(monkeypatch, enabled):
+    now = notifications_service.ufa_now()
+    policy = None if enabled is None else SimpleNamespace(is_enabled=enabled, updated_at=now)
+    event = SimpleNamespace(
+        message=SimpleNamespace(deleted_at=None),
+        created_at=now - timedelta(seconds=1),
+        sent_at=None,
+        last_error="Earlier retry",
+        next_attempt_at=now,
+    )
+    session = _FakeSession([
+        _FakeScalarResult(rows=[event]),
+        _FakeScalarResult(scalar_value=policy),
+    ])
+
+    async def no_push(*args, **kwargs):
+        pytest.fail("Muted or old events must not be sent")
+
+    monkeypatch.setattr(notifications_service, "send_push_to_users", no_push)
+    assert asyncio.run(notifications_service.process_community_message_notifications(session, now=now)) == 1
+    assert event.sent_at == now
+    assert event.next_attempt_at is None
+    assert event.last_error is None
+
+
+def test_community_automation_has_no_editable_push_template():
+    assert notifications_service.normalize_marketing_automation_settings("community_push", None) == {}
