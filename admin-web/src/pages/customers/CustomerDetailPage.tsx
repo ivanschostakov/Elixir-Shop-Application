@@ -95,7 +95,9 @@ export function CustomerDetailPage() {
             <Col xs={12} lg={6}><Card><Statistic title={copy.basket} value={money(customer.basket_total, "RUB", locale)} suffix={`· ${customer.basket_items}`} /></Card></Col>
             <Col xs={12} lg={6}><Card><Statistic title={copy.views} value={customer.total_product_views} /></Card></Col>
           </Row>
-          {hasPermission("orders.read") ? <CustomerFinanceCards customerId={customer.id} locale={locale} /> : null}
+          {hasPermission("orders.read") ? <CustomerFinanceCards key={customer.id} customerId={customer.id}
+            locale={locale} counterpartyId={customer.moysklad_counterparty_id} expectedUpdatedAt={customer.updated_at}
+            canManage={hasPermission("customers.manage")} /> : null}
           <Row gutter={[16, 16]}>
             <Col xs={24} xl={14}>
               <Card title={copy.profile}>

@@ -26,6 +26,13 @@ from src.app.modules.admin.schemas import (
     CustomerStatusPayload,
 )
 from src.app.services.admin import AdminContext, add_admin_audit, require_permission
+from src.app.services.admin.customer_counterparty import (
+    CounterpartyLinkPayload,
+    CounterpartyLinkResult,
+    CounterpartySearchResult,
+    search_counterparties,
+    stage_counterparty_link,
+)
 from src.app.services.admin.customer_finance import (
     CustomerAmoCRMFinance,
     CustomerMoySkladFinance,
@@ -58,6 +65,7 @@ from src.database.models import (
     UserSession,
 )
 from src.app.services.push_notifications import send_push_to_user
+from src.app.services.rate_limit import enforce_rate_limit
 
 admin_customers_router = APIRouter(prefix="/customers", tags=["admin_customers"])
 logger = logging.getLogger(__name__)
@@ -319,6 +327,50 @@ async def get_customer_moysklad(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found")
     response.headers["Cache-Control"] = "no-store"
     return await get_customer_moysklad_finance(user.moysklad_counterparty_id)
+
+
+@admin_customers_router.get("/{customer_id}/moysklad/counterparties", response_model=CounterpartySearchResult)
+async def find_customer_counterparties(
+    customer_id: int,
+    request: Request,
+    response: Response,
+    reference: str | None = Query(default=None, min_length=1, max_length=250),
+    db: AsyncSession = Depends(get_db),
+    _: AdminContext = Depends(require_permission("customers.read")),
+    _orders: AdminContext = Depends(require_permission("orders.read")),
+    context: AdminContext = Depends(require_permission("customers.manage")),
+) -> CounterpartySearchResult:
+    await enforce_rate_limit(request, scope="admin:moysklad:counterparty_lookup", limit=20, window_seconds=60, key=str(context.user.id))
+    user = await db.get(User, customer_id)
+    if user is None:
+        raise HTTPException(404, "Customer not found")
+    response.headers["Cache-Control"] = "no-store"
+    return await search_counterparties(db, user, reference=reference)
+
+
+@admin_customers_router.patch("/{customer_id}/moysklad/counterparty", response_model=CounterpartyLinkResult)
+async def link_customer_counterparty(
+    customer_id: int,
+    payload: CounterpartyLinkPayload,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _: AdminContext = Depends(require_permission("customers.read")),
+    _orders: AdminContext = Depends(require_permission("orders.read")),
+    context: AdminContext = Depends(require_permission("customers.manage", write=True)),
+) -> CounterpartyLinkResult:
+    await enforce_rate_limit(request, scope="admin:moysklad:counterparty_link", limit=10, window_seconds=60, key=str(context.user.id))
+    user = await db.get(User, customer_id)
+    if user is None:
+        raise HTTPException(404, "Customer not found")
+    candidate = await stage_counterparty_link(db, user, payload)
+    await add_admin_audit(
+        db, request, context, action="customer.moysklad_link", entity_type="customer", entity_id=customer_id,
+        before={"moysklad_counterparty_id": None},
+        after={"moysklad_counterparty_id": str(candidate.id), "matched_by": candidate.matched_by, "reason": payload.reason.strip()},
+    )
+    await db.commit()
+    await db.refresh(user)
+    return CounterpartyLinkResult(counterparty_id=candidate.id, updated_at=user.updated_at)
 
 
 @admin_customers_router.get("/{customer_id}/finance/amocrm", response_model=CustomerAmoCRMFinance)

@@ -256,16 +256,19 @@ export type CustomerMoySkladFinance = {
   }
 }
 
-export type CustomerAmoCRMFinance = {
-  status: "fresh" | "unavailable" | "unlinked"
-  contact_url: string | null
-  updated_at: string | null
-  balance: string | null
-  sales_total: string | null
-  bonus_points: string | null
-  loyalty_program: string | null
-  own_promo_code: string | null
-  referrer_promo_code: string | null
+export type CustomerCounterpartyCandidate = {
+  id: string
+  name: string
+  email: string | null
+  phone: string | null
+  url: string
+  matched_by: Array<"email" | "phone">
+  linked_to_another_customer: boolean
+}
+
+export type CustomerCounterpartySearch = {
+  candidates: CustomerCounterpartyCandidate[]
+  truncated: boolean
 }
 
 export type CustomerDetail = CustomerListItem & {
