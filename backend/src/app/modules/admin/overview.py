@@ -208,8 +208,9 @@ async def global_search(
     )).order_by(Product.id.desc()).limit(5))).scalars().all())
 
     items = [SearchResultItem(
-        type="order", id=row.id, title=f"Заказ {row.order_code}", path=f"/sales/orders/{row.id}",
-        subtitle=" · ".join(filter(None, (row.moysklad_customerorder_number, row.status, f"{row.grand_total} {row.currency}"))),
+        type="order", id=row.id, title=f"Заказ {row.moysklad_customerorder_number}" if row.moysklad_customerorder_number else "Заказ",
+        path=f"/sales/orders/{row.id}",
+        subtitle=" · ".join(filter(None, (f"Системный код: {row.order_code}", row.status, f"{row.grand_total} {row.currency}"))),
     ) for row in order_rows]
     items.extend(SearchResultItem(type="customer", id=row.id, title=f"{row.name} {row.surname}".strip(), subtitle=row.email or row.phone_number or f"ID {row.id}", path=f"/customers/{row.id}") for row in customer_rows)
     items.extend(SearchResultItem(type="product", id=row.id, title=row.name, subtitle=row.sku, path=_catalog_product_path(row)) for row in product_rows)

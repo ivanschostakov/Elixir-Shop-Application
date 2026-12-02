@@ -493,7 +493,7 @@ test("history cards keep the number, untruncated reason and code together in eve
         const app = mount(t, "history", { orderFields: { status_code: code, checkout_issue: problem }, translate: tr })
         app.render()
         const card = app.historyCard()
-        assert.ok(card.includes("A42")) // The leading # is a separate Text child in the list.
+        assert.ok(card.includes("#A42"))
         const reasonText = card.find(n => n.type === "Text" && n.props.children === reason)
         assert.ok(reasonText)
         assert.equal(reasonText.props.numberOfLines, undefined)
@@ -509,6 +509,18 @@ test("history cards keep the number, untruncated reason and code together in eve
         button.props.onPress()
         assert.deepEqual(app.pushes, [{ pathname: routes.payment, params: { orderId: "42" } }])
     }
+})
+
+test("history labels the EP code as a system code until MoySklad assigns a number", t => {
+    const systemCode = "EP-TEST42"
+    const app = mount(t, "history", { orderFields: { order_code: systemCode, order_number: systemCode }, translate: key => translate(key, "ru") })
+    app.render()
+    const card = app.historyCard()
+    const label = translate("payment.systemOrderCode", "ru")
+    assert.ok(card.includes(label))
+    assert.ok(card.includes(systemCode))
+    assert.ok(!card.includes(`#${systemCode}`))
+    assert.ok(card.find(n => n.props?.accessibilityRole === "button").props.accessibilityLabel.includes(`${label}: ${systemCode}`))
 })
 
 test("reopened processing orders only read status: transient failures and retries never post and a terminal rejection stops polling", async t => {

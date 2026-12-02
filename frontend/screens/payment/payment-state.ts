@@ -61,6 +61,14 @@ export function laterCheckoutState(order: OrderRead | null, payment: PaymentStat
     return "ready"
 }
 
+export function visibleOrderReference(order: OrderRead | null, payment: PaymentStatusRead | null) {
+    const current = !order || payment?.order_id === order.id ? payment : null
+    const systemCode = order?.order_code || current?.order_code || null
+    // A payment response can still carry the fallback code after the order has synced.
+    const number = [current?.order_number, order?.order_number].find(value => value && value !== systemCode) ?? null
+    return { number, systemCode }
+}
+
 export function visibleOrderTotal(order: OrderRead | null, payment: PaymentStatusRead | null = null) {
     if (!order) return null
     const current = payment?.order_id === order.id ? payment : null

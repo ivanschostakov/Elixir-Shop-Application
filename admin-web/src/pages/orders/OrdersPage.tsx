@@ -11,6 +11,7 @@ import { useAuth } from "../../auth/AuthProvider"
 import { useLanguage } from "../../i18n/LanguageProvider"
 import { domainLabel, orderPaymentMethodLabel } from "../../i18n/domain"
 import { dateTime, money, statusColors, statusLabel } from "../../utils/format"
+import { OrderNumberLink } from "./OrderNumberLink"
 
 const kanbanStatuses: OrderStatusCode[] = ["processing", "checkout_failed", "created", "invoice_sent", "paid", "waiting_response", "packaged", "sent", "delivered", "completed", "canceled"]
 
@@ -55,12 +56,7 @@ export function OrdersPage() {
     : { title: "Orders", description: "Sales, payments and fulfillment in one workspace", table: "Table", kanban: "Kanban", order: "Order", customer: "Customer", status: "Status", payment: "Payment", delivery: "Delivery", total: "Total", created: "Created", allStatuses: "All statuses", allPayments: "All payments", failedPayments: "Payment errors" }
 
   const tableColumns = [
-    { title: copy.order, dataIndex: "order_code", key: "order", render: (value: string, record: OrderListItem) => (
-      <div className="table-primary">
-        <Link to={`/sales/orders/${record.id}`}><strong>{value}</strong></Link>
-        {record.moysklad_customerorder_number && <small>МойСклад: {record.moysklad_customerorder_number}</small>}
-      </div>
-    ) },
+    { title: copy.order, key: "order", render: (_: unknown, record: OrderListItem) => <OrderNumberLink order={record} locale={locale} /> },
     { title: copy.customer, key: "customer", render: (_: unknown, record: OrderListItem) => <div className="table-primary">{hasPermission("customers.read") ? <Link to={`/customers/${record.customer.id}`}>{record.customer.name} {record.customer.surname}</Link> : <span>{record.customer.name} {record.customer.surname}</span>}<small>{record.customer.phone_number || record.customer.email || "—"}</small></div> },
     { title: copy.status, dataIndex: "status_code", key: "status", render: (value: OrderStatusCode) => <Tag color={statusColors[value]}>{statusLabel(value, locale)}</Tag> },
     { title: copy.payment, key: "payment", render: (_: unknown, record: OrderListItem) => <div className="table-primary"><span>{domainLabel(record.payment_status, locale)}</span><small>{orderPaymentMethodLabel(record, locale)}</small></div> },
@@ -85,7 +81,7 @@ export function OrdersPage() {
       <PageHeader title={copy.title} description={copy.description} actions={<Button icon={<ReloadOutlined />} onClick={() => void query.refetch()} />} />
       <Card className="filter-card">
         <Space wrap>
-          <Input allowClear prefix={<SearchOutlined />} placeholder={locale === "ru" ? "Номер заказа или МойСклада" : "Order or MoySklad number"} value={search} onChange={(event) => updateFilters({ q: event.target.value, page: 1 })} />
+          <Input allowClear prefix={<SearchOutlined />} placeholder={locale === "ru" ? "Номер заказа или код EP" : "Order number or EP code"} value={search} onChange={(event) => updateFilters({ q: event.target.value, page: 1 })} />
           <Select allowClear value={status} placeholder={copy.allStatuses} style={{ minWidth: 190 }} onChange={(value) => updateFilters({ status: value, page: 1 })} options={kanbanStatuses.map((value) => ({ value, label: statusLabel(value, locale) }))} />
           <Select
             allowClear
@@ -144,8 +140,7 @@ export function OrdersPage() {
                 <div className="kanban-list">
                   {orders.map((order) => (
                     <Card key={order.id} size="small" className="kanban-card" draggable={hasPermission("orders.transition")} onDragStart={(event) => event.dataTransfer.setData("order-id", String(order.id))}>
-                      <Link to={`/sales/orders/${order.id}`}><Typography.Text strong>{order.order_code}</Typography.Text></Link>
-                      {order.moysklad_customerorder_number && <Typography.Text type="secondary">МойСклад: {order.moysklad_customerorder_number}</Typography.Text>}
+                      <OrderNumberLink order={order} locale={locale} />
                       {hasPermission("customers.read") ? <Link to={`/customers/${order.customer.id}`}>{order.customer.name} {order.customer.surname}</Link> : <Typography.Text>{order.customer.name} {order.customer.surname}</Typography.Text>}
                       <div><Typography.Text type="secondary">{dateTime(order.created_at, locale)}</Typography.Text><strong>{money(order.grand_total, order.currency, locale)}</strong></div>
                     </Card>

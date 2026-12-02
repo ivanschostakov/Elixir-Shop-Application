@@ -1,8 +1,10 @@
+import asyncio
 from datetime import datetime, timezone
 import os
 import subprocess
 import sys
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 from zipfile import ZipFile
 
 import pytest
@@ -22,7 +24,7 @@ from src.app.main import app
 from src.app.modules.admin.orders import ALLOWED_TRANSITIONS
 from src.app.modules.admin.campaigns import _normalize_utm, _rate
 from src.app.modules.admin.integrations import REQUIRED_ADMIN_PERMISSIONS, REQUIRED_ADMIN_ROUTES
-from src.app.modules.admin.overview import _catalog_product_path
+from src.app.modules.admin.overview import _catalog_product_path, global_search
 from src.app.services.admin.analytics import analytics_csv, percent
 from src.app.services.admin.jobs import get_worker_heartbeats, is_retryable_error, parse_job, record_worker_heartbeat, retry_delay_seconds
 from src.app.services.admin.exports import _write_csv, _write_xlsx, normalize_export_payload
@@ -315,6 +317,24 @@ def test_global_search_product_path_targets_existing_catalog_page():
     product = SimpleNamespace(sku="SKU 10 & 20")
 
     assert _catalog_product_path(product) == "/catalog/products?q=SKU+10+%26+20"
+
+
+def test_global_search_shows_moysklad_order_number_and_labels_system_code():
+    rows = [
+        SimpleNamespace(id=22, order_code="EP-EXAMPLE", moysklad_customerorder_number="01-P58DS8",
+                        status="Создан", grand_total="25.00", currency="RUB"),
+        SimpleNamespace(id=23, order_code="EP-PENDING", moysklad_customerorder_number=None,
+                        status="Оформляется", grand_total="15.00", currency="RUB"),
+    ]
+    order_result, empty_result = MagicMock(), MagicMock()
+    order_result.scalars.return_value.all.return_value = rows
+    empty_result.scalars.return_value.all.return_value = []
+    db = SimpleNamespace(execute=AsyncMock(side_effect=[order_result, empty_result, empty_result]))
+    result = asyncio.run(global_search(q="EP", db=db, _=None))
+
+    assert [item.title for item in result.items] == ["Заказ 01-P58DS8", "Заказ"]
+    assert result.items[0].subtitle.startswith("Системный код: EP-EXAMPLE")
+    assert result.items[1].subtitle.startswith("Системный код: EP-PENDING")
 
 
 def test_customer_hard_delete_requires_explicit_confirmation():

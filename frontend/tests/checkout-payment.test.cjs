@@ -201,7 +201,20 @@ test("a late readiness response after leaving checkout cannot start payment", as
     assert.equal(await api.createPaymentWhenReady(payload, { ...options, checkFirst: true, isActive: () => active }), null)
 })
 
-const { laterCheckoutState, mergePaymentState, resolvePaymentPhase, visibleOrderTotal } = loadTs("screens/payment/payment-state.ts")
+const { laterCheckoutState, mergePaymentState, resolvePaymentPhase, visibleOrderReference, visibleOrderTotal } = loadTs("screens/payment/payment-state.ts")
+
+test("the MoySklad order number wins over a stale payment response with the EP code", () => {
+    const order = { id: 5, order_code: "EP-EXAMPLE", order_number: "01-P58DS8" }
+    const pending = { order_id: 5, order_code: order.order_code, order_number: order.order_code }
+    const ready = { ...pending, order_number: order.order_number }
+    const synced = { number: order.order_number, systemCode: order.order_code }
+    assert.deepEqual(visibleOrderReference(order, pending), synced)
+    assert.deepEqual(visibleOrderReference({ ...order, order_number: order.order_code }, ready), synced)
+    assert.deepEqual(visibleOrderReference(null, ready), synced)
+    assert.deepEqual(visibleOrderReference(order, { ...ready, order_id: 6, order_number: "02-OTHER" }), synced)
+    assert.deepEqual(visibleOrderReference(null, pending), { number: null, systemCode: order.order_code })
+    assert.deepEqual(visibleOrderReference(null, null), { number: null, systemCode: null })
+})
 
 test("only the new later client opts in to an unknown total", async () => {
     const calls = []

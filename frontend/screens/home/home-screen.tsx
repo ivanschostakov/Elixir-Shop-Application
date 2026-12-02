@@ -806,6 +806,8 @@ export default function HomeScreen() {
                                     <ScrollView horizontal contentContainerStyle={homeScreenStyles.activeOrdersRow} showsHorizontalScrollIndicator={false}>
                                         {activeOrders.map((order) => {
                                             const statusDisplay = orderStatusColors[order.status_code] ?? orderStatusColors.created
+                                            const orderReference = order.order_number === order.order_code
+                                                ? `${t("payment.systemOrderCode")}: ${order.order_code}` : `#${order.order_number}`
                                             const subtitle = order.delivery_string || order.delivery_address?.full_address || "—"
                                             const orderItemsPreview = order.items.slice(0, 4)
                                             const isSingleOrderImage = orderItemsPreview.length <= 1
@@ -813,7 +815,7 @@ export default function HomeScreen() {
                                             return (
                                                 <Pressable
                                                     key={order.id}
-                                                    accessibilityLabel={`${t("home.activeOrdersOpen")} #${order.order_number}`}
+                                                    accessibilityLabel={`${t("home.activeOrdersOpen")} ${orderReference}`}
                                                     accessibilityRole="button"
                                                     onPress={() => {
                                                         router.push({ pathname: ROUTES.payment, params: { orderId: String(order.id) } })
@@ -881,7 +883,7 @@ export default function HomeScreen() {
                                                                 numberOfLines={1}
                                                                 style={[homeScreenStyles.activeOrderMeta, activeOrderMetaToneStyle]}
                                                             >
-                                                                #{order.order_number}
+                                                                {orderReference}
                                                             </Text>
                                                         </View>
                                                         <Text

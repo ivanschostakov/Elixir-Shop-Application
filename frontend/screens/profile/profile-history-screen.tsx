@@ -335,6 +335,9 @@ function OrderHistoryCard({ order }: { order: OrderRead }) {
     const isCompleted = order.history_bucket === "completed"
     const visibleItems = order.items.slice(0, 4)
     const statusLabel = t(ORDER_STATUS_LABEL_KEYS[order.status_code] ?? "profile.history.status.unknown")
+    const hasMoySkladNumber = order.order_number !== order.order_code
+    const orderEyebrow = t(hasMoySkladNumber ? "route.payment" : "payment.systemOrderCode")
+    const orderReference = hasMoySkladNumber ? `#${order.order_number}` : order.order_code
     const awaitingCheckout = order.status_code === "processing" || order.status_code === "preparing" || order.status_code === "checkout_failed"
     const managerAcknowledged = hasManagerSignal(order) && !order.checkout_issue && !order.is_paid && !order.is_canceled &&
         !order.is_shipped && order.payment_method === "later" && order.payment_status === "pending"
@@ -355,7 +358,7 @@ function OrderHistoryCard({ order }: { order: OrderRead }) {
     return (
         <View style={profileHistoryScreenStyles.historyCard}>
             <Pressable
-                accessibilityLabel={[`#${order.order_number}`, statusLabel, reason, statusMessage, retryMessage].filter(Boolean).join(". ")}
+                accessibilityLabel={[`${orderEyebrow}: ${orderReference}`, statusLabel, reason, statusMessage, retryMessage].filter(Boolean).join(". ")}
                 accessibilityRole="button"
                 onPress={handleOpenOrder}
                 style={({ pressed }) => pressed && profileHistoryScreenStyles.historyCardPressed}
@@ -382,9 +385,9 @@ function OrderHistoryCard({ order }: { order: OrderRead }) {
                     <View style={profileHistoryScreenStyles.historyCardHeader}>
                         <View style={profileHistoryScreenStyles.historyCardCopy}>
                             <Text style={profileHistoryScreenStyles.historyCardEyebrow}>
-                                {t("route.payment")}
+                                {orderEyebrow}
                             </Text>
-                            <Text style={profileHistoryScreenStyles.historyCardTitle}>#{order.order_number}</Text>
+                            <Text style={profileHistoryScreenStyles.historyCardTitle}>{orderReference}</Text>
                             {subtitle ? (
                                 <Text numberOfLines={2} style={profileHistoryScreenStyles.historyCardSubtitle}>
                                     {subtitle}

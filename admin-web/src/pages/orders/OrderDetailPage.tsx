@@ -38,6 +38,7 @@ export function OrderDetailPage() {
     onError: (error: Error) => void message.error(error.message),
   })
   const order = query.data
+  const orderTitle = locale === "ru" ? "Заказ" : "Order"
   const latestRun = runs.data?.[0]
   useEffect(() => {
     if (latestRun && (latestRun.status === "success" || latestRun.status === "error")) void query.refetch()
@@ -62,7 +63,7 @@ export function OrderDetailPage() {
   return (
     <div className="page-stack">
       <PageHeader
-        title={order ? `${locale === "ru" ? "Заказ" : "Order"} ${order.order_code}` : locale === "ru" ? "Заказ" : "Order"}
+        title={order?.moysklad_customerorder_number ? `${orderTitle} ${order.moysklad_customerorder_number}` : orderTitle}
         description={copy.description}
         actions={<Space><Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/sales/orders")}>{locale === "ru" ? "К списку" : "Back"}</Button>{order ? <Tag color={statusColors[order.status_code]}>{statusLabel(order.status_code, locale)}</Tag> : null}</Space>}
       />
@@ -87,6 +88,9 @@ export function OrderDetailPage() {
             <Col xs={24} xl={16}>
               <Card title={copy.overview}>
                 <Descriptions column={{ xs: 1, md: 2 }}>
+                  <Descriptions.Item label={locale === "ru" ? "Системный код" : "System code"}>
+                    {order.order_code}
+                  </Descriptions.Item>
                   <Descriptions.Item label={copy.customer}>{hasPermission("customers.read") ? <Link to={`/customers/${order.customer.id}`}>{order.customer.name} {order.customer.surname}</Link> : `${order.customer.name} ${order.customer.surname}`}</Descriptions.Item>
                   <Descriptions.Item label={copy.phone}>{order.customer.phone_number || "—"}</Descriptions.Item>
                   <Descriptions.Item label="Email">{order.customer.email || "—"}</Descriptions.Item>

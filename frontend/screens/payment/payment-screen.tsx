@@ -39,7 +39,7 @@ import {
     parseDraftId,
 } from "@/screens/checkout/checkout-screen.utils"
 import { createPaymentScreenStyles } from "@/screens/payment/payment-screen.styles"
-import { checkoutStatus, confirmedPaidOrderId, hasManagerSignal, managerHandoffConfirmed, managerHandoffInProgress, managerMessage, mergePaymentState, paymentQr, resolvePaymentPhase, visibleOrderTotal } from "@/screens/payment/payment-state"
+import { checkoutStatus, confirmedPaidOrderId, hasManagerSignal, managerHandoffConfirmed, managerHandoffInProgress, managerMessage, mergePaymentState, paymentQr, resolvePaymentPhase, visibleOrderReference, visibleOrderTotal } from "@/screens/payment/payment-state"
 import { useThemeStyles } from "@/hooks/use-theme-styles"
 import { createGuestOrder, isGuestPhoneExistsError } from "@/services/api/guest"
 import { ApiError } from "@/services/api/client"
@@ -335,7 +335,8 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
 
     const resolvedRecipient = order?.recipient ?? getDraftRecipient(orderDraft) ?? getSelfRecipient(user)
     const resolvedItemsCount = order?.items.length ?? orderDraft?.items.length ?? 0
-    const resolvedOrderNumber = payment?.order_number ?? order?.order_number ?? null
+    const { number: orderNumber, systemCode } = visibleOrderReference(order, payment)
+    const resolvedOrderNumber = orderNumber ?? systemCode
     const resolvedAddress = order?.delivery_address?.full_address ?? orderDraft?.delivery_address?.full_address ?? "—"
     const resolvedItems = useMemo<(OrderItemRead | OrderDraftItemRead)[]>(
         () => order?.items ?? orderDraft?.items ?? [],
@@ -408,8 +409,8 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
 
         const copiedNumber = resolvedOrderNumber.startsWith("#") ? resolvedOrderNumber : `#${resolvedOrderNumber}`
         await Clipboard.setStringAsync(copiedNumber)
-        Alert.alert(t("payment.orderCopiedTitle"), copiedNumber)
-    }, [resolvedOrderNumber, t])
+        Alert.alert(t(orderNumber ? "payment.orderCopiedTitle" : "payment.systemOrderCode"), copiedNumber)
+    }, [orderNumber, resolvedOrderNumber, t])
 
     const handleRepeatOrder = useCallback(async () => {
         if (!order?.id || isRepeating || !isRepeatableOrder) {
@@ -838,7 +839,8 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
         t,
     ])
 
-    const headerTitle = resolvedOrderNumber ? `#${resolvedOrderNumber}` : t("payment.title")
+    const headerTitle = orderNumber ? `#${orderNumber}`
+        : systemCode ? `${t("payment.systemOrderCode")}: ${systemCode}` : t("payment.title")
     const headerCenterSlot = useMemo(() => {
         if (!resolvedOrderNumber) {
             return null
@@ -846,7 +848,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
 
         return (
             <Pressable
-                accessibilityLabel={t("payment.copyOrderNumber")}
+                accessibilityLabel={orderNumber ? t("payment.copyOrderNumber") : headerTitle}
                 accessibilityRole="button"
                 onPress={() => {
                     void handleCopyOrderNumber()
@@ -859,7 +861,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
                 <Text numberOfLines={1} style={paymentScreenStyles.headerTitleText}>{headerTitle}</Text>
             </Pressable>
         )
-    }, [handleCopyOrderNumber, headerTitle, paymentScreenStyles, resolvedOrderNumber, t])
+    }, [handleCopyOrderNumber, headerTitle, orderNumber, paymentScreenStyles, resolvedOrderNumber, t])
 
     const footerPress = useRef(footerCtaState.onPress)
     footerPress.current = footerCtaState.onPress
