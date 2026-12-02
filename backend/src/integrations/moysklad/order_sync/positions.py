@@ -28,6 +28,12 @@ async def _load_assortment_refs(session: AsyncSession, *, variant_ids: list[int]
     return refs
 
 
+def welcome_discount_kopecks(snapshot: dict[str, Any]) -> int:
+    benefits = snapshot.get("benefits") or {}
+    return sum(moysklad_money(Decimal(row["discount_amount"])) for row in benefits.get("applications", [])
+               if row.get("source_kind") == "app_welcome")
+
+
 def _goods_amounts(order, items):
     v2 = (order.checkout_snapshot or {}).get("ms_position_pricing_version") == 2
     line_amounts = [moysklad_money(Decimal(item.line_total)) for item in items]
@@ -37,8 +43,7 @@ def _goods_amounts(order, items):
     target = moysklad_money(gross - Decimal(order.delivery_total))
     if subtotal != moysklad_money(Decimal(order.basket_subtotal)) or not 0 <= target <= subtotal: raise ValueError("Order totals are inconsistent; MoySklad sync requires manual review")
     benefits = (order.checkout_snapshot or {}).get("benefits") or {}
-    welcome = sum(moysklad_money(Decimal(row["discount_amount"])) for row in benefits.get("applications", [])
-                  if row.get("source_kind") == "app_welcome")
+    welcome = welcome_discount_kopecks(order.checkout_snapshot or {})
     if v2 and not settlement and any(
         row.get("source_kind") == "moysklad_settlement" and Decimal(str(row.get("discount_amount") or 0)) != 0
         for row in benefits.get("applications", [])

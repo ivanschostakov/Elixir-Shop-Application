@@ -1,8 +1,30 @@
 import asyncio
+from decimal import Decimal
 from types import SimpleNamespace
 from uuid import UUID
 
 from src.integrations.moysklad import order_sync
+from src.integrations.moysklad.client import MoySkladClient
+from src.integrations.moysklad.order_sync.attributes import _moysklad_attr_values
+
+
+def test_order_export_reports_only_the_applied_welcome_discount_in_rubles():
+    snapshot = {"benefits": {"applications": [
+        {"source_kind": "app_referral", "discount_amount": "200.00"},
+        {"source_kind": "app_welcome", "discount_amount": "750.25"},
+        {"source_kind": "moysklad_settlement", "discount_amount": "500.00"},
+    ]}}
+    order = SimpleNamespace(checkout_snapshot=snapshot, delivery_total=Decimal("0"))
+    client = MoySkladClient()
+    field_id = "24db8361-ee8e-11f1-0a80-0c5700052815"
+
+    def welcome_attributes():
+        attributes = client.build_customerorder_attributes(values=_moysklad_attr_values(order))
+        return [row for row in attributes if row["meta"]["href"].endswith(field_id)]
+
+    assert [row["value"] for row in welcome_attributes()] == [750.25]
+    snapshot["benefits"]["applications"].pop(1)
+    assert welcome_attributes() == []
 
 
 class _MoySkladClientStub:
