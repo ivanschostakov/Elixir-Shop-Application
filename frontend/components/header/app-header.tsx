@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from "react"
-import { Alert, Animated, Pressable, Text, View } from "react-native"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { Alert, Animated, Pressable, Text, View, useWindowDimensions } from "react-native"
 import { useLocalSearchParams, useRouter } from "expo-router"
 import { Path, Svg } from "react-native-svg"
 
 import { ContentTabBar } from "@/components/content/content-tab-bar"
 import { HeaderMenu } from "@/components/header/header-menu"
 import { HeaderSearchPanel } from "@/components/header/header-search-panel"
+import type { HeaderSearchAnchor } from "@/components/header/header-search-panel.types"
 import type { AppHeaderProps } from "@/components/header/app-header.types"
 import {
     BACK_ARROW_PATH,
@@ -28,6 +29,7 @@ export default function AppHeader({ template, pathname }: AppHeaderProps) {
     const params = useLocalSearchParams<{ q?: string | string[] }>()
     const router = useRouter()
     const topInset = useAppSafeAreaInsets().top
+    const { width: windowWidth, height: windowHeight } = useWindowDimensions()
     const { accentPalette, palette, themeName, toggleTheme } = useTheme()
     const styles = getHeaderStyles(topInset, palette)
     const { isAuthenticated, signOut } = useAuth()
@@ -40,6 +42,8 @@ export default function AppHeader({ template, pathname }: AppHeaderProps) {
     const entranceStyle = useEntranceAnimation({ translateY: -6 })
     const [isMenuOpen, setIsMenuOpen] = useState(false)
     const [isSearchMode, setIsSearchMode] = useState(false)
+    const [searchAnchor, setSearchAnchor] = useState<HeaderSearchAnchor | null>(null)
+    const headerRowRef = useRef<View>(null)
     const autoOpenedQueryRef = useRef<string | null>(null)
     const headerVariant = template.header
     const title = template.title ?? ""
@@ -48,6 +52,19 @@ export default function AppHeader({ template, pathname }: AppHeaderProps) {
     const isBasketPage = pathname === ROUTES.basket
     const hasBasketItems = (basket?.items_count ?? 0) > 0
     const incomingQuery = (Array.isArray(params.q) ? params.q[0] : params.q)?.trim() ?? ""
+
+    const measureSearchAnchor = useCallback((openSearch = false) => {
+        headerRowRef.current?.measureInWindow((x, y, width) => {
+            if (width <= 0) return
+
+            setSearchAnchor({ x, y, width })
+            if (openSearch) setIsSearchMode(true)
+        })
+    }, [])
+
+    useEffect(() => {
+        if (isSearchMode) measureSearchAnchor()
+    }, [isSearchMode, measureSearchAnchor, topInset, windowWidth, windowHeight])
 
     useEffect(() => {
         setIsMenuOpen(false)
@@ -71,8 +88,8 @@ export default function AppHeader({ template, pathname }: AppHeaderProps) {
         }
 
         autoOpenedQueryRef.current = incomingQuery
-        setIsSearchMode(true)
-    }, [canToggleSearch, incomingQuery, pathname])
+        measureSearchAnchor(true)
+    }, [canToggleSearch, incomingQuery, measureSearchAnchor, pathname])
 
     const handleSearchToggle = () => {
         if (!canToggleSearch) {
@@ -80,7 +97,11 @@ export default function AppHeader({ template, pathname }: AppHeaderProps) {
         }
 
         setIsMenuOpen(false)
-        setIsSearchMode((currentValue) => !currentValue)
+        if (isSearchMode) {
+            setIsSearchMode(false)
+        } else {
+            measureSearchAnchor(true)
+        }
     }
 
     const handleClearBasket = () => {
@@ -241,15 +262,26 @@ export default function AppHeader({ template, pathname }: AppHeaderProps) {
                 entranceStyle,
             ]}
         >
-            {isSearchMode && <HeaderSearchPanel initialQuery={incomingQuery} onClose={() => setIsSearchMode(false)}
-                pathname={pathname} styles={styles} t={t} visible />}
+            {isSearchMode && searchAnchor ? (
+                <HeaderSearchPanel
+                    anchor={searchAnchor}
+                    initialQuery={incomingQuery}
+                    leftSlot={renderLeftSlot()}
+                    onClose={() => setIsSearchMode(false)}
+                    pathname={pathname}
+                    rightSlot={template.slots?.headerRight ?? renderDefaultRightSlot()}
+                    styles={styles}
+                    t={t}
+                    visible
+                />
+            ) : null}
 
-            <View style={styles.content}>
+            <View ref={headerRowRef} collapsable={false} onLayout={() => measureSearchAnchor()} style={styles.content}>
                 <View style={styles.leftSlot}>{renderLeftSlot()}</View>
 
                 <View style={styles.centerSlot}>{renderCenterSlot()}</View>
 
-                <View style={styles.rightSlot}>{template.slots?.headerRight ?? renderDefaultRightSlot()}</View>
+                <View style={styles.rightSlot}>{isSearchMode ? null : template.slots?.headerRight ?? renderDefaultRightSlot()}</View>
             </View>
         </Animated.View>
     )

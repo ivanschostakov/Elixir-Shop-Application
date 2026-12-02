@@ -47,6 +47,28 @@ export const getHeaderStyles = (topInset: number, colors: ThemePalette) =>
         centerSlotContent: {
             width: "100%",
         },
+        searchOverlay: {
+            flex: 1,
+        },
+        searchBackdrop: {
+            ...StyleSheet.absoluteFillObject,
+        },
+        searchBackdropBlur: {
+            backgroundColor: colors.veilSoft,
+            flex: 1,
+        },
+        searchAnchor: {
+            alignItems: "flex-start",
+            bottom: 8,
+            flexDirection: "row",
+            gap: 6,
+            position: "absolute",
+        },
+        searchColumn: {
+            flex: 1,
+            maxHeight: "100%",
+            minWidth: 0,
+        },
         title: {
             color: colors.text,
             fontSize: 18,
@@ -62,7 +84,8 @@ export const getHeaderStyles = (topInset: number, colors: ThemePalette) =>
             borderRadius: 999,
             borderWidth: 1,
             flexDirection: "row",
-            minHeight: 48,
+            height: 34,
+            flexShrink: 0,
             paddingHorizontal: 12,
             width: "100%",
         },
@@ -79,7 +102,6 @@ export const getHeaderStyles = (topInset: number, colors: ThemePalette) =>
             fontSize: 16,
             paddingVertical: 0,
         },
-        searchClose: { width: 48, height: 48, alignItems: "center", justifyContent: "center" },
         searchResultsCard: {
             backgroundColor: colors.background,
             borderColor: colors.borderSoft,

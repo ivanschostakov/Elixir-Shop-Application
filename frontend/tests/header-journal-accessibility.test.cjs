@@ -2,7 +2,7 @@ const { test } = require("node:test")
 const assert = require("node:assert/strict")
 const load = require("./load-ts.cjs")
 const elements = tree => Array.isArray(tree) ? tree.flatMap(elements) : tree?.props ? [tree, ...elements(tree.props.children)] : []
-const rn = { Modal: "Modal", Text: "Text", Pressable: "Pressable", View: "View", ScrollView: "Scroll", TextInput: "Input", StyleSheet: { absoluteFill: {}, create: value => value } }
+const rn = { Modal: "Modal", Text: "Text", Pressable: "Pressable", View: "View", ScrollView: "Scroll", TextInput: "Input", KeyboardAvoidingView: "KeyboardAvoiding", Platform: { OS: "ios" }, StyleSheet: { absoluteFill: {}, create: value => value } }
 const theme = { useTheme: () => ({ palette: {} }) }
 
 test("menu and search leave the short header's native bounds, dismiss and navigate", () => {
@@ -28,15 +28,31 @@ test("menu and search leave the short header's native bounds, dismiss and naviga
     const { HeaderSearchPanel } = load("components/header/header-search-panel.tsx", {
         ...mocks, react: { useEffect() {} }, "expo-router": { useRouter: () => ({ push: value => { pushed = value } }) },
         "@/components/header/app-header.constants": {}, "@/components/content/product-content": { getProductContentSubtitle: () => "" },
+        "@/components/platform/app-blur-surface": { AppBlurSurface: "Blur" },
         "@/constants/routes": { ROUTES: {}, getProductRoute: id => "/product/" + id },
         "@/hooks/products/use-product-search": { useProductSearch: () => ({ clearSearch() {}, setQuery() {}, products: [{ id: 9, name: "Result" }], query: "Res" }) },
     })
-    const panel = HeaderSearchPanel({ t: k => k, visible: true, onClose, styles })
-    assert.equal(panel.type, HeaderOverlay)
+    const anchor = { x: 16, y: 62, width: 358 }
+    const panel = HeaderSearchPanel({ anchor, leftSlot: "close", rightSlot: "menu", t: k => k, visible: true, onClose, styles })
+    assert.equal(panel.type, "Modal")
+    assert.equal(panel.props.transparent, true)
+    assert.equal(panel.props.animationType, "none")
+    const anchoredRow = elements(panel).find(el => Array.isArray(el.props.style) && el.props.style[0] === styles.searchAnchor)
+    assert.deepEqual(anchoredRow.props.style[1], { left: anchor.x, top: anchor.y, width: anchor.width })
+    assert.equal(styles.searchAnchor.height, undefined)
+    assert.equal(styles.searchColumn.maxHeight, "100%")
+    assert.equal(styles.searchInputContainer.height, 34)
+    assert.ok(elements(anchoredRow).some(el => el.props.children === "close"))
+    assert.ok(elements(anchoredRow).some(el => el.props.children === "menu"))
+    assert.equal(elements(panel).find(el => el.type === "KeyboardAvoiding").props.behavior, "padding")
     assert.equal(styles.searchResultsCard.position, undefined)
     assert.equal(elements(panel).find(el => el.type === "Scroll").props.keyboardShouldPersistTaps, "handled")
     elements(panel).find(el => el.props.accessibilityLabel === "Result").props.onPress()
     assert.equal(pushed, "/product/9"); assert.equal(closed, 3)
+    panel.props.onRequestClose()
+    elements(panel).find(el => el.props.accessibilityLabel === "nav.closeSearch").props.onPress()
+    anchoredRow.props.onAccessibilityEscape()
+    assert.equal(closed, 6)
 })
 
 test("journal counts inclusive calendar days across leap days, DST and year boundaries", () => {

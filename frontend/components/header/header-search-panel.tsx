@@ -2,6 +2,9 @@ import { useEffect } from "react"
 import {
     ActivityIndicator,
     Image,
+    KeyboardAvoidingView,
+    Modal,
+    Platform,
     Pressable,
     ScrollView,
     Text,
@@ -9,9 +12,8 @@ import {
     View,
 } from "react-native"
 import { useRouter } from "expo-router"
-import { Path, Svg } from "react-native-svg"
-import { HeaderOverlay } from "@/components/header/header-overlay"
-import { CLOSE_ICON_PATH } from "@/components/header/app-header.constants"
+import { SEARCH_BACKDROP_BLUR_INTENSITY } from "@/components/header/app-header.constants"
+import { AppBlurSurface } from "@/components/platform/app-blur-surface"
 
 import { getProductContentSubtitle } from "@/components/content/product-content"
 import type { HeaderSearchPanelProps } from "@/components/header/header-search-panel.types"
@@ -20,14 +22,17 @@ import { useProductSearch } from "@/hooks/products/use-product-search"
 import { useTheme } from "@/providers/theme-provider"
 
 export function HeaderSearchPanel({
+    anchor,
     initialQuery,
+    leftSlot,
     onClose,
     pathname,
+    rightSlot,
     styles,
     t,
     visible,
 }: HeaderSearchPanelProps) {
-    const { palette } = useTheme()
+    const { isDark, palette } = useTheme()
     const router = useRouter()
     const { clearSearch, error, loading, products, query, setQuery } = useProductSearch(visible)
     const hasSearchQuery = query.trim().length > 0
@@ -55,8 +60,8 @@ export function HeaderSearchPanel({
         return null
     }
 
-    return (
-        <HeaderOverlay closeLabel={t("nav.closeSearch")} onClose={onClose}>
+    const searchContent = (
+        <>
             <View style={[styles.searchInputContainer, styles.searchInputContainerConnected]}>
                 <TextInput
                     accessibilityLabel={t("nav.search")}
@@ -75,9 +80,6 @@ export function HeaderSearchPanel({
                     value={query}
                 />
                 {loading ? <ActivityIndicator color={palette.primary} size="small" /> : null}
-                <Pressable accessibilityLabel={t("nav.closeSearch")} accessibilityRole="button" onPress={onClose} style={styles.searchClose}>
-                    <Svg width={24} height={24} viewBox="0 0 24 24"><Path d={CLOSE_ICON_PATH} fill={palette.primary} /></Svg>
-                </Pressable>
             </View>
 
             <View style={[styles.searchResultsCard, styles.searchResultsCardConnected]}>
@@ -152,6 +154,43 @@ export function HeaderSearchPanel({
                     </View>
                 )}
             </View>
-        </HeaderOverlay>
+        </>
+    )
+
+    // Keep the compact header layout, but give the dropdown a full-screen native
+    // parent: overflow out of the 34pt header cannot reliably receive touches.
+    return (
+        <Modal transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
+            <Pressable
+                accessibilityLabel={t("nav.closeSearch")}
+                accessibilityRole="button"
+                onPress={onClose}
+                style={styles.searchBackdrop}
+            >
+                <AppBlurSurface
+                    intensity={SEARCH_BACKDROP_BLUR_INTENSITY}
+                    pointerEvents="none"
+                    style={styles.searchBackdropBlur}
+                    tint={isDark ? "dark" : "light"}
+                />
+            </Pressable>
+            <KeyboardAvoidingView
+                behavior={Platform.OS === "ios" ? "padding" : undefined}
+                pointerEvents="box-none"
+                style={styles.searchOverlay}
+            >
+                <View pointerEvents="box-none" style={styles.searchOverlay}>
+                    <View
+                        onAccessibilityEscape={onClose}
+                        pointerEvents="box-none"
+                        style={[styles.searchAnchor, { left: anchor.x, top: anchor.y, width: anchor.width }]}
+                    >
+                        <View style={styles.leftSlot}>{leftSlot}</View>
+                        <View style={styles.searchColumn}>{searchContent}</View>
+                        <View style={styles.rightSlot}>{rightSlot}</View>
+                    </View>
+                </View>
+            </KeyboardAvoidingView>
+        </Modal>
     )
 }
