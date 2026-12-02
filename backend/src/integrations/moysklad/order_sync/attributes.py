@@ -10,6 +10,7 @@ from src.integrations.moysklad.idempotency import build_customerorder_external_c
 from src.integrations.moysklad.settlement_checkout import order_bonus_consent
 from .common import MOY_SKLAD_DEFAULT_DELIVERY_METHOD_NAMES, MOY_SKLAD_PAYMENT_INTELLECT, MOY_SKLAD_PAYMENT_LATER, MOY_SKLAD_REQUIRED_STORE_NAME, MOY_SKLAD_STATE_NEW_ORDER
 from .address import _delivery_cost_value
+from .positions import welcome_discount_kopecks
 
 
 def _moysklad_order_data(order: Order) -> dict[str, Any]:
@@ -98,6 +99,9 @@ def _moysklad_attr_values(order: Order) -> dict[str, Any]:
         "delivery_cost": optional_str(raw_values.get("delivery_cost")) or _delivery_cost_value(order),
         "created_by_widget": not uses_amgroup(order) or bool(order.amocrm_lead_id),
     }
+    welcome_kopecks = welcome_discount_kopecks(snapshot)
+    if welcome_kopecks > 0:
+        values["welcome_discount_rubles"] = welcome_kopecks / 100
     settlement = snapshot.get("settlement_payment") or {}
     automatic = settlement.get("mode") == "automatic"
     if "balance_consent" in CUSTOMER_ORDER_ATTR_IDS and not automatic:

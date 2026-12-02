@@ -22,6 +22,7 @@ CUSTOMER_ORDER_ATTR_IDS: dict[str, str] = {
     "tracking_number": "c559d4c6-537f-11f1-0a80-1b730010ddf1",
     "site_order_link": "c559d71a-537f-11f1-0a80-1b730010ddf2",
     "delivery_tracking": "6dfc7b81-55c3-11f1-0a80-08cf000a4f89",
+    "welcome_discount_rubles": "24db8361-ee8e-11f1-0a80-0c5700052815",
 }
 
 
