@@ -110,6 +110,8 @@ button, input, textarea, select { font: inherit; }
 .navigation-tag { cursor: pointer; }
 .ant-table-wrapper { border: 1px solid #e7ebef; border-radius: 12px; overflow: hidden; background: #fff; }
 .ant-table-cell { vertical-align: middle; }
+.catalog-products-table { container-type: inline-size; }
+.catalog-variants { max-inline-size: calc(100cqi - 32px); }
 .kanban-board { display: flex; gap: 12px; overflow-x: auto; align-items: flex-start; padding-bottom: 14px; }
 .kanban-column { flex: 0 0 280px; min-height: 520px; padding: 12px; border-radius: 12px; background: #e9edf1; }
 .kanban-column > header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 11px; color: #6c7687; }

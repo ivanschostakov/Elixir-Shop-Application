@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { MemoryRouter } from "react-router-dom"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { apiRequest } from "../../api/client"
@@ -35,6 +35,7 @@ beforeEach(() => {
     addListener: vi.fn(),
     removeListener: vi.fn(),
   }))
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
   product = {
     id: 7,
     system_id: "product-7",
@@ -114,5 +115,31 @@ describe("product storefront visibility", () => {
     expect(await screen.findByText("Hidden")).toBeInTheDocument()
     expect(screen.queryByRole("switch", { name: "Shown in app: Test product" })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /Merchandising/ })).not.toBeInTheDocument()
+  })
+})
+
+describe("product variants", () => {
+  it("expands all variants and their headers, then collapses the table", async () => {
+    product.variants = [
+      { id: 10, system_id: "variant-10", sku: "SKU-10", name: "10 mg", stock: 9, display_stock: 4, price: "990", archived: false, image_url: "" },
+      { id: 60, system_id: "variant-60", sku: "SKU-60", name: "60 mg cartridge", stock: 21, display_stock: 16, price: "5890", archived: true, image_url: "" },
+    ]
+    renderProducts()
+
+    fireEvent.click(await screen.findByRole("button", { name: /expand row/i }))
+    const lastRow = screen.getByRole("row", { name: /^SKU-60 60 mg cartridge/ })
+    expect(within(lastRow).getByRole("cell", { name: "16" })).toBeVisible()
+    expect(within(lastRow).getByText("Archived")).toBeVisible()
+    expect(screen.getByRole("columnheader", { name: "Variant" })).toBeVisible()
+    expect(screen.getByRole("cell", { name: "10 mg" })).toBeVisible()
+
+    fireEvent.click(screen.getByRole("button", { name: /collapse row/i }))
+    expect(screen.queryByRole("columnheader", { name: "Variant" })).not.toBeInTheDocument()
+  })
+
+  it("does not offer an expansion for an empty variant list", async () => {
+    renderProducts()
+    await screen.findByText(product.name)
+    expect(screen.queryByRole("button", { name: /expand row/i })).not.toBeInTheDocument()
   })
 })

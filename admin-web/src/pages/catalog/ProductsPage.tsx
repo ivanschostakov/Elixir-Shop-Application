@@ -165,7 +165,7 @@ export function ProductsPage() {
     ? { title: "Показ в приложении", shown: "Показывается", hidden: "Скрыт" }
     : { title: "Shown in app", shown: "Shown", hidden: "Hidden" }
   const tableColumns = [
-    { title: copy.product, key: "product", render: (_: unknown, row: Product) => <Space><Avatar shape="square" size={48} src={resolveAdminMediaUrl(row.image_url)} icon={<ProductFallback />} /><div className="table-primary"><strong>{row.name}</strong><small>{row.sku}</small><Space size={4} wrap>{row.is_new ? <Tag color="cyan">{copy.newLabel}</Tag> : null}{Number(row.effective_discount_percent) > 0 ? <Tag color="volcano">−{Number(row.effective_discount_percent)}%</Tag> : null}</Space></div></Space> },
+    { title: copy.product, key: "product", minWidth: 190, render: (_: unknown, row: Product) => <Space><Avatar shape="square" size={48} src={resolveAdminMediaUrl(row.image_url)} icon={<ProductFallback />} /><div className="table-primary"><strong>{row.name}</strong><small>{row.sku}</small><Space size={4} wrap>{row.is_new ? <Tag color="cyan">{copy.newLabel}</Tag> : null}{Number(row.effective_discount_percent) > 0 ? <Tag color="volcano">−{Number(row.effective_discount_percent)}%</Tag> : null}</Space></div></Space> },
     { title: copy.source, key: "source", render: () => <Tag bordered={false}>МойСклад</Tag> },
     { title: copy.stock, key: "stock", render: (_: unknown, row: Product) => <div className="table-primary"><strong>{copy.stockShown}: {row.variants.reduce((sum, variant) => sum + variant.display_stock, 0)}</strong><small>{copy.stockActual}: {row.variants.reduce((sum, variant) => sum + variant.stock, 0)} · −{row.effective_stock_reduction}</small></div> },
     { title: copy.price, key: "price", render: (_: unknown, row: Product) => row.variants.length ? `${money(Math.min(...row.variants.map((variant) => Number(variant.price))), "RUB", locale)} — ${money(Math.max(...row.variants.map((variant) => Number(variant.price))), "RUB", locale)}` : "—" },
@@ -217,12 +217,35 @@ export function ProductsPage() {
         onClearSelection={() => setSelectedRowKeys([])}
       />
       <Table<Product>
+        className="catalog-products-table"
         rowKey="id"
         loading={query.isLoading}
         dataSource={query.data?.items}
         rowSelection={{ selectedRowKeys, preserveSelectedRowKeys: true, onChange: setSelectedRowKeys }}
         pagination={{ current: page, pageSize, total: query.data?.total, showSizeChanger: false, onChange: (nextPage) => updateFilters({ page: nextPage }) }}
-        expandable={{ expandedRowRender: (product) => <Table rowKey="id" pagination={false} size="small" dataSource={product.variants} columns={[{ title: "SKU", dataIndex: "sku" }, { title: locale === "ru" ? "Вариант" : "Variant", dataIndex: "name" }, { title: copy.stockActual, dataIndex: "stock" }, { title: copy.stockShown, dataIndex: "display_stock" }, { title: copy.price, dataIndex: "price", render: (value: string) => money(value, "RUB", locale) }, { title: copy.state, dataIndex: "archived", render: (value: boolean) => <Tag color={value ? "default" : "green"}>{value ? copy.archivedState : copy.active}</Tag> }]} /> }}
+        expandable={{
+          rowExpandable: (product) => product.variants.length > 0,
+          expandedRowRender: (product) => (
+            // A separate container avoids Ant Design's negative margins on direct nested tables.
+            <div className="catalog-variants">
+              <Table<Product["variants"][number]>
+                rowKey="id"
+                pagination={false}
+                size="small"
+                scroll={{ x: 640 }}
+                dataSource={product.variants}
+                columns={[
+                  { title: "SKU", dataIndex: "sku" },
+                  { title: locale === "ru" ? "Вариант" : "Variant", dataIndex: "name" },
+                  { title: copy.stockActual, dataIndex: "stock" },
+                  { title: copy.stockShown, dataIndex: "display_stock" },
+                  { title: copy.price, dataIndex: "price", render: (value: string) => money(value, "RUB", locale) },
+                  { title: copy.state, dataIndex: "archived", render: (value: boolean) => <Tag color={value ? "default" : "green"}>{value ? copy.archivedState : copy.active}</Tag> },
+                ]}
+              />
+            </div>
+          ),
+        }}
         columns={tableColumns.filter((column) => visibleColumns.includes(String(column.key)))}
       />
       <Drawer width={620} open={Boolean(selected)} onClose={closeProduct} title={copy.drawer} extra={canManage ? <Button type="primary" loading={update.isPending} onClick={() => void form.validateFields().then((values) => update.mutate(values))}>{copy.save}</Button> : null}>
