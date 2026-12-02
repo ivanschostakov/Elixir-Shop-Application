@@ -1,5 +1,5 @@
 import { useRef, useState } from "react"
-import { ActivityIndicator, Image, Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native"
+import { ActivityIndicator, Alert, type AlertButton, Image, Modal, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native"
 import { router, type Href } from "expo-router"
 
 import { getProductRoute, ROUTES } from "@/constants/routes"
@@ -17,6 +17,7 @@ import { getMyAppRewards } from "@/services/api/benefits"
 import type { AppRewardsResponse } from "@/services/api/benefits.types"
 import type { SettlementResponse } from "@/services/api/settlement"
 import { bindMyReferrerCode, detachMyReferrerCode, getMyPromotions } from "@/services/api/users"
+import { commerceAccountRevision } from "@/services/commerce-account"
 import { confirmPromoBinding } from "@/screens/cart/confirm-promo-binding"
 import { getErrorMessage } from "@/utils/errors"
 import { createUuid } from "@/utils/uuid"
@@ -42,11 +43,10 @@ export function DiscountsDetails({ section, account, accountStatus, userId, onCl
     const { t } = useLanguage()
     const { palette, accentPalette } = useTheme()
     const { bottom } = useAppSafeAreaInsets()
-    const [confirm, setConfirm] = useState<{ step: 1 | 2; code: string; id: string } | null>(null)
     const [busy, setBusy] = useState(false)
     const [notice, setNotice] = useState("")
     const [entry, setEntry] = useState("")
-    const submitting = useRef(false)
+    const pendingAction = useRef<"bind" | "unlink" | null>(null)
     const offers = useAsyncData<ProfilePromotionResponse[]>({
         deps: [userId], enabled: section === "offers", fetcher: getMyPromotions, initialData: [], showErrorAlert: false,
     })
@@ -59,13 +59,14 @@ export function DiscountsDetails({ section, account, accountStatus, userId, onCl
         router.push(href)
     }
 
-    function cancel() {
-        if (!submitting.current) setConfirm(null)
+    function close() {
+        if (pendingAction.current !== "unlink") onClose()
     }
+
     async function bind() {
         const code = entry.trim()
-        if (!code || submitting.current || account?.status !== "fresh" || account.referrer_promo_code) return
-        submitting.current = true
+        if (!code || pendingAction.current || account?.status !== "fresh" || account.referrer_promo_code) return
+        pendingAction.current = "bind"
         setBusy(true)
         setNotice("")
         try {
@@ -78,54 +79,56 @@ export function DiscountsDetails({ section, account, accountStatus, userId, onCl
             setNotice(getErrorMessage(error, t("cart.promoCodeUnavailableMessage")))
         } finally {
             setBusy(false)
-            submitting.current = false
+            pendingAction.current = null
         }
     }
+
+    function confirmUnlink(title: string, message: string, action: Pick<AlertButton, "text" | "style">): Promise<boolean> {
+        if (Platform.OS === "web") return Promise.resolve(window.confirm(`${title}\n\n${message}`))
+        return new Promise(resolve => Alert.alert(title, message, [
+            { text: t("common.cancel"), style: "cancel", onPress: () => resolve(false) },
+            { ...action, onPress: () => resolve(true) },
+        ], { cancelable: true, onDismiss: () => resolve(false) }))
+    }
+
     async function unlink() {
-        if (confirm?.step !== 2 || submitting.current) return
-        submitting.current = true
+        const code = account?.referrer_promo_code
+        if (!code || account.status !== "fresh" || accountStatus || pendingAction.current) return
+        const revision = commerceAccountRevision()
+        pendingAction.current = "unlink"
         setBusy(true)
+        setNotice("")
         try {
-            await detachMyReferrerCode(confirm.code, confirm.id)
+            const proceed = await confirmUnlink(
+                t("profile.referral.detachConfirmTitle"),
+                t("profile.referral.detachConfirmMessage").replace("{code}", code),
+                { text: t("payment.continue") },
+            )
+            if (!proceed || revision !== commerceAccountRevision()) return
+            const confirmed = await confirmUnlink(
+                t("profile.referral.detachLossTitle"),
+                t("profile.referral.detachLossMessage").replace("{code}", code),
+                { text: t("profile.referral.detachAction"), style: "destructive" },
+            )
+            if (!confirmed || revision !== commerceAccountRevision()) return
+            await detachMyReferrerCode(code, createUuid())
             onUnlinked()
             setNotice(t("profile.referral.detachSuccessTitle") + ". " + t("profile.referral.detachSuccessMessage"))
         } catch (error) {
             setNotice(getErrorMessage(error, t("profile.referral.detachFailed")))
         } finally {
-            setConfirm(null)
             setBusy(false)
-            submitting.current = false
+            pendingAction.current = null
         }
     }
 
-    // Keep one native modal mounted: presenting a second iOS modal while the first
-    // is dismissing can drop the irreversible-loss confirmation.
-    if (confirm?.step) return <Modal visible transparent animationType="fade" onRequestClose={cancel}>
-        <View style={[styles.modalBackdrop, styles.confirmBackdrop]}>
-            <Pressable accessible={false} style={styles.dismissArea} onPress={cancel} />
-            <ScrollView accessibilityViewIsModal onAccessibilityEscape={cancel} style={styles.confirmBox} contentContainerStyle={styles.confirmBody}>
-                <Text key={confirm.step} accessibilityRole="header" accessibilityLiveRegion="assertive" style={styles.detailTitle}>
-                    {t(confirm.step === 1 ? "profile.referral.detachConfirmTitle" : "profile.referral.detachLossTitle")}</Text>
-                <Text style={styles.body}>{t(confirm.step === 1 ? "profile.referral.detachConfirmMessage" : "profile.referral.detachLossMessage").replace("{code}", confirm.code)}</Text>
-                <Pressable accessibilityRole="button" disabled={busy} style={styles.action} onPress={cancel}>
-                    <Text style={styles.actionLabel}>{t("common.cancel")}</Text>
-                </Pressable>
-                <Pressable key={confirm.step} accessibilityRole="button" disabled={busy} style={styles.action}
-                    onPress={confirm.step === 1 ? () => setConfirm({ ...confirm, step: 2 }) : unlink}>
-                    <Text style={[styles.actionLabel, confirm.step === 2 && { color: palette.danger }]}>{t(busy ? "profile.referral.detachLoading"
-                        : confirm.step === 1 ? "payment.continue" : "profile.referral.detachAction")}</Text>
-                </Pressable>
-            </ScrollView>
-        </View>
-    </Modal>
-
-    return <Modal visible transparent animationType="fade" onRequestClose={onClose}>
+    return <Modal visible transparent animationType="fade" onRequestClose={close}>
         <View style={styles.modalBackdrop}>
-            <Pressable accessible={false} importantForAccessibility="no" onPress={onClose} style={styles.dismissArea} />
-            <View accessibilityViewIsModal onAccessibilityEscape={onClose} style={[styles.sheet, { paddingBottom: Math.max(bottom, 12) }]}>
+            <Pressable accessible={false} importantForAccessibility="no" onPress={close} style={styles.dismissArea} />
+            <View accessibilityViewIsModal onAccessibilityEscape={close} style={[styles.sheet, { paddingBottom: Math.max(bottom, 12) }]}>
                 <View style={styles.sheetHeader}>
                     <Text accessibilityRole="header" style={styles.sheetTitle}>{t(`profile.discounts.${section}`)}</Text>
-                    <Pressable accessibilityRole="button" accessibilityLabel={t("common.close")} onPress={onClose} style={styles.iconButton}>
+                    <Pressable accessibilityRole="button" accessibilityLabel={t("common.close")} onPress={close} style={styles.iconButton}>
                         <Image accessible={false} source={discountsIcons.close} style={{ width: 17, height: 17, tintColor: palette.mutedText }} />
                     </Pressable>
                 </View>
@@ -169,9 +172,11 @@ export function DiscountsDetails({ section, account, accountStatus, userId, onCl
                         {account?.referrer_promo_code ? <View style={styles.detailCard}>
                             <Text style={styles.rowSubtitle}>{t("profile.referral.attachedPromo")}</Text>
                             <Text selectable style={styles.value}>{account.referrer_promo_code}</Text>
-                            {account.status === "fresh" && !accountStatus && <Pressable accessibilityRole="button" style={styles.action}
-                                onPress={() => { setNotice(""); setConfirm({ step: 1, code: account.referrer_promo_code!, id: createUuid() }) }}>
-                                <Text style={[styles.actionLabel, { color: palette.danger }]}>{t("profile.referral.detachAction")}</Text>
+                            {account.status === "fresh" && !accountStatus && <Pressable accessibilityRole="button" disabled={busy} onPress={unlink}
+                                style={[styles.action, busy && styles.pressed]}>
+                                <Text style={[styles.actionLabel, { color: palette.danger }]}>
+                                    {t(busy ? "profile.referral.detachLoading" : "profile.referral.detachAction")}
+                                </Text>
                             </Pressable>}
                         </View> : !accountStatus && account?.status === "fresh" && <View style={styles.detailCard}>
                             <Text style={styles.body}>{t("profile.discounts.noAttachedPromo")}</Text>

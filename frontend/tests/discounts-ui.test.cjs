@@ -19,11 +19,13 @@ function press(tree, label) {
     const button = all(tree, n => n.type === "Pressable" &&
         (n.props.accessibilityLabel === label || textOf(n).includes(label)))[0]
     assert.ok(button, label)
-    button.props.onPress()
+    return button.props.onPress()
 }
 
 function setup(program, options = {}) {
     let user = { id: 1 }, section = null, destination = null
+    let accountRevision = 0
+    const alerts = []
     const snapshot = { loyalty_program: program, fetched_at: "2026-11-21T12:00:00Z", status: "fresh",
         balance_rubles: "1250.75", total_purchases_rubles: "125000", own_promo_code: "MYCODE", referrer_promo_code: "COMPANY", ...options.account }
     const getMySettlement = async () => snapshot
@@ -37,6 +39,8 @@ function setup(program, options = {}) {
         react: { Fragment: "Fragment", useEffect: () => {}, useCallback: f => f, useRef: current => ({ current }), useState: () => [section, s => { section = s }] },
         "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
         "react-native": { ...Object.fromEntries(["ActivityIndicator", "Image", "Modal", "Pressable", "ScrollView", "Text", "TextInput", "View"].map(x => [x, x])),
+            Alert: { alert: (title, message, buttons, options) => alerts.push({ title, message, buttons, options }) },
+            Platform: { OS: options.platform ?? "ios" },
             useWindowDimensions: () => ({ width: 390, fontScale: 1 }) },
         "expo-router": { useFocusEffect: () => {}, router: { push: href => { destination = href }, dismissTo: href => { destination = href } } },
         "@/components/templates/feed-template": { FeedTemplate: "Feed" },
@@ -51,6 +55,7 @@ function setup(program, options = {}) {
         "@/screens/profile/discounts-menu-assets": { discountsIcons: {}, discountsHero: 1 },
         "@/services/api/settlement": { getMySettlement },
         "@/services/api/users": { getMyPromotions, detachMyReferrerCode: options.unlink, bindMyReferrerCode: options.bind },
+        "@/services/commerce-account": { commerceAccountRevision: () => accountRevision },
         "@/screens/cart/confirm-promo-binding": { confirmPromoBinding: async () => options.confirmBind !== false },
         "@/services/api/benefits": { getMyAppRewards },
         "@/utils/settlement": money,
@@ -76,31 +81,88 @@ function setup(program, options = {}) {
         return child.type({ ...child.props, onUnlinked: () => { snapshot.referrer_promo_code = null },
             onBound: code => { snapshot.referrer_promo_code = code } })
     }
-    return { screen: Screen, menu, details, setUser: value => { user = value }, destination: () => destination }
+    return { screen: Screen, menu, details, alerts, setUser: value => { user = value; accountRevision++ }, destination: () => destination }
 }
 
-test("unlink needs two confirmations; back or cancel submits nothing, repeated taps submit once", async () => {
+test("unlink needs two native confirmations; dismiss or cancel submits nothing, repeated taps submit once", async () => {
     const calls = []
     const h = setup(2, { unlink: async (...args) => { calls.push(args) } })
     const codes = () => h.details("Промокоды")
     const start = () => press(codes(), "Отвязать промокод")
-    const next = () => press(codes(), "Продолжить")
-    start()
+    const lastAlert = () => h.alerts.at(-1)
+
+    let pending = start()
     assert.match(textOf(codes()), /COMPANY/)
-    assert.match(textOf(codes()), /прогресс скидки сгорит/)
-    press(codes(), "Отмена")
-    start(); next()
-    assert.match(textOf(codes()), /«COMPANY» можно будет ввести снова/)
-    assert.match(textOf(codes()), /с базовых 3%/)
-    codes().props.onRequestClose()
+    assert.equal(lastAlert().title, translate("profile.referral.detachConfirmTitle"))
+    assert.match(lastAlert().message, /«COMPANY».*прогресс скидки сгорит/)
+    assert.equal(lastAlert().buttons[0].style, "cancel")
+    lastAlert().buttons[0].onPress()
+    await pending
+    assert.equal(h.alerts.length, 1)
+
+    pending = start()
+    assert.equal(lastAlert().buttons[1].text, translate("payment.continue"))
+    lastAlert().buttons[1].onPress()
+    await Promise.resolve()
+    assert.equal(lastAlert().title, translate("profile.referral.detachLossTitle"))
+    assert.match(lastAlert().message, /«COMPANY» можно будет ввести снова/)
+    assert.match(lastAlert().message, /с базовых 3%/)
+    assert.equal(lastAlert().options.cancelable, true)
+    lastAlert().options.onDismiss()
+    await pending
     assert.deepEqual(calls, [])
-    start(); next()
+
     const confirm = all(codes(), n => n.type === "Pressable" && textOf(n).includes("Отвязать промокод"))[0]
-    await Promise.all([confirm.props.onPress(), confirm.props.onPress()])
+    pending = confirm.props.onPress()
+    await confirm.props.onPress()
+    assert.equal(h.alerts.length, 4)
+    lastAlert().buttons[1].onPress()
+    await Promise.resolve()
+    const destructive = lastAlert().buttons[1]
+    assert.equal(destructive.text, translate("profile.referral.detachAction"))
+    assert.equal(destructive.style, "destructive")
+    assert.deepEqual(calls, [])
+    destructive.onPress()
+    destructive.onPress()
+    await Promise.resolve()
+    codes().props.onRequestClose()
+    assert.ok(all(h.menu(), n => typeof n.type === "function").length)
+    await pending
     assert.deepEqual(calls, [["COMPANY", "test-op"]])
     assert.ok(!textOf(codes()).includes("COMPANY"))
     assert.match(textOf(codes()), /прогресс скидки сгорел/)
     assert.match(textOf(codes()), /MYCODE/)
+})
+
+test("confirming a native unlink after the account changes never submits", async () => {
+    const calls = []
+    const h = setup(2, { unlink: async (...args) => { calls.push(args) } })
+    const pending = press(h.details("Промокоды"), "Отвязать промокод")
+    h.alerts[0].buttons[1].onPress()
+    await Promise.resolve()
+    h.setUser({ id: 2 })
+    h.alerts[1].buttons[1].onPress()
+    await pending
+    assert.deepEqual(calls, [])
+})
+
+test("web unlink shows both warnings in browser confirmations", async () => {
+    const messages = []
+    const calls = []
+    const originalWindow = globalThis.window
+    globalThis.window = { confirm: message => { messages.push(message); return true } }
+    try {
+        const h = setup(2, { platform: "web", unlink: async (...args) => { calls.push(args) } })
+        await press(h.details("Промокоды"), "Отвязать промокод")
+        assert.deepEqual(h.alerts, [])
+        assert.equal(messages.length, 2)
+        assert.match(messages[0], /«COMPANY».*прогресс скидки сгорит/)
+        assert.match(messages[1], /с базовых 3%/)
+        assert.deepEqual(calls, [["COMPANY", "test-op"]])
+    } finally {
+        if (originalWindow === undefined) delete globalThis.window
+        else globalThis.window = originalWindow
+    }
 })
 
 test("profile binds the server-confirmed code without an order; cancel never binds", async () => {
