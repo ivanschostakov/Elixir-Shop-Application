@@ -12,7 +12,9 @@ def _amount(raw: Any) -> Decimal | None:
         return None
 
 
-def order_pricing_breakdown(snapshot: dict[str, Any] | None) -> OrderPricingBreakdownRead:
+def order_pricing_breakdown(
+    snapshot: dict[str, Any] | None, *, manager_order_total: Decimal | None = None,
+) -> OrderPricingBreakdownRead:
     snapshot = snapshot or {}
     discounts = []
     benefits = snapshot.get("benefits")
@@ -36,6 +38,7 @@ def order_pricing_breakdown(snapshot: dict[str, Any] | None) -> OrderPricingBrea
 
     settlement = snapshot.get("settlement_payment")
     balance = None
+    agreed_amount_due = None
     if isinstance(settlement, dict) and settlement:
         before = _amount(settlement.get("gross_rubles"))
         state = settlement.get("status")
@@ -52,5 +55,11 @@ def order_pricing_breakdown(snapshot: dict[str, Any] | None) -> OrderPricingBrea
             if before is not None and estimated is not None and estimated > before:
                 estimated = None
             balance = OrderBalanceBreakdownRead(status="pending", before_balance=before, amount=estimated)
+            cash = _amount(settlement.get("cash_rubles"))
+            if (manager_order_total is not None and state == "reserved"
+                    and cash == manager_order_total and before is not None and applied is not None
+                    and before - applied == cash):
+                balance.amount = applied
+                agreed_amount_due = cash
 
-    return OrderPricingBreakdownRead(discounts=discounts, balance=balance)
+    return OrderPricingBreakdownRead(discounts=discounts, balance=balance, agreed_amount_due=agreed_amount_due)

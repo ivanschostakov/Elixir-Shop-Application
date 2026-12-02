@@ -1,6 +1,7 @@
 import { cleanup, getDefaultNormalizer, render, screen, within } from "@testing-library/react"
 import { afterEach, expect, test } from "vitest"
 import { money } from "../../utils/format"
+import { orderPaymentMethodLabel } from "../../i18n/domain"
 import { OrderPricingSummary } from "./OrderPricingSummary"
 
 const formatted = (amount: number) => getDefaultNormalizer()(money(amount))
@@ -43,4 +44,21 @@ test("confirmed balance coverage can legitimately leave a final zero", () => {
   expect(row("Учтено с баланса").getByText(`−${formatted(13011.55)}`)).toBeTruthy()
   expect(row("Итого").getByText(formatted(0))).toBeTruthy()
   expect(screen.queryByText("Ожидаемое списание с баланса")).toBeNull()
+})
+
+test("an SBP order already handed to a manager shows the agreed amount with the balance still reserved", () => {
+  const handedOff = {
+    ...order,
+    payment_method: "sbp",
+    manager_handoff_reason: "payment_reconciliation",
+    pricing_breakdown: {
+      discounts: [],
+      balance: { status: "pending" as const, before_balance: "20581.82", amount: "1806.00" },
+      agreed_amount_due: "18775.82",
+    },
+  }
+  expect(orderPaymentMethodLabel(handedOff, "ru")).toBe("Через менеджера")
+  render(<OrderPricingSummary order={handedOff} locale="ru" />)
+  expect(row("К оплате").getByText(formatted(18775.82))).toBeTruthy()
+  expect(row("Ожидаемое списание с баланса").getByText(`−${formatted(1806)}`)).toBeTruthy()
 })

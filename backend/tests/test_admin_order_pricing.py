@@ -47,6 +47,34 @@ def test_confirmed_balance_uses_the_actual_exact_amount_not_the_estimate():
     assert pricing.balance.amount == Decimal("4085.15")
 
 
+def test_handed_off_sbp_order_keeps_bank_reference_and_displays_exact_reserved_amount():
+    now = ufa_now()
+    order = Order(
+        id=1, order_code="EP-TEST", user=User(id=12, name="Test", surname="Customer"),
+        status="Ожидание ответа", items_count=8, total_quantity=9, basket_subtotal=Decimal("21860.00"),
+        delivery_total=Decimal("377.62"), grand_total=Decimal("18775.82"), currency="RUB",
+        selected_delivery_service="CDEK", payment_method="sbp", payment_status="pending",
+        payment_provider="intellectmoney", payment_invoice_id="3600000000", amocrm_lead_id=15,
+        is_paid=False, is_canceled=False, created_at=now, updated_at=now,
+        checkout_snapshot={
+            "manager_delivery": {"state": "confirmed", "lead": "15", "original_method": "sbp",
+                                 "reason": "payment_reconciliation", "verified": False},
+            "settlement_payment": {"status": "reserved", "gross_rubles": "20581.82",
+                                   "cash_rubles": "18775.82", "balance_rubles": "1806.00"},
+        },
+    )
+    detail = serialize_admin_order_detail(order)
+    assert detail.manager_handoff_reason == "payment_reconciliation"
+    assert detail.payment_method == "sbp"
+    assert detail.payment_invoice_id == "3600000000"
+    assert detail.pricing_breakdown.agreed_amount_due == Decimal("18775.82")
+    assert detail.pricing_breakdown.balance.status == "pending"
+    assert detail.pricing_breakdown.balance.amount == Decimal("1806.00")
+
+    order.checkout_snapshot["settlement_payment"]["balance_rubles"] = "1700.00"
+    assert serialize_admin_order_detail(order).pricing_breakdown.agreed_amount_due is None
+
+
 def test_missing_released_or_invalid_balance_does_not_invent_an_amount():
     assert order_pricing_breakdown({}).balance is None
     for state, expected in (("released", "released"), ("awaiting_invoice", "pending"), ("confirmed", "pending")):

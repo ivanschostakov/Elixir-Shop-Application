@@ -176,6 +176,7 @@ export type OrderListItem = {
   grand_total: string
   currency: string
   payment_method: string | null
+  manager_handoff_reason?: string | null
   payment_status: string
   delivery_service: string
   is_paid: boolean
@@ -224,6 +225,7 @@ export type OrderDetail = OrderListItem & {
   pricing_breakdown?: {
     discounts: Array<{ source_kind: string; amount: string; code: string | null; discount_percent: string | null }>
     balance: { status: "pending" | "confirmed" | "released"; before_balance: string | null; amount: string | null } | null
+    agreed_amount_due?: string | null
   }
 }
 

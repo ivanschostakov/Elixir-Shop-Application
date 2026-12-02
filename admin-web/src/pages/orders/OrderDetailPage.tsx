@@ -9,7 +9,7 @@ import { useAuth } from "../../auth/AuthProvider"
 import { PageHeader } from "../../components/PageHeader"
 import { QueryState } from "../../components/QueryState"
 import { useLanguage } from "../../i18n/LanguageProvider"
-import { domainLabel } from "../../i18n/domain"
+import { domainLabel, orderPaymentMethodLabel } from "../../i18n/domain"
 import { dateTime, money, statusColors, statusLabel } from "../../utils/format"
 import { OrderIntegrationReference } from "./OrderIntegrationReference"
 import { OrderPricingSummary } from "./OrderPricingSummary"
@@ -77,7 +77,7 @@ export function OrderDetailPage() {
           {hasPermission("orders.recover") ? (
             <Card className="action-strip" title={copy.recovery} extra={<Typography.Text type="secondary">{copy.recoveryHint}</Typography.Text>}>
               <Space wrap>
-                <Button icon={<CreditCardOutlined />} loading={operation.isPending && operation.variables?.name === "payment_check"} disabled={order.is_paid || order.payment_method?.toLowerCase() !== "sbp" || !order.payment_invoice_id || runningOperations.has("payment_check")} onClick={() => operation.mutate({ order, name: "payment_check" })}>{copy.checkPayment}</Button>
+                <Button icon={<CreditCardOutlined />} loading={operation.isPending && operation.variables?.name === "payment_check"} disabled={Boolean(order.manager_handoff_reason) || order.is_paid || order.payment_method?.toLowerCase() !== "sbp" || !order.payment_invoice_id || runningOperations.has("payment_check")} onClick={() => operation.mutate({ order, name: "payment_check" })}>{copy.checkPayment}</Button>
                 <Button icon={<SyncOutlined />} loading={operation.isPending && operation.variables?.name === "moysklad_sync"} disabled={runningOperations.has("moysklad_order_sync")} onClick={() => operation.mutate({ order, name: "moysklad_sync" })}>{copy.syncOrder}</Button>
                 <Button icon={<TruckOutlined />} loading={operation.isPending && operation.variables?.name === "delivery_create"} disabled={Boolean(order.delivery_created_at || order.delivery_provider_ref) || runningOperations.has("delivery_create")} onClick={() => operation.mutate({ order, name: "delivery_create" })}>{copy.createDelivery}</Button>
               </Space>
@@ -109,9 +109,9 @@ export function OrderDetailPage() {
               <Card title={copy.payment}>
                 <Descriptions column={1} size="small">
                   <Descriptions.Item label={locale === "ru" ? "Статус" : "Status"}><Tag color={order.is_paid ? "green" : order.payment_error ? "red" : "orange"}>{domainLabel(order.payment_status, locale)}</Tag></Descriptions.Item>
-                  <Descriptions.Item label={copy.method}>{order.payment_method?.toUpperCase() || "—"}</Descriptions.Item>
-                  <Descriptions.Item label={copy.provider}>{order.payment_provider || "—"}</Descriptions.Item>
-                  <Descriptions.Item label={copy.invoice}>{order.payment_invoice_id || "—"}</Descriptions.Item>
+                  <Descriptions.Item label={copy.method}>{orderPaymentMethodLabel(order, locale)}</Descriptions.Item>
+                  {!order.manager_handoff_reason && <Descriptions.Item label={copy.provider}>{order.payment_provider || "—"}</Descriptions.Item>}
+                  {!order.manager_handoff_reason && <Descriptions.Item label={copy.invoice}>{order.payment_invoice_id || "—"}</Descriptions.Item>}
                   <Descriptions.Item label={copy.paidAt}>{dateTime(order.payment_paid_at, locale)}</Descriptions.Item>
                 </Descriptions>
               </Card>

@@ -28,6 +28,7 @@ from src.app.services.catalog_merchandising import (
 )
 from src.app.services.review_attachments import build_review_attachment_url
 from src.app.services.admin.order_pricing import order_pricing_breakdown
+from src.app.services.orders import manager_delivery
 from src.database.models import Banner, BusinessContentPage, BusinessContentVersion, Order, Product, ProductCategory, ProductQuestion, Review, ReviewModerationEvent
 from src.database.models.orders.history import get_order_status_code
 from src.integrations.amocrm.links import amocrm_record_url
@@ -62,6 +63,7 @@ def customer_compact(user) -> CustomerCompact:
 
 
 def serialize_admin_order(order: Order) -> AdminOrderListItem:
+    handoff = manager_delivery.receipt(order) if manager_delivery.accepted(order) else {}
     return AdminOrderListItem(
         id=order.id,
         order_code=order.order_code,
@@ -74,6 +76,7 @@ def serialize_admin_order(order: Order) -> AdminOrderListItem:
         grand_total=order.grand_total,
         currency=order.currency,
         payment_method=order.payment_method,
+        manager_handoff_reason=handoff.get("reason"),
         payment_status=order.payment_status,
         delivery_service=order.selected_delivery_service,
         is_paid=order.is_paid,
@@ -103,7 +106,10 @@ def serialize_admin_order_detail(order: Order) -> AdminOrderDetail:
         **base,
         basket_subtotal=order.basket_subtotal,
         delivery_total=order.delivery_total,
-        pricing_breakdown=order_pricing_breakdown(order.checkout_snapshot),
+        pricing_breakdown=order_pricing_breakdown(
+            order.checkout_snapshot,
+            manager_order_total=order.grand_total if base["manager_handoff_reason"] else None,
+        ),
         comment=order.comment,
         delivery_string=order.delivery_string,
         delivery_period_min=order.delivery_period_min,

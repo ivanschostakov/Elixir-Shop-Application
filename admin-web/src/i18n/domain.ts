@@ -1,4 +1,11 @@
-import type { Locale } from "../api/types"
+import type { Locale, OrderListItem } from "../api/types"
+
+export function orderPaymentMethodLabel(order: Pick<OrderListItem, "payment_method" | "manager_handoff_reason">, locale: Locale) {
+  if (order.manager_handoff_reason || order.payment_method === "later") {
+    return locale === "ru" ? "Через менеджера" : "Through a manager"
+  }
+  return order.payment_method?.toUpperCase() || "—"
+}
 
 const labels: Record<string, { ru: string; en: string }> = {
   none: { ru: "Нет", en: "None" },

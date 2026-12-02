@@ -18,6 +18,7 @@ class AdminOrderListItem(BaseModel):
     grand_total: Decimal
     currency: str
     payment_method: str | None
+    manager_handoff_reason: str | None = None
     payment_status: str
     delivery_service: str
     is_paid: bool
@@ -62,6 +63,7 @@ class OrderBalanceBreakdownRead(BaseModel):
 class OrderPricingBreakdownRead(BaseModel):
     discounts: list[OrderDiscountRead] = Field(default_factory=list)
     balance: OrderBalanceBreakdownRead | None = None
+    agreed_amount_due: Decimal | None = None
 
 
 class AdminOrderDetail(AdminOrderListItem):

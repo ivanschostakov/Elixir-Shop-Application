@@ -2,7 +2,7 @@ import type { Locale, OrderDetail } from "../../api/types"
 import { money } from "../../utils/format"
 
 type PricingOrder = Pick<OrderDetail, "basket_subtotal" | "delivery_total" | "grand_total" | "currency" |
-  "payment_method" | "is_paid" | "is_canceled" | "pricing_breakdown">
+  "payment_method" | "manager_handoff_reason" | "is_paid" | "is_canceled" | "pricing_breakdown">
 
 const labels = {
   ru: {
@@ -25,7 +25,7 @@ const labels = {
 
 export function OrderPricingSummary({ order, locale }: { order: PricingOrder; locale: Locale }) {
   const copy = labels[locale]
-  const { discounts = [], balance } = order.pricing_breakdown ?? {}
+  const { discounts = [], balance, agreed_amount_due } = order.pricing_breakdown ?? {}
   const pending = balance?.status === "pending"
   const unconfirmed = !order.is_paid && balance != null && balance.status !== "confirmed"
   const format = (amount: string) => money(amount, order.currency, locale)
@@ -50,9 +50,11 @@ export function OrderPricingSummary({ order, locale }: { order: PricingOrder; lo
       ? amountRow("before-balance", copy.beforeBalance, format(balance.before_balance)) : null}
     {balance?.amount != null && Number(balance.amount) > 0 && (!pending || !order.is_canceled)
       ? amountRow("balance", pending ? copy.projectedBalance : copy.confirmedBalance, `−${format(balance.amount)}`) : null}
-    {unconfirmed
-      ? amountRow("total", copy.due, order.is_canceled || balance.status === "released" ? copy.unconfirmed
-        : order.payment_method === "later" ? copy.manager : copy.pending, true)
+    {agreed_amount_due != null
+      ? amountRow("total", copy.due, format(agreed_amount_due), true)
+      : unconfirmed
+        ? amountRow("total", copy.due, order.is_canceled || balance.status === "released" ? copy.unconfirmed
+          : order.manager_handoff_reason || order.payment_method === "later" ? copy.manager : copy.pending, true)
       : amountRow("total", copy.total, format(order.grand_total), true)}
   </div>
 }

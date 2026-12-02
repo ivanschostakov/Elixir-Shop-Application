@@ -9,7 +9,7 @@ import { PageHeader } from "../../components/PageHeader"
 import { parseVisibleColumns, TableToolbar, type TableColumnOption } from "../../components/TableToolbar"
 import { useAuth } from "../../auth/AuthProvider"
 import { useLanguage } from "../../i18n/LanguageProvider"
-import { domainLabel } from "../../i18n/domain"
+import { domainLabel, orderPaymentMethodLabel } from "../../i18n/domain"
 import { dateTime, money, statusColors, statusLabel } from "../../utils/format"
 
 const kanbanStatuses: OrderStatusCode[] = ["processing", "checkout_failed", "created", "invoice_sent", "paid", "waiting_response", "packaged", "sent", "delivered", "completed", "canceled"]
@@ -63,7 +63,7 @@ export function OrdersPage() {
     ) },
     { title: copy.customer, key: "customer", render: (_: unknown, record: OrderListItem) => <div className="table-primary">{hasPermission("customers.read") ? <Link to={`/customers/${record.customer.id}`}>{record.customer.name} {record.customer.surname}</Link> : <span>{record.customer.name} {record.customer.surname}</span>}<small>{record.customer.phone_number || record.customer.email || "—"}</small></div> },
     { title: copy.status, dataIndex: "status_code", key: "status", render: (value: OrderStatusCode) => <Tag color={statusColors[value]}>{statusLabel(value, locale)}</Tag> },
-    { title: copy.payment, key: "payment", render: (_: unknown, record: OrderListItem) => <div className="table-primary"><span>{domainLabel(record.payment_status, locale)}</span><small>{record.payment_method?.toUpperCase() || "—"}</small></div> },
+    { title: copy.payment, key: "payment", render: (_: unknown, record: OrderListItem) => <div className="table-primary"><span>{domainLabel(record.payment_status, locale)}</span><small>{orderPaymentMethodLabel(record, locale)}</small></div> },
     { title: copy.delivery, dataIndex: "delivery_service", key: "delivery", render: (value: string) => value || "—" },
     { title: copy.total, key: "total", align: "right" as const, render: (_: unknown, record: OrderListItem) => <strong>{money(record.grand_total, record.currency, locale)}</strong> },
     { title: copy.created, dataIndex: "created_at", key: "created", render: (value: string) => dateTime(value, locale) },
