@@ -4,6 +4,12 @@ from src.database.models import Order, User
 from src.normalize import coerce_uuid
 
 
+def order_payment_status_clause(payment_status: str):
+    if payment_status == "failed":
+        return Order.payment_status.in_(("error", "canceled", "refunded"))
+    return Order.payment_status == payment_status
+
+
 def order_search_clause(query: str | None, *, include_customer: bool = False):
     value = (query or "").strip()
     number = value.lstrip("#№").strip()

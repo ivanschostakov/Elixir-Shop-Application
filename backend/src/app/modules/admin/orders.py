@@ -31,7 +31,7 @@ from src.app.services.admin import (
     enqueue_integration_run,
     require_permission,
 )
-from src.app.services.admin.order_search import order_search_clause
+from src.app.services.admin.order_search import order_payment_status_clause, order_search_clause
 from src.app.services.admin.order_transitions import ALLOWED_TRANSITIONS, transition_is_allowed, transition_status_id
 from src.database import get_db
 from src.database.models import IntegrationRun, Order, User
@@ -77,10 +77,7 @@ async def list_orders(
     if status_code:
         filters.append(build_status_code_clause(Order, status_code))
     if payment_status:
-        if payment_status == "failed":
-            filters.append(Order.payment_status.in_(("error", "canceled", "refunded")))
-        else:
-            filters.append(Order.payment_status == payment_status)
+        filters.append(order_payment_status_clause(payment_status))
     if created_from:
         filters.append(Order.created_at >= created_from)
     if created_to:

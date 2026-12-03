@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import selectinload
 
 from config import PRIVATE_MEDIA_DIR
-from src.app.services.admin.order_search import order_search_clause
+from src.app.services.admin.order_search import order_payment_status_clause, order_search_clause
 from src.database import SessionLocal
 from src.database.models import Admin, AdminAuditLog, Order, Product, ProductByCategory, Review, User, Variant
 from src.database.models.orders.history import build_status_code_clause, get_order_status_code
@@ -210,7 +210,7 @@ async def _order_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
     if status_code := filters.get("status_code"):
         clauses.append(build_status_code_clause(Order, status_code))
     if payment_status := filters.get("payment_status"):
-        clauses.append(Order.payment_status == str(payment_status))
+        clauses.append(order_payment_status_clause(str(payment_status)))
     if created_from := _parse_datetime(filters.get("created_from")):
         clauses.append(Order.created_at >= created_from)
     if created_to := _parse_datetime(filters.get("created_to")):
