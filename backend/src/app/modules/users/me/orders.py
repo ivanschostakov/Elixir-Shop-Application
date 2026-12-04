@@ -34,6 +34,7 @@ my_orders_router = APIRouter(prefix="/orders", tags=["my_orders"])
     409: {"description": "Checkout conflict; checkout_request_in_progress carries Retry-After"},
 })
 async def create_my_order(payload: CreateOrderPayload, request: Request, response: Response, db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user), _app_integrity: None = Depends(require_app_integrity("orders:create"))) -> OrderRead:
+    request.state.sbp_retry_supported = payload.sbp_retry_supported
     if payload.checkout_request_id is None:
         return await _create_or_replay(payload, request, response, db, current_user)
     user_id = current_user.id
@@ -43,6 +44,8 @@ async def create_my_order(payload: CreateOrderPayload, request: Request, respons
         "reward_mode": payload.reward_mode, "use_bonus_rubles": payload.use_bonus_rubles,
         "bonus_rubles_to_use": None if payload.bonus_rubles_to_use is None else format(payload.bonus_rubles_to_use, ".2f"),
     }
+    if payload.sbp_retry_supported:
+        terms["sbp_retry_supported"] = True
     key = OrderCheckoutRequest(user_id=user_id, request_id=payload.checkout_request_id, terms=terms)
     async with checkout_request_session(db, key) as (checkout_db, order):
         user = await checkout_db.get(User, user_id)

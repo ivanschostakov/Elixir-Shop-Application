@@ -149,6 +149,7 @@ async def expire_local_reservations():
     async with SessionLocal() as db:
         ids = list((await db.execute(select(Order.id).where(Order.is_paid.is_(False),
             Order.is_shipped.is_(False), Order.payment_status.not_in(["paid", "refunded"]),
+            or_(Order.checkout_snapshot["sbp_retries"].astext.is_(None), Order.is_canceled.is_(True)),
             Order.checkout_snapshot["stock_reservation"]["status"].astext.in_(["held", "exported"]),
             or_(Order.is_canceled.is_(True), Order.checkout_snapshot["stock_reservation"]["expires_at"].astext <= datetime.now(timezone.utc).isoformat()),
             or_(Order.payment_invoice_id.is_(None), Order.payment_status.in_(["canceled", "error"])),
@@ -162,7 +163,7 @@ async def expire_local_reservations():
         async with SessionLocal() as db:
             order = (await db.execute(select(Order).where(Order.id == order_id,
                 Order.is_paid.is_(False)).with_for_update(skip_locked=True))).scalar_one_or_none()
-            if order is None:
+            if order is None or ((order.checkout_snapshot or {}).get("sbp_retries") and not order.is_canceled):
                 continue
             hold = (order.checkout_snapshot or {}).get("stock_reservation") or {}
             if hold.get("status") not in {"held", "exported"}:

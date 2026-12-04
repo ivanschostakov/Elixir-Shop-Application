@@ -46,8 +46,12 @@ def ready(intent, invoice_id):
 
 
 def manager_due(intent, order):
+    from .sbp_retries import tracking
+
+    history = tracking(order).get("history", [])
+    initial_invoice_id = history[0]["invoice_id"] if history else order.payment_invoice_id
     return bool(CLOCK in intent and (intent.get("deadline_manager") or
-                (elapsed(intent) and not ready(intent, order.payment_invoice_id))))
+                (elapsed(intent) and not ready(intent, initial_invoice_id))))
 
 
 def pinned_qr(run, order):
@@ -142,7 +146,7 @@ async def route_due(db, order_id):
     if not order or order.is_paid or order.is_shipped or order.is_canceled or order.payment_status in {"paid", "refunded", "canceled"}:
         return {"skipped": "closed"}
     if not manager_due(run.input_json, order):
-        if ready(run.input_json, order.payment_invoice_id):
+        if ready(run.input_json, run.input_json.get("submitted_invoice_id")):
             return {"skipped": "on_time_qr"}
         raise HTTPException(503, "Checkout deadline has not arrived")
     from .robot_handoff import confirmed_handoff

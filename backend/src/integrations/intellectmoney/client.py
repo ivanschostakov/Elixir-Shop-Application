@@ -108,12 +108,14 @@ class AsyncIntellectMoney:
 
         return data
 
-    async def create_invoice(self,  *,  order_id: str,  service_name: str,  amount_rub: Decimal | float | int | str,  user_name: str,  email: str,  success_url: str,  fail_url: str,  back_url: str,  result_url: str,  preference: str = "Sbp") -> dict[str, Any]:
+    async def create_invoice(self,  *,  order_id: str,  service_name: str,  amount_rub: Decimal | float | int | str,  user_name: str,  email: str,  success_url: str,  fail_url: str,  back_url: str,  result_url: str,  preference: str = "Sbp", expire_date: str = "") -> dict[str, Any]:
         amount_str = self.amount(amount_rub)
         base_form = {"EshopId": self.shop_id, "OrderId": order_id, "ServiceName": service_name, "RecipientAmount": amount_str, "RecipientCurrency": "RUB", "UserName": user_name, "Email": email, "SuccessUrl": success_url, "FailUrl": fail_url, "BackUrl": back_url, "ResultUrl": result_url, "Preference": preference,  }
+        if expire_date:
+            base_form["ExpireDate"] = expire_date
         # An error message mentioning "hash" is not proof the provider rejected a write.
-        base_form["Hash"] = self._md5_hash(self.shop_id, order_id, service_name, amount_str, "RUB", user_name, email, success_url, fail_url, back_url, result_url, "", "", preference, self.secret_key)
-        return await self._post_form("/merchant/createInvoice", base_form, self.shop_id, order_id, service_name, amount_str, "RUB", user_name, email, success_url, fail_url, back_url, result_url, "", "", preference)
+        base_form["Hash"] = self._md5_hash(self.shop_id, order_id, service_name, amount_str, "RUB", user_name, email, success_url, fail_url, back_url, result_url, expire_date, "", preference, self.secret_key)
+        return await self._post_form("/merchant/createInvoice", base_form, self.shop_id, order_id, service_name, amount_str, "RUB", user_name, email, success_url, fail_url, back_url, result_url, expire_date, "", preference)
 
     async def sbp_payment(self, *, invoice_id: str, success_url: str, fail_url: str, ip_address: str, additional_params: str = "") -> dict[str, Any]:
         base_form = {"EshopId": self.shop_id, "InvoiceId": invoice_id, "SuccessUrl": success_url, "FailUrl": fail_url, "AdditionalParams": additional_params, "IpAddress": ip_address}

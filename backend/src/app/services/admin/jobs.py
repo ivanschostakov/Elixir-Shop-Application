@@ -446,6 +446,12 @@ async def _execute_operation(run_id: int) -> dict[str, Any]:
             if order is None: return {"skipped": "order_missing"}
             return await apply_payment_effects(db, order, input_json)
 
+    if provider == "app" and operation == "handoff_failed_sbp" and target_type == "order":
+        from src.app.services.orders.sbp_retries import handoff
+        async with SessionLocal() as db:
+            order = await get_order_by_id(db, int(target_id))
+            return await handoff(db, order, opening_attempt=input_json.get("opening_attempt")) if order else {"skipped": "order_missing"}
+
     if provider == "moysklad" and operation == "post_intellectmoney_payment" and target_type == "order":
         from src.app.services.orders.sbp_incoming_payment import post_incoming_payment
         async with SessionLocal() as db:

@@ -28,7 +28,7 @@ from src.integrations.intellectmoney import IntellectMoneyError, get_intellectmo
 from src.integrations.moysklad.order_sync import MOY_SKLAD_INVOICEOUT_STATE_PAID, MOY_SKLAD_STATE_INVOICE_PAID, MOY_SKLAD_STATE_INVOICE_SENT, sync_moysklad_customerorder_state, sync_moysklad_invoiceout_state
 
 from .crm import _move_lead_to_pending_payment, _order_state_patch_for_amocrm_status, _payment_status_to_amocrm_status_id
-from . import checkout_deadline
+from . import checkout_deadline, sbp_retries
 from src.app.services.referrals.paid_orders import sync_paid_order_referral_to_app_safe
 from .payment_qr_storage import build_order_payment_qr_url, find_order_payment_qr_path, save_order_payment_qr
 from .payment_attempt import PaymentDocuments, payment_backoff, settlement_pending
@@ -222,7 +222,7 @@ async def _resolve_payment_qr_image(request: Request, order: Order, *, qr_image:
 
     return build_order_payment_qr_url(request, saved_path)
 
-async def reconcile_sbp_payment(session: AsyncSession, order: Order, *, payment_step: str | None = None, payment_status_code: int | None = None, payment_data: str | None = None, invoice_id: str | None = None) -> Order:
+async def reconcile_sbp_payment(session: AsyncSession, order: Order, *, payment_step: str | None = None, payment_status_code: int | None = None, payment_data: str | None = None, invoice_id: str | None = None, signed_invoice_event: bool = False) -> Order:
     await session.execute(select(Order.id).where(Order.id == order.id).with_for_update())
     await session.refresh(order)
     payment_status = _payment_status_from_code(payment_status_code) or _payment_status_from_step(payment_step)
@@ -233,6 +233,16 @@ async def reconcile_sbp_payment(session: AsyncSession, order: Order, *, payment_
         return order
     if (previous == "paid" or order.is_paid) and payment_status not in {"paid", "refunded"}:
         return order
+    retries = sbp_retries.tracking(order)
+    if retries and invoice_id and not order.is_canceled:
+        if payment_status in {"error", "canceled"} or (payment_step == "Error" and payment_status == "created"):
+            order.payment_status, order.payment_error = "error", "Ошибка оплаты"
+            await sbp_retries.record_failure(session, order, invoice_id=str(invoice_id),
+                                             canceled=signed_invoice_event and payment_status == "canceled")
+            await session.commit()
+            return order
+        if previous == "error" and payment_status in {"created", "pending"}:
+            return order
     patch: dict[str, Any] = {}
 
     if payment_status == "paid":
@@ -261,11 +271,16 @@ async def reconcile_sbp_payment(session: AsyncSession, order: Order, *, payment_
             patch.update({key: local_state[key] for key in ("status", "is_canceled", "is_active")})
 
     updated_order = await update_order(session, order, OrderUpdate(**patch), commit=False)
+    if retries and payment_status in {"hold", "partial"} and not order.is_canceled:
+        await sbp_retries.request_review(session, updated_order)
     from .payment_effects import queue_payment_effects, try_payment_effects
     run_id = await queue_payment_effects(session, updated_order)
     if payment_status == "paid" and invoice_id:
         from .sbp_incoming_payment import queue_incoming_payment
         await queue_incoming_payment(session, updated_order, invoice_id)
+        if retries.get("manager_alerted"):
+            from src.app.services.admin.alerts import resolve_admin_alert
+            await resolve_admin_alert(session, fingerprint=f"sbp-retry-handoff:{order.id}")
     await session.commit()
     await try_payment_effects(run_id)
     if updated_order.payment_status == "refunded":
@@ -306,10 +321,11 @@ async def _verify_provider_purchase(order, invoice_id):
     shop = result.get("Eshop") or {}
     amount = invoice.get("InvoicePayerAmount") or invoice.get("TotalAmount") or {}
     direct = invoice_less_checkout(order)
+    reference = sbp_retries.provider_reference(order)
     try:
         valid = (str(invoice.get("InvoiceId")) == str(invoice_id)
-            and (str(invoice.get("OrderId")) == str(order.order_number) if direct else
-                 str(invoice.get("OrderId")) in {str(order.id), str(order.order_number)})
+            and str(invoice.get("OrderId")) in ({str(reference)} if direct or sbp_retries.tracking(order)
+                                                else {str(order.id), str(order.order_number)})
             and str(shop.get("EshopId")) == str(intellectmoney.shop_id)
             and str(amount.get("Currency")).upper() in {"RUB", "RUR"}
             and Decimal(str(amount.get("Amount"))) == Decimal(order.grand_total))
@@ -317,6 +333,7 @@ async def _verify_provider_purchase(order, invoice_id):
         valid = False
     if not valid:
         raise PaymentRejected("provider_invoice_mismatch", "Реквизиты платежа не совпадают с заказом. Нужна сверка.")
+    return invoice
 
 
 async def _ensure_persisted_paid_state(session: AsyncSession, order: Order) -> Order:
@@ -344,9 +361,11 @@ async def _pin_pending_qr(session, order, *, invoice_id, payment_step, qr_url, q
         return
     if order.payment_invoice_id != invoice_id or order.payment_status not in {"pending", "created"}:
         raise HTTPException(409, "Payment attempt changed before QR publication")
-    payload = _payment_status_payload(order, payment_step=payment_step, qr_url=qr_url,
-                                      qr_image=qr_image, expires_at=expires_at)
-    await checkout_deadline.record_ready(session, order, payload)
+    sbp_retries.record_qr(order)
+    if not sbp_retries.tracking(order).get("attempt"):
+        payload = _payment_status_payload(order, payment_step=payment_step, qr_url=qr_url,
+                                          qr_image=qr_image, expires_at=expires_at)
+        await checkout_deadline.record_ready(session, order, payload)
     await session.commit()
 
 
@@ -709,6 +728,9 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
     urls = _intellectmoney_urls(request, order.id)
     ip_address = _detect_request_ip(request)
     user_name = " ".join(part for part in [order.recipient.name, order.recipient.surname] if part).strip() or f"Заказ {order.order_number}"
+    provider_expiry = await sbp_retries.start(session, order)
+    if provider_expiry and (automatic or direct):
+        terms = _verified_terms(order)
     order = await update_order(
         session,
         order,
@@ -727,8 +749,9 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
         if automatic or direct:
             await _lock_provider_claim(session, order, None, terms)
         checkout_deadline.require_open(order)
-        expires_at = datetime.now() + timedelta(minutes=30)
-        create_invoice_result = await _opening_bank_call(order, intellectmoney.create_invoice, order_id=str(order.order_number), service_name=f"Заказ №{order.order_number}", amount_rub=order.grand_total, user_name=user_name, email=order.recipient.email, success_url=urls["success_url"], fail_url=urls["fail_url"], back_url=urls["back_url"], result_url=urls["result_url"], preference="Sbp")
+        expires_at = provider_expiry or (datetime.now() + timedelta(minutes=30))
+        expiry_arguments = {"expire_date": sbp_retries.expire_date(provider_expiry)} if provider_expiry else {}
+        create_invoice_result = await _opening_bank_call(order, intellectmoney.create_invoice, order_id=str(order.order_number), service_name=f"Заказ №{order.order_number}", amount_rub=order.grand_total, user_name=user_name, email=order.recipient.email, success_url=urls["success_url"], fail_url=urls["fail_url"], back_url=urls["back_url"], result_url=urls["result_url"], preference="Sbp", **expiry_arguments)
 
         result_payload = create_invoice_result.get("Result") or {}
         invoice_id = str(
@@ -746,8 +769,10 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
         order = await update_order(session, order, OrderUpdate(payment_invoice_id=invoice_id), commit=True)
         if automatic or direct:
             await _lock_provider_claim(session, order, invoice_id, terms)
-        if owned_channel(order):
-            await _verify_provider_purchase(order, invoice_id)
+        if owned_channel(order) or provider_expiry:
+            provider_invoice = await _verify_provider_purchase(order, invoice_id)
+            if provider_expiry:
+                sbp_retries.verify_expiry(order, provider_invoice)
         checkout_deadline.require_open(order)
         sbp_result = await _opening_bank_call(order, intellectmoney.sbp_payment, invoice_id=invoice_id, success_url=urls["success_url"], fail_url=urls["fail_url"], ip_address=ip_address)
         parsed_sbp = intellectmoney.parse_payment_state(sbp_result)
@@ -805,6 +830,60 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
             raise HTTPException(409, "Provider submission requires reconciliation") from exc
         await update_order(session, order, OrderUpdate(payment_status="error", payment_error="Не удалось инициализировать СБП"), commit=True)
         raise external_service_http_exception(service="intellectmoney", operation="create_payment_for_order", public_detail="Failed to initialize SBP payment", raw_detail=str(exc), exc=exc) from exc
+
+
+async def issue_replacement_sbp(session, request, order, expires_at):
+    """Called only after the old invoice is confirmed closed and the replacement claimed."""
+    terms = _verified_terms(order)
+    urls = _intellectmoney_urls(request, order.id)
+    user_name = " ".join(part for part in [order.recipient.name, order.recipient.surname] if part).strip()
+    external_id = sbp_retries.provider_reference(order)
+    created = await intellectmoney.create_invoice(
+        order_id=external_id, service_name=f"Заказ №{customer_order_number(order)}",
+        amount_rub=order.grand_total, user_name=user_name or f"Заказ {order.order_number}",
+        email=order.recipient.email, success_url=urls["success_url"], fail_url=urls["fail_url"],
+        back_url=urls["back_url"], result_url=urls["result_url"],
+        expire_date=sbp_retries.expire_date(expires_at),
+    )
+    invoice_id = str((created.get("Result") or {}).get("InvoiceId") or "")
+    if not invoice_id or any(row["invoice_id"] == invoice_id for row in sbp_retries.tracking(order)["history"]):
+        raise IntellectMoneyError("Replacement invoice ID is missing or already used")
+    await _lock_provider_claim(session, order, None, terms)
+    order = await update_order(session, order, OrderUpdate(payment_invoice_id=invoice_id), commit=True)
+    await _lock_provider_claim(session, order, invoice_id, terms)
+    provider_invoice = await _verify_provider_purchase(order, invoice_id)
+    sbp_retries.verify_expiry(order, provider_invoice)
+    if provider_invoice.get("State") != "Created" or datetime.now(timezone.utc) >= expires_at:
+        raise IntellectMoneyError("Replacement invoice is no longer open")
+    initial = await intellectmoney.sbp_payment(
+        invoice_id=invoice_id, success_url=urls["success_url"], fail_url=urls["fail_url"],
+        ip_address=_detect_request_ip(request),
+    )
+    state = await intellectmoney.get_bank_card_payment_state(invoice_id=invoice_id)
+    parsed = intellectmoney.parse_payment_state(state)
+    first = intellectmoney.parse_payment_state(initial)
+    step = parsed["payment_step"] or first["payment_step"]
+    raw_code = (state.get("Result") or {}).get("PaymentStatus")
+    if raw_code not in (None, "") and str(raw_code) not in {"3", "4", "5", "6", "7", "8"}:
+        raise IntellectMoneyError("Unknown replacement payment status")
+    if str(raw_code) in {"4", "5", "6", "7", "8"} or step not in PENDING_PAYMENT_STEPS:
+        if str(raw_code) == "5" or _payment_status_from_step(step) == "paid":
+            await _verify_provider_purchase(order, invoice_id)
+        order = await reconcile_sbp_payment(session, order, payment_step=step,
+                                           payment_status_code=int(raw_code) if raw_code else None, invoice_id=invoice_id)
+        return await sbp_retries.checkout_response(session, request, order)
+    if datetime.now(timezone.utc) >= expires_at:
+        raise IntellectMoneyError("Replacement QR arrived after expiry")
+    image = await _resolve_payment_qr_image(request, order, qr_image=parsed["qr_image"] or first["qr_image"], qr_url=None)
+    url = _qr_link(parsed["qr_url"]) or _qr_link(first["qr_url"])
+    if image or url:
+        sbp_retries.record_qr(order)
+    order = await update_order(session, order, OrderUpdate(payment_status="pending"), commit=True)
+    if image or url:
+        await _record_invoice_sent(session, order)
+    return {**_payment_status_payload(order, payment_step=step, qr_url=url, qr_image=image,
+                                      expires_at=expires_at),
+            "status_code": "invoice_sent", "sbp_retries_left": sbp_retries.MAX_RETRIES - sbp_retries.tracking(order)["attempt"]}
 
 
 async def get_payment_status_for_order(session: AsyncSession, *, request: Request, order: Order,

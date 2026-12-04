@@ -16,7 +16,7 @@ from src.integrations.moysklad.app_invoice import direct_balance_checkout, owned
 from src.integrations.moysklad.amgroup import uses_amgroup
 from src.integrations.moysklad.settlement_checkout import awaiting_quoted_invoice, order_settlement
 from . import payments
-from . import checkout_deadline, robot_handoff
+from . import checkout_deadline, robot_handoff, sbp_retries
 from .settlement_payment import RobotInvoicePending
 from .crm import ensure_order_has_amocrm_lead
 from .invoice_preparation import InvoicePreparationPending
@@ -67,6 +67,8 @@ async def stage_checkout(db, order, request, *, prepare_order=False):
     if run_id is not None and checkout_deadline.CLOCK in intent:
         clock = intent[checkout_deadline.CLOCK]
         order.checkout_snapshot = {**(order.checkout_snapshot or {}), checkout_deadline.CLOCK: clock}
+        if getattr(getattr(request, "state", None), "sbp_retry_supported", False):
+            order.checkout_snapshot["sbp_retry_supported"] = True
         await checkout_deadline.stage_watch(db, order.id, clock)
     if run_id is not None and order.status in STATUS_LABELS_BY_CODE["created"]:
         order.status = STATUS_LABELS_BY_CODE["processing"][0]
@@ -157,6 +159,10 @@ async def checkout_response(db, order, request, *, submit=False, automatic=False
         if manager_delivery.accepted(order):
             return manager_delivery.response(order)
         return _pending_delivery(order)
+    retry_state = sbp_retries.tracking(order)
+    if retry_state and (retry_state.get("attempt") or retry_state.get("handoff")
+                        or (run and run.status == "success" and checkout_deadline.ready(run.input_json, order.payment_invoice_id))):
+        return await sbp_retries.checkout_response(db, request, order)
     if run and checkout_deadline.manager_due(run.input_json, order) and not robot_handoff.confirmed_handoff(order):
         return _pending_delivery(order)
     handoff = robot_handoff.ticket(order)

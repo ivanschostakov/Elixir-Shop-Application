@@ -30,6 +30,10 @@ async def create_payment(payload: CreatePaymentPayload, request: Request, db: As
     request.state.payment_order_code = order.order_code
     await require_catalog_products(db, (item.product_id for item in order.items), user_id=current_user.id,
                                    client_platform="ios" if is_ios_request(request.headers) else None)
+    if payload.retry_sbp_invoice_id is not None:
+        from src.app.services.orders.sbp_retries import replace
+        result = await replace(db, request, order, payload.retry_sbp_invoice_id)
+        return PaymentStatusRead.model_validate(result)
     result = await checkout_response(db, order, request, submit=True, automatic=payload.automatic_checkout,
                                      method=payload.payment_method, accept_pending_amount=payload.accept_pending_amount)
     if result is None:

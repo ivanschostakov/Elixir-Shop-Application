@@ -140,6 +140,7 @@ function buildGuestOrderPayload(orderDraft: OrderDraftRead, paymentMethod: Payme
 
     return {
         automatic_checkout: true,
+        ...(paymentMethod === "sbp" ? { sbp_retry_supported: true } : {}),
         ...(expectedTotalKopecks === undefined ? {} : { expected_total_kopecks: expectedTotalKopecks }),
         buyer_email: buyerEmail.trim().toLowerCase(),
         items: orderDraft.items.map((item) => ({
@@ -553,8 +554,9 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
         const nextPhase = afterDeadline && resolved === "waiting" ? "timeout" : resolved
         setPhase(nextPhase)
         if (nextPhase === "failure") setErrorMessage(
-            checkoutStatus(snapshot, next).statusCode === "checkout_failed" ? t("payment.checkoutReview")
-                : getPaymentStateError(next, t("payment.statusCheckFailed")))
+            next.sbp_retry_after ? t("payment.retryPreviousInvoiceClosing")
+                : checkoutStatus(snapshot, next).statusCode === "checkout_failed" ? t("payment.checkoutReview")
+                    : getPaymentStateError(next, t("payment.statusCheckFailed")))
         return nextPhase
     }, [remaining, t])
 
@@ -570,7 +572,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
         })
     }, [navigation, remaining])
 
-    const handleStartPayment = useCallback(async (methodOverride?: PaymentMethod, input?: CheckoutSelection) => {
+    const handleStartPayment = useCallback(async (methodOverride?: PaymentMethod, input?: CheckoutSelection, retryInvoice?: string) => {
         const effectiveMethod = methodOverride ?? selectedMethod
         const draft = input?.draft ?? orderDraft
         const code = input ? input.code : routePromoCode
@@ -618,6 +620,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
                 } else {
                     nextOrder = await createOrder({
                         automatic_checkout: true,
+                        ...(effectiveMethod === "sbp" ? { sbp_retry_supported: true } : {}),
                         checkout_request_id: checkoutRequestId,
                         ...(input?.expectedTotalKopecks === undefined ? {} : { expected_total_kopecks: input.expectedTotalKopecks }),
                         ...(isBasketCheckout ? {} : { draft_id: draft.id }),
@@ -642,7 +645,8 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
             }
 
             const nextPayment = order
-                ? await submitCheckout({ order_id: nextOrder.id, payment_method: effectiveMethod }, isActive, { remaining })
+                ? await submitCheckout({ order_id: nextOrder.id, payment_method: effectiveMethod,
+                    ...(retryInvoice ? { retry_sbp_invoice_id: retryInvoice } : {}) }, isActive, { remaining })
                 : await readSubmittedOrder(nextOrder.id, remaining())
             if (nextPayment) await applyPaymentStatus(nextPayment, nextOrder, effectiveMethod, isActive)
         } catch (paymentError) {
@@ -732,8 +736,9 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
     }, [CheckoutForm, navigation, remaining, applyPaymentStatus, openCheckout, reloadDraft, acceptSession, isAuthenticated, isBasketCheckout, order, orderDraft, rewardMode, routeOrderId, params.submitted, routePromoCode, selectedMethod, t])
 
     const handleRetryPayment = useCallback(() => {
-        if (canRetry) void handleStartPayment(resolvedPaymentMethod)
-    }, [canRetry, handleStartPayment, resolvedPaymentMethod])
+        if (canRetry) void handleStartPayment(resolvedPaymentMethod, undefined,
+            typeof payment?.sbp_retries_left === "number" ? payment.invoice_id ?? undefined : undefined)
+    }, [canRetry, handleStartPayment, payment?.invoice_id, payment?.sbp_retries_left, resolvedPaymentMethod])
 
     const footerCtaState = useMemo(() => {
         if (phase === "failure" && browserCheckoutOffered) return {
@@ -803,7 +808,9 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
             return {
                 busy: false,
                 disabled: false,
-                label: t("payment.retry"),
+                label: typeof payment?.sbp_retries_left === "number"
+                    ? t("payment.retryWithCount").replace("{count}", String(payment.sbp_retries_left))
+                    : t("payment.retry"),
                 onPress: handleRetryPayment,
             }
         }
@@ -830,6 +837,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
         loadingOrder,
         openDiscover,
         order,
+        payment?.sbp_retries_left,
         phase,
         preparingQr,
         routeOrderId,

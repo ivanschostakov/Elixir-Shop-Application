@@ -4,7 +4,7 @@ import { REQUEST_TIMEOUT_MS } from "@/services/api/request-deadline"
 import type { CreatePaymentPayload, PaymentStatusRead } from "@/services/api/payments.types"
 
 const paymentsEndpoint = ENDPOINTS.PAYMENTS
-type CheckoutRequest = Pick<CreatePaymentPayload, "order_id" | "payment_method">
+type CheckoutRequest = Pick<CreatePaymentPayload, "order_id" | "payment_method" | "retry_sbp_invoice_id">
 
 export function readSubmittedOrder(orderId: number, timeoutMs?: number): Promise<PaymentStatusRead> {
     return apiGet<PaymentStatusRead>(`${paymentsEndpoint}/status`,

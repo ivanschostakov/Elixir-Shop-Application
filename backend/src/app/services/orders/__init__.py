@@ -87,9 +87,21 @@ async def repeat_order_as_draft_for_user(session: AsyncSession, *, user_id: int,
     return await _order_creation.repeat_order_as_draft_for_user(session, user_id=user_id, order_id=order_id)
 
 
-async def reconcile_sbp_payment(session: AsyncSession, order: Order, *, payment_step: str | None = None, payment_status_code: int | None = None, payment_data: str | None = None, invoice_id: str | None = None) -> Order:
+async def reconcile_sbp_payment(
+    session: AsyncSession,
+    order: Order,
+    *,
+    payment_step: str | None = None,
+    payment_status_code: int | None = None,
+    payment_data: str | None = None,
+    invoice_id: str | None = None,
+    signed_invoice_event: bool = False,
+) -> Order:
     _sync_runtime_dependencies()
-    return await _order_payments.reconcile_sbp_payment(session, order, payment_step=payment_step, payment_status_code=payment_status_code, payment_data=payment_data, invoice_id=invoice_id)
+    return await _order_payments.reconcile_sbp_payment(
+        session, order, payment_step=payment_step, payment_status_code=payment_status_code,
+        payment_data=payment_data, invoice_id=invoice_id, signed_invoice_event=signed_invoice_event,
+    )
 
 
 async def create_payment_for_order(

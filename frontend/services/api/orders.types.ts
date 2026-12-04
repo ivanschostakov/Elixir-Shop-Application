@@ -96,6 +96,7 @@ export type CreateOrderPayload = {
     checkout_request_id?: string
     expected_total_kopecks?: number
     automatic_checkout?: boolean
+    sbp_retry_supported?: boolean
     draft_id?: number | null
     payment_method: "later" | "sbp"
     code?: string | null

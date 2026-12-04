@@ -418,6 +418,8 @@ async def create_guest_order(session: AsyncSession, request: Request, payload: G
     for order_item in order_items: await record_purchase(session, user_id=user.id, product_id=order_item.product_id, quantity=order_item.quantity, commit=False)
     if not payload.automatic_checkout and not uses_amgroup(order):
         await ensure_order_has_amocrm_lead(session, order, user=user)
+    if request is not None:
+        request.state.sbp_retry_supported = payload.sbp_retry_supported
     await commit_created_order(session, order, request if payload.automatic_checkout else None)
     await session.refresh(user)
     created_order = await get_order_by_id(session, order.id, user_id=user.id)

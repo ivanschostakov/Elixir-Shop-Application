@@ -14,6 +14,7 @@ PaymentMethod = Literal["later", "sbp"]
 class CreateOrderPayload(BaseModel):
     checkout_request_id: UUID4 | None = None
     automatic_checkout: bool = False
+    sbp_retry_supported: bool = False
     expected_total_kopecks: int | None = Field(default=None, strict=True, ge=0, le=999_999_999_999)
     draft_id: int | None = Field(default=None, ge=1)
     payment_method: PaymentMethod
@@ -27,6 +28,7 @@ class CreatePaymentPayload(BaseModel):
     automatic_checkout: bool = False
     order_id: int = Field(ge=1)
     retry_export: bool = False
+    retry_sbp_invoice_id: str | None = Field(default=None, pattern=r"^\d{1,24}$")
     payment_method: PaymentMethod | None = None
     accept_pending_amount: bool = False
 
@@ -49,6 +51,8 @@ class PaymentStatusRead(BaseModel):
     expires_at: datetime | str | None = None
     is_paid: bool
     can_retry: bool
+    sbp_retries_left: int | None = Field(default=None, ge=0, le=5)
+    sbp_retry_after: datetime | None = None
     awaiting_settlement: bool = False
     manager_review: bool = False
     manager_handoff_reason: Literal["selected_manager", "qr_timeout", "payment_reconciliation", "order_reconciliation"] | None = None

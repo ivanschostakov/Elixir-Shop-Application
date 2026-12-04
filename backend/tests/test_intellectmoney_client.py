@@ -24,7 +24,8 @@ async def test_ambiguous_gateway_error_cannot_repeat_a_write(monkeypatch, operat
 
 
 @pytest.mark.anyio
-async def test_create_invoice_formats_recipient_amount_to_two_decimals(monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("expiry", ["", "2026-12-04 15:39:00"])
+async def test_create_invoice_formats_and_signs_payment_terms(monkeypatch: pytest.MonkeyPatch, expiry):
     client = AsyncIntellectMoney()
     client.shop_id = "shop-id"
     client.secret_key = "secret-key"
@@ -34,6 +35,7 @@ async def test_create_invoice_formats_recipient_amount_to_two_decimals(monkeypat
 
     async def fake_post_form(path: str, form_data: dict[str, str], *_sign_parts):
         assert path == "/merchant/createInvoice"
+        assert _sign_parts[-3] == expiry
         captured_form.update(form_data)
         return {"OperationState": {"Code": 0}, "Result": {"InvoiceId": "123"}}
 
@@ -50,9 +52,16 @@ async def test_create_invoice_formats_recipient_amount_to_two_decimals(monkeypat
         back_url="https://example.com/back",
         result_url="https://example.com/result",
         preference="Sbp",
+        expire_date=expiry,
     )
 
     assert captured_form["RecipientAmount"] == "199.00"
+    assert captured_form.get("ExpireDate", "") == expiry
+    assert captured_form["Hash"] == client._md5_hash(
+        "shop-id", "EP-39T6A2UU", "Заказ №39", "199.00", "RUB", "Test User", "test@example.com",
+        "https://example.com/success", "https://example.com/fail", "https://example.com/back",
+        "https://example.com/result", expiry, "", "Sbp", "secret-key",
+    )
 
 
 def test_parse_payment_state_is_available_on_client():

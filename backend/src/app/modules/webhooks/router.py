@@ -14,6 +14,7 @@ from starlette.responses import JSONResponse, PlainTextResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.app.services.orders import apply_amocrm_status_update, reconcile_sbp_payment
 from src.app.services.orders.amgroup_checkout import AMGROUP_ROUTING_STAGES, lock_amgroup_deal
+from src.app.services.orders import sbp_retries
 from src.app.services.rate_limit import enforce_rate_limit
 from src.app.services.telegram_updates import process_telegram_update
 from src.database import get_db
@@ -194,14 +195,20 @@ def _validate_payment_event(order, payload):
     invoice_id = str(payload.get("PaymentId") or "")
     if not invoice_id or invoice_id != str(order.payment_invoice_id or "") or order.payment_provider != "intellectmoney":
         raise HTTPException(409, "Payment attempt mismatch")
-    if str(payload.get("OrderId") or "") not in {str(order.id), str(order.order_number)}:
+    refs = ({str(sbp_retries.provider_reference(order))} if sbp_retries.tracking(order)
+            else {str(order.id), str(order.order_number)})
+    if str(payload.get("OrderId") or "") not in refs:
         raise HTTPException(400, "Payment order mismatch")
     try:
         amount = Decimal(str(payload.get("RecipientAmount")))
     except InvalidOperation as exc:
         raise HTTPException(400, "Invalid payment amount") from exc
-    if (not amount.is_finite() or amount <= 0 or (amount != Decimal(order.grand_total) and payload.get("PaymentStatus") != "7")
-            or amount > Decimal(order.grand_total) or str(payload.get("RecipientCurrency", "")).upper() not in {"RUB", "RUR"} or order.currency != "RUB"):
+    canceled_retry = sbp_retries.tracking(order) and str(payload.get("PaymentStatus")) == "4"
+    amount_matches = amount.is_finite() and (
+        (canceled_retry and amount == 0) or (0 < amount <= Decimal(order.grand_total)
+        and (amount == Decimal(order.grand_total) or payload.get("PaymentStatus") == "7")))
+    if (not amount_matches or str(payload.get("RecipientCurrency", "")).upper() not in {"RUB", "RUR"}
+            or order.currency != "RUB"):
         raise HTTPException(400, "Payment amount or currency mismatch")
     if str(payload.get("PaymentStatus")) not in {"3", "4", "5", "6", "7", "8"}:
         raise HTTPException(400, "Unknown payment status")
@@ -209,7 +216,7 @@ def _validate_payment_event(order, payload):
 
 async def _apply_intellectmoney_event(db, payload):
     order_ref = str(payload.get("OrderId") or "").strip()
-    order = await get_order_by_code(db, order_ref.upper())
+    order = await get_order_by_code(db, sbp_retries.checkout_code(order_ref.upper()))
     if order is None and order_ref.isdigit():
         order = await get_order_by_id(db, int(order_ref))
     if order is None:
@@ -217,9 +224,18 @@ async def _apply_intellectmoney_event(db, payload):
     # Serialize different events/polls of one payment before checking its attempt.
     await db.execute(select(Order.id).where(Order.id == order.id).with_for_update())
     await db.refresh(order)
+    if (str(payload.get("EshopId") or "") == str(intellectmoney.shop_id)
+            and sbp_retries.archived_event(order, str(payload.get("PaymentId") or ""), order_ref)):
+        historical_status = str(payload.get("PaymentStatus"))
+        if historical_status in {"3", "4"}:
+            return {"ok": True, "skipped": "closed_sbp_attempt"}
+        if historical_status in {"5", "6", "7", "8"}:
+            await sbp_retries.review_archived_event(db, order, str(payload["PaymentId"]))
+            return {"ok": True, "retained": "needs_review"}
+        raise HTTPException(409, "Closed SBP attempt received an unexpected payment update")
     _validate_payment_event(order, payload)
     await reconcile_sbp_payment(db, order, payment_status_code=int(payload["PaymentStatus"]),
-        payment_data=payload.get("PaymentData"), invoice_id=payload["PaymentId"])
+        payment_data=payload.get("PaymentData"), invoice_id=payload["PaymentId"], signed_invoice_event=True)
     return {"ok": True}
 
 

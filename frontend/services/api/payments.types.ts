@@ -6,6 +6,7 @@ export type CreatePaymentPayload = {
     payment_method?: "later" | "sbp"
     accept_pending_amount?: boolean
     retry_export?: boolean
+    retry_sbp_invoice_id?: string
 }
 
 export type PaymentStatusRead = ManagerHandoff & {
@@ -26,6 +27,8 @@ export type PaymentStatusRead = ManagerHandoff & {
     expires_at: string | null
     is_paid: boolean
     can_retry: boolean
+    sbp_retries_left?: number | null
+    sbp_retry_after?: string | null
     awaiting_settlement?: boolean
     ms_reservation_confirmed?: boolean
     invoice_ready?: boolean | null

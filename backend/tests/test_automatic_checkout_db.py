@@ -73,9 +73,11 @@ def checkout(client, registered_user, guest_email, variant_factory, stub_amocrm,
     monkeypatch.setattr("src.app.services.orders._resolve_payment_qr_image", AsyncMock(return_value=None))
     monkeypatch.setattr(payments, "_resolve_payment_qr_image", AsyncMock(return_value=None))
 
-    def submit(source="draft", method="sbp", automatic=True):
+    def submit(source="draft", method="sbp", automatic=True, *, retries=False):
         variant = variant_factory()["variant_id"]
         payload = {"payment_method": method, "automatic_checkout": automatic}
+        if retries:
+            payload["sbp_retry_supported"] = True
         if source == "guest":
             guest = _build_guest_order_payload(variant_id=variant, email=guest_email)
             response = client.post("/api/v1/guest/orders", json={**guest, **payload})
@@ -96,6 +98,105 @@ def checkout(client, registered_user, guest_email, variant_factory, stub_amocrm,
                 return response.json()["id"], headers
         return response
     return SimpleNamespace(submit=submit, wake=wake, export=exporter, verify=verify, invoice=invoice, sbp=sbp)
+
+
+def test_sbp_replacements_keep_one_order_and_require_a_closed_invoice(client, checkout, monkeypatch):
+    from src.app.modules.webhooks import router as webhook_routes
+    from src.app.services.orders import manager_delivery, sbp_retries
+
+    shop = "test-shop"
+    invoices = {}
+    steps = {}
+    monkeypatch.setattr(payments.intellectmoney, "shop_id", shop)
+
+    def create(**args):
+        invoice_id = str(3000000000 + len(invoices))
+        expires = datetime.fromisoformat(args["expire_date"]).replace(tzinfo=sbp_retries.MOSCOW)
+        amount = {"Amount": str(args["amount_rub"]), "Currency": "RUB"}
+        invoices[invoice_id] = {"InvoiceId": invoice_id, "OrderId": args["order_id"], "State": "Created",
+                                "TotalAmount": amount, "LeftToPayAmount": amount, "InvoiceRefundsData": [],
+                                "ExpireDate": expires.isoformat()}
+        steps[invoice_id] = "SendTo3DS"
+        return {"Result": {"InvoiceId": invoice_id}}
+
+    def state(*, invoice_id):
+        step = steps[invoice_id]
+        return {"Result": {"PaymentStep": step, "Form3DS": (
+            '{"SbpQrCodeUrl":"https://example.test/pay/' + invoice_id + '"}' if step == "SendTo3DS" else "")}}
+
+    checkout.invoice.side_effect = create
+    checkout.sbp.side_effect = lambda invoice_id, **_: state(invoice_id=invoice_id)
+    monkeypatch.setattr(payments.intellectmoney, "get_bank_card_payment_state", AsyncMock(side_effect=state))
+    monkeypatch.setattr(payments.intellectmoney, "get_purchase_info", AsyncMock(side_effect=lambda invoice_id:
+        {"Result": {"Invoice": invoices[invoice_id], "Eshop": {"EshopId": shop}}}))
+    oid, headers = checkout.submit(retries=True)
+    client.portal.call(jobs.execute_integration_run, _run(oid).id)
+    assert _run(oid).status == "success", _run(oid).error
+    original = _get_order(oid)
+    active = original.payment_invoice_id
+
+    def status():
+        response = client.get("/api/v1/payments/status", headers=headers,
+                              params={"order_id": oid, "automatic_checkout": True})
+        assert response.is_success, response.text
+        return response.json()
+
+    def retry(invoice_id):
+        response = client.post("/api/v1/payments/create", headers=headers,
+                               json={"order_id": oid, "retry_sbp_invoice_id": invoice_id})
+        assert response.is_success, response.text
+        return response.json()
+
+    assert status()["qr_url"].endswith(active)
+    steps[active] = "Error"
+    assert status()["sbp_retries_left"] == 5
+    assert retry(active)["sbp_retry_after"]
+    checkout.invoice.assert_awaited_once()
+    for attempt in range(1, 6):
+        steps[active] = "Error"
+        invoices[active]["State"] = "Canceled"
+        replacement = retry(active)
+        assert replacement["invoice_id"] != active
+        assert replacement["qr_url"].endswith(replacement["invoice_id"])
+        assert replacement["sbp_retries_left"] == 5 - attempt
+        assert retry(active)["invoice_id"] == replacement["invoice_id"]
+        assert checkout.invoice.await_count == attempt + 1
+        if attempt == 1:
+            payload = {"PaymentId": active, "OrderId": original.order_number, "PaymentStatus": "4",
+                       "EshopId": shop, "RecipientAmount": "0", "RecipientCurrency": "RUB"}
+
+            async def delayed_cancellation():
+                async with SessionLocal() as db:
+                    return await webhook_routes._apply_intellectmoney_event(db, payload)
+
+            assert client.portal.call(delayed_cancellation)["skipped"] == "closed_sbp_attempt"
+            assert status()["qr_url"].endswith(replacement["invoice_id"])
+            initial_run = _run(oid)
+            deadline = datetime.fromisoformat(initial_run.input_json[auto.checkout_deadline.CLOCK]["deadline_at"])
+            with monkeypatch.context() as mock:
+                mock.setattr(auto.checkout_deadline, "now", lambda: deadline + timedelta(seconds=1))
+                assert not auto.checkout_deadline.manager_due(initial_run.input_json, _get_order(oid))
+        active = replacement["invoice_id"]
+
+    steps[active] = "Error"
+    pending = status()
+    assert pending["manager_review"] and not pending["can_retry"] and not pending["qr_url"]
+    _update_order(oid, amocrm_lead_id=1234)
+    ack = AsyncMock()
+    monkeypatch.setattr(manager_delivery, "_ack_existing", ack)
+    monkeypatch.setattr(manager_delivery, "_verify_order_only", AsyncMock(return_value=True))
+    with Session(sync_engine) as db:
+        job_id = db.scalar(select(IntegrationRun.id).where(
+            IntegrationRun.idempotency_key == f"app:sbp-retry-handoff:{oid}:payment_failed"))
+    assert job_id
+    client.portal.call(jobs.execute_integration_run, job_id)
+    assert status()["manager_handoff_reason"] == "payment_reconciliation"
+    ack.assert_awaited_once()
+    saved = _get_order(oid)
+    assert saved.moysklad_customerorder_id == original.moysklad_customerorder_id
+    assert saved.grand_total == original.grand_total and not saved.is_canceled
+    assert saved.checkout_snapshot["stock_reservation"] == original.checkout_snapshot["stock_reservation"]
+    assert len(saved.checkout_snapshot[sbp_retries.KEY]["history"]) == 5
 
 
 @pytest.mark.parametrize("source,method", [("guest", "sbp"), ("draft", "sbp"), ("basket", "later")])
