@@ -39,7 +39,7 @@ import {
     parseDraftId,
 } from "@/screens/checkout/checkout-screen.utils"
 import { createPaymentScreenStyles } from "@/screens/payment/payment-screen.styles"
-import { checkoutStatus, confirmedPaidOrderId, hasManagerSignal, managerHandoffConfirmed, managerHandoffInProgress, managerMessage, mergePaymentState, paymentQr, resolvePaymentPhase, visibleOrderReference, visibleOrderTotal } from "@/screens/payment/payment-state"
+import { checkoutStatus, confirmedPaidOrderId, hasManagerSignal, managerHandoffConfirmed, managerHandoffInProgress, managerMessage, mergePaymentState, paymentQr, resolvePaymentPhase, safeSbpRetryInvoice, visibleOrderReference, visibleOrderTotal } from "@/screens/payment/payment-state"
 import { useThemeStyles } from "@/hooks/use-theme-styles"
 import { createGuestOrder, isGuestPhoneExistsError } from "@/services/api/guest"
 import { ApiError } from "@/services/api/client"
@@ -391,9 +391,10 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
         ? t(ORDER_STATUS_LABEL_KEYS[statusCode] ?? "profile.history.status.unknown")
         : null
     const canContinue = hasResolvedOrderInfo && !submitting
-    const canRetry = Boolean(order && payment?.can_retry && ["error", "canceled"].includes(payment.payment_status ?? "") && !order.is_canceled && !order.is_paid
-        && !hasManagerSignal(payment) && !hasManagerSignal(order) && resolvedPaymentMethod === "sbp"
-        && !payment.checkout_progress && !issue && !checkoutFailed && statusCode !== "processing" && statusCode !== "preparing")
+    const retryableInvoice = payment?.order_id === order?.id && order && !order.is_canceled && !order.is_paid
+        && !hasManagerSignal(order) && resolvedPaymentMethod === "sbp" && !issue && !checkoutFailed
+        && statusCode !== "processing" && statusCode !== "preparing" ? safeSbpRetryInvoice(payment) : null
+    const canRetry = Boolean(retryableInvoice)
     const missingStateMessage = orderLoadError ?? t("payment.orderMissingMessage")
     const shouldShowFooter = Boolean(routeOrderId) || hasResolvedOrderInfo || loading || loadingOrder || phase !== "select" || submitting
     const isRepeatableOrder = order?.history_bucket === "completed"
@@ -736,9 +737,10 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
     }, [CheckoutForm, navigation, remaining, applyPaymentStatus, openCheckout, reloadDraft, acceptSession, isAuthenticated, isBasketCheckout, order, orderDraft, rewardMode, routeOrderId, params.submitted, routePromoCode, selectedMethod, t])
 
     const handleRetryPayment = useCallback(() => {
-        if (canRetry) void handleStartPayment(resolvedPaymentMethod, undefined,
-            typeof payment?.sbp_retries_left === "number" ? payment.invoice_id ?? undefined : undefined)
-    }, [canRetry, handleStartPayment, payment?.invoice_id, payment?.sbp_retries_left, resolvedPaymentMethod])
+        if (retryableInvoice && safeSbpRetryInvoice(latestPayment.current) === retryableInvoice) {
+            void handleStartPayment("sbp", undefined, retryableInvoice)
+        }
+    }, [handleStartPayment, retryableInvoice])
 
     const footerCtaState = useMemo(() => {
         if (phase === "failure" && browserCheckoutOffered) return {
@@ -1047,11 +1049,10 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
     useEffect(() => {
         if (phase !== "sbp" || qrLinkTarget || isQrVisualReady) return
         const timer = setTimeout(() => {
-            setErrorMessage(t("payment.qrLoadFailed"))
-            setPhase("failure")
+            setPhase("timeout")
         }, QR_IMAGE_LOAD_MS)
         return () => clearTimeout(timer)
-    }, [phase, qrLinkTarget, qrSourceUri, isQrVisualReady, t])
+    }, [phase, qrLinkTarget, qrSourceUri, isQrVisualReady])
 
     const managerChecking = payment?.manager_handoff_reason === "payment_reconciliation" || payment?.manager_handoff_reason === "order_reconciliation"
     useEffect(() => {

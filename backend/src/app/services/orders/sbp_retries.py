@@ -1,5 +1,6 @@
 """Replace a definitively closed SBP invoice without replacing the order."""
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import logging
@@ -10,21 +11,24 @@ from fastapi import HTTPException
 from sqlalchemy.dialects.postgresql import insert
 
 from src.database.crud import get_order_by_id
-from src.database.models import IntegrationRun
+from src.database.models import AdminAlert, IntegrationRun
+from src.database.models.orders.history import STATUS_LABELS_BY_CODE, get_order_status_code
 from src.integrations.intellectmoney import IntellectMoneyError
 from src.integrations.moysklad.app_invoice import direct_balance_checkout
 from src.integrations.moysklad.settlement_checkout import order_settlement
 
 from .settlement_payment import settlement_lock
 from .stock_reservations import has_exported_reservation
+from . import manual_review
 
 
 KEY = "sbp_retries"
-HANDOFF = "handoff_failed_sbp"
+HANDOFF = manual_review.PAYMENT
 MAX_RETRIES = 5
 INVOICE_LIFETIME = timedelta(minutes=8)
 MINIMUM_PAYMENT_WINDOW = timedelta(minutes=2)
 CLOSE_CONFIRM_WINDOW = timedelta(seconds=45)
+LEGACY_REVIEW_WINDOW = timedelta(minutes=30)
 MOSCOW = ZoneInfo("Europe/Moscow")
 RETRY_REFERENCE = re.compile(r"(EP-[A-Z2-9]{8})-SBP-[1-5]")
 log = logging.getLogger(__name__)
@@ -34,8 +38,12 @@ def tracking(order):
     return (getattr(order, "checkout_snapshot", None) or {}).get(KEY) or {}
 
 
+def supports_retries(order):
+    return "attempt" in tracking(order)
+
+
 def _update(order, **changes):
-    order.checkout_snapshot = {**order.checkout_snapshot, KEY: {**tracking(order), **changes}}
+    order.checkout_snapshot = {**(order.checkout_snapshot or {}), KEY: {**tracking(order), **changes}}
 
 
 def provider_reference(order):
@@ -79,6 +87,8 @@ def _closed(order):
 
 
 async def _queue_handoff(db, order, *, deadline=None):
+    if _closed(order):
+        return
     job = "reserve_deadline" if deadline else "payment_failed"
     await db.execute(insert(IntegrationRun).values(
         provider="app", operation=HANDOFF, target_type="order", target_id=str(order.id),
@@ -86,7 +96,24 @@ async def _queue_handoff(db, order, *, deadline=None):
         status="queued", max_attempts=24, next_attempt_at=deadline or datetime.now(timezone.utc),
     ).on_conflict_do_nothing(index_elements=[IntegrationRun.idempotency_key]))
     if deadline is None:
-        _update(order, handoff=True)
+        await record_manager_review(db, order)
+
+
+async def record_manager_review(db, order):
+    if tracking(order).get("manager_alerted"):
+        return
+    attempts = ", ".join(row["invoice_id"] for row in tracking(order).get("history", []))
+    await db.execute(insert(AdminAlert).values(
+        severity="error", source="intellectmoney", code=HANDOFF,
+        title_ru="Оплата СБП требует сверки", title_en="SBP payment needs review",
+        message=(f"Последний счёт: {order.payment_invoice_id or 'требует поиска'}. "
+                 f"Предыдущие: {attempts or 'нет'}. Не выставляйте новый счёт, пока не проверите старые."),
+        fingerprint=f"sbp-retry-handoff:{order.id}", entity_type="order", entity_id=str(order.id),
+        path=f"/sales/orders/{order.id}",
+    ).on_conflict_do_nothing(index_elements=[AdminAlert.fingerprint]))
+    _update(order, handoff=True, manager_alerted=True)
+    if get_order_status_code(order) in {"created", "processing", "checkout_failed", "invoice_sent"}:
+        order.status = STATUS_LABELS_BY_CODE["waiting_response"][0]
 
 
 async def start(db, order):
@@ -95,6 +122,8 @@ async def start(db, order):
     if (not snapshot.get("sbp_retry_supported") or snapshot.get("ms_checkout_version") != 2
             or not has_exported_reservation(order)
             or not hold_end or hold_end - datetime.now(timezone.utc) < MINIMUM_PAYMENT_WINDOW):
+        review_at = datetime.now(timezone.utc) + LEGACY_REVIEW_WINDOW
+        await _queue_handoff(db, order, deadline=min(hold_end, review_at) if hold_end else review_at)
         return None
     expiry = _invoice_end(hold_end)
     _update(order, attempt=0, reference=order.order_number, expiry=expiry.isoformat(), history=[])
@@ -116,6 +145,9 @@ def record_qr(order):
 
 async def record_failure(db, order, *, invoice_id, canceled):
     state = tracking(order)
+    if "attempt" not in state:
+        await _queue_handoff(db, order)
+        return
     _update(order, failed_invoice=invoice_id, closed_invoice=invoice_id if canceled else state.get("closed_invoice"))
     if state["attempt"] >= MAX_RETRIES:
         await _queue_handoff(db, order)
@@ -152,22 +184,37 @@ def _closed_without_payment(invoice, state, invoice_id, expected_amount):
         return False
 
 
-def failure_payload(order):
+def failure_payload(order, *, closed=False):
     from .payments import _payment_status_payload
 
     state = tracking(order)
     remaining = MAX_RETRIES - state["attempt"]
     return {**_payment_status_payload(order, payment_step="Error"), "status_code": "invoice_sent",
             "payment_status": "error",
-            "can_retry": remaining > 0 and not state.get("handoff") and bool(order.payment_invoice_id),
+            "can_retry": closed and remaining > 0 and not state.get("handoff") and bool(order.payment_invoice_id),
             "sbp_retries_left": remaining}
 
 
-def _handoff_pending(order):
-    from .payments import _payment_status_payload
+async def _failed_checkout_response(db, request, order):
+    from . import payments
 
-    return {**_payment_status_payload(order), "checkout_progress": "processing",
-            "status_code": "processing", "can_retry": False, "manager_review": True}
+    state = tracking(order)
+    invoice_id = order.payment_invoice_id
+    if invoice_id:
+        try:
+            invoice = await asyncio.wait_for(payments._verify_provider_purchase(order, invoice_id), timeout=4)
+        except (HTTPException, IntellectMoneyError, TimeoutError):
+            invoice = {}
+        if invoice.get("State") == "Paid":
+            await payments.reconcile_sbp_payment(db, order, payment_status_code=5, invoice_id=invoice_id)
+            return {**payments._payment_status_payload(order), "can_retry": False}
+        if _closed_without_payment(invoice, state, invoice_id, order.grand_total):
+            return failure_payload(order, closed=True)
+    return await _wait_for_close(db, request, order, state)
+
+
+def _handoff_pending(order):
+    return manual_review.response(order, payment=True)
 
 
 async def checkout_response(db, request, order):
@@ -179,7 +226,7 @@ async def checkout_response(db, request, order):
     if state.get("handoff"):
         return _handoff_pending(order)
     if order.payment_status == "error":
-        return failure_payload(order)
+        return await _failed_checkout_response(db, request, order)
     if not order.payment_invoice_id:
         return {**payments._payment_status_payload(order), "checkout_progress": "processing",
                 "status_code": "processing", "can_retry": False}
@@ -189,10 +236,11 @@ async def checkout_response(db, request, order):
     if tracking(order).get("handoff"):
         return _handoff_pending(order)
     if order.payment_status == "error":
-        return failure_payload(order)
+        return await _failed_checkout_response(db, request, order)
     expiry = _time(state.get("expiry"))
     if expiry and datetime.now(timezone.utc) >= expiry:
-        return failure_payload(order)
+        return {**result, "status_code": "processing", "checkout_progress": "processing", "can_retry": False,
+                "qr_url": None, "qr_image": None, "expires_at": expiry}
     return {**result, "expires_at": expiry, "status_code": "invoice_sent",
             "sbp_retries_left": MAX_RETRIES - state["attempt"]}
 
@@ -202,7 +250,8 @@ async def _wait_for_close(db, request, order, state):
 
     expires = _time(state.get("expiry"))
     if expires and datetime.now(timezone.utc) < expires + CLOSE_CONFIRM_WINDOW:
-        return {**failure_payload(order), "sbp_retry_after": expires}
+        return {**failure_payload(order), "checkout_progress": "processing", "status_code": "processing",
+                "can_retry": False, "sbp_retry_after": expires}
     await payments._lock_payment_state(db, order)
     if not _closed(order):
         await _queue_handoff(db, order)
@@ -219,7 +268,11 @@ async def replace(db, request, order, previous_id):
     async with settlement_lock(key, payment=True):
         order = await get_order_by_id(db, order_id)
         state = tracking(order)
-        if _closed(order) or order.payment_method != "sbp" or order.payment_provider != "intellectmoney" or not state:
+        if manual_review.identity_review(order) and manual_review.is_open(order):
+            return manual_review.response(order)
+        if state.get("handoff") and not _closed(order):
+            return await checkout_response(db, request, order)
+        if _closed(order) or order.payment_method != "sbp" or order.payment_provider != "intellectmoney" or "attempt" not in state:
             return {**payments._payment_status_payload(order), "can_retry": False}
         if manager_delivery.accepted(order):
             return manager_delivery.response(order)
@@ -295,41 +348,29 @@ async def replace(db, request, order, previous_id):
 
 
 async def handoff(db, order, *, opening_attempt=None):
-    from src.app.services.admin.alerts import raise_admin_alert
-
     from . import manager_delivery, payments
 
     settlement = order_settlement(order)
     key = settlement["counterparty_id"] if settlement else f"order:{order.id}"
     async with settlement_lock(key, payment=True):
         await payments._lock_payment_state(db, order)
-        if _closed(order):
+        if _closed(order) or manual_review.identity_review(order) or order.payment_provider != "intellectmoney":
             return {"skipped": "closed"}
         state = tracking(order)
         invoice = order.payment_invoice_id
-        if opening_attempt is not None and (state["attempt"] != opening_attempt
+        if opening_attempt is not None and (state.get("attempt") != opening_attempt
                                             or (invoice and invoice in (state.get("qr_invoice"), state.get("failed_invoice")))):
             return {"skipped": "attempt_resolved"}
         if manager_delivery.accepted(order):
             return {"manager_review": True}
         if invoice and order.payment_provider == "intellectmoney":
             try:
-                provider_invoice = await payments._verify_provider_purchase(order, invoice)
+                provider_invoice = await asyncio.wait_for(payments._verify_provider_purchase(order, invoice), timeout=4)
                 if provider_invoice.get("State") == "Paid":
                     await payments.reconcile_sbp_payment(db, order, payment_status_code=5, invoice_id=invoice)
                     return {"paid": True}
-            except (HTTPException, IntellectMoneyError):
+            except (HTTPException, IntellectMoneyError, TimeoutError):
                 log.info("Manager must verify SBP invoice for order_id=%s", order.id)
-        if not state.get("manager_alerted"):
-            attempts = ", ".join(row["invoice_id"] for row in state.get("history", []))
-            await raise_admin_alert(
-                db, severity="warning", source="integration", code=HANDOFF,
-                title_ru="Заказ передаётся менеджеру после СБП", title_en="Order handed off after SBP",
-                message=f"Заказ {order.order_number}. Последний счёт {invoice or 'требует поиска'}. "
-                        f"Предыдущие счета {attempts or 'отсутствуют'}. Проверьте оплату перед выставлением нового счёта.",
-                fingerprint=f"sbp-retry-handoff:{order.id}", entity_type="order", entity_id=order.id,
-                path=f"/sales/orders/{order.id}",
-            )
-        _update(order, handoff=True, manager_alerted=True)
+        await record_manager_review(db, order)
         await db.commit()
         return await manager_delivery.ensure_delivery(db, order, original_method="sbp", reconcile_payment=True)

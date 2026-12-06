@@ -44,10 +44,19 @@ def serialized_settlement_checkout(function):
         user = kwargs["user"]
         automatic = False
         if LOYALTY_USE_SETTLEMENT_BALANCE:
+            from src.app.services.orders.manual_review import unresolved_identity
             from src.app.services.referrals.program import ensure_default_reward_program, moysklad_program_is_authoritative
-            profile = await ensure_default_reward_program(session, user=user)
+            from src.integrations.moysklad.identity import CounterpartyReviewRequired
+            try:
+                await unresolved_identity(session, user)
+                profile = await ensure_default_reward_program(session, user=user)
+            except CounterpartyReviewRequired as error:
+                return await function(session, **kwargs, pending_identity_error=error)
             automatic = (moysklad_program_is_authoritative(profile)
                 and (profile.reward_program_snapshot or {}).get("moysklad_program_code") in {1, 2})
+            if kwargs.get("use_bonus_rubles") and user.moysklad_counterparty_id is None:
+                return await function(session, **kwargs,
+                                      pending_identity_error=CounterpartyReviewRequired("балансу покупателя"))
         if not LOYALTY_USE_SETTLEMENT_BALANCE or not (automatic or kwargs.get("use_bonus_rubles")):
             return await function(session, **kwargs)
         if not LOYALTY_SETTLEMENT_CHECKOUT_ENABLED:

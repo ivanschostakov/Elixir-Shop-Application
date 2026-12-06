@@ -476,7 +476,7 @@ def test_sbp_balance_reservation_until_cancellation_or_accounting(client, submit
 
 @pytest.mark.parametrize("code,initial,expected,payment_status", [
     (5, None, "paid", "paid"),
-    (4, None, "canceled", "canceled"),
+    (4, None, "waiting_response", "pending"),
     (8, None, "refund_declined", "refunded"),
     (8, "packaged", "packaged", "refunded"),
     (5, "canceled", "canceled", "paid"),
@@ -507,6 +507,10 @@ def test_amgroup_bank_result_is_visible_before_crm(client, submit, monkeypatch, 
     assert result.status_code == 200 and result.text == "OK", result.text
     details = client.get(f"{URL}/{c.oid}", headers=c.headers)
     assert details.json()["status_code"] == expected, details.text
+    if code == 4:
+        assert details.json()["manager_handoff_reason"] == "payment_reconciliation"
+        assert not details.json()["is_canceled"]
+        assert _get_order(c.oid).payment_status == "error"
     assert _get_order(c.oid).amocrm_lead_id is None
     params = {"order_id": c.oid, "automatic_checkout": True, "check_invoice": True}
     payment = client.get("/api/v1/payments/status", headers=c.headers, params=params)

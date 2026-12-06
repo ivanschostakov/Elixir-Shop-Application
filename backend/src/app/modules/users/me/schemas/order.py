@@ -40,7 +40,7 @@ class PaymentStatusRead(BaseModel):
     status: str = "success"
     order_id: int = Field(ge=1)
     order_code: str = Field(min_length=1, max_length=ORDER_CODE_MAX_LENGTH)
-    order_number: str = Field(min_length=1, max_length=ORDER_CODE_MAX_LENGTH)
+    order_number: str = Field(min_length=1)
     payment_method: str | None = Field(default=None, max_length=PAYMENT_METHOD_MAX_LENGTH)
     payment_status: str | None = Field(default=None, max_length=PAYMENT_STATUS_MAX_LENGTH)
     payment_step: str | None = None

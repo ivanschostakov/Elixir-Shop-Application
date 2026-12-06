@@ -16,7 +16,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 
 from config import APP_PAYMENT_RETURN_BASE_URL, INTELLECTMONEY_IP_ADDRESS, MOY_SKLAD_ORDER_SYNC_ENABLED
-from src.app.services.external_errors import external_service_http_exception
 from src.app.services.customer_intelligence import record_customer_event_safe
 from src.app.services.benefits.redemption import reverse_order_bonus_safe
 from src.database.crud import update_order
@@ -28,7 +27,7 @@ from src.integrations.intellectmoney import IntellectMoneyError, get_intellectmo
 from src.integrations.moysklad.order_sync import MOY_SKLAD_INVOICEOUT_STATE_PAID, MOY_SKLAD_STATE_INVOICE_PAID, MOY_SKLAD_STATE_INVOICE_SENT, sync_moysklad_customerorder_state, sync_moysklad_invoiceout_state
 
 from .crm import _move_lead_to_pending_payment, _order_state_patch_for_amocrm_status, _payment_status_to_amocrm_status_id
-from . import checkout_deadline, sbp_retries
+from . import checkout_deadline, manual_review, sbp_retries
 from src.app.services.referrals.paid_orders import sync_paid_order_referral_to_app_safe
 from .payment_qr_storage import build_order_payment_qr_url, find_order_payment_qr_path, save_order_payment_qr
 from .payment_attempt import PaymentDocuments, payment_backoff, settlement_pending
@@ -234,9 +233,13 @@ async def reconcile_sbp_payment(session: AsyncSession, order: Order, *, payment_
     if (previous == "paid" or order.is_paid) and payment_status not in {"paid", "refunded"}:
         return order
     retries = sbp_retries.tracking(order)
-    if retries and invoice_id and not order.is_canceled:
+    bank_attempt = bool(invoice_id and order.payment_method == "sbp" and order.payment_provider == "intellectmoney")
+    if (bank_attempt or retries) and invoice_id and not order.is_canceled:
         if payment_status in {"error", "canceled"} or (payment_step == "Error" and payment_status == "created"):
             order.payment_status, order.payment_error = "error", "Ошибка оплаты"
+            if "attempt" not in retries and signed_invoice_event and payment_status == "canceled":
+                # A bank cancellation can release the balance without canceling the customer's order.
+                await record_bank_result(session, order, bank_status="canceled")
             await sbp_retries.record_failure(session, order, invoice_id=str(invoice_id),
                                              canceled=signed_invoice_event and payment_status == "canceled")
             await session.commit()
@@ -271,7 +274,7 @@ async def reconcile_sbp_payment(session: AsyncSession, order: Order, *, payment_
             patch.update({key: local_state[key] for key in ("status", "is_canceled", "is_active")})
 
     updated_order = await update_order(session, order, OrderUpdate(**patch), commit=False)
-    if retries and payment_status in {"hold", "partial"} and not order.is_canceled:
+    if (bank_attempt or retries) and payment_status in {"hold", "partial"} and not order.is_canceled:
         await sbp_retries.request_review(session, updated_order)
     from .payment_effects import queue_payment_effects, try_payment_effects
     run_id = await queue_payment_effects(session, updated_order)
@@ -324,7 +327,7 @@ async def _verify_provider_purchase(order, invoice_id):
     reference = sbp_retries.provider_reference(order)
     try:
         valid = (str(invoice.get("InvoiceId")) == str(invoice_id)
-            and str(invoice.get("OrderId")) in ({str(reference)} if direct or sbp_retries.tracking(order)
+            and str(invoice.get("OrderId")) in ({str(reference)} if direct or sbp_retries.supports_retries(order)
                                                 else {str(order.id), str(order.order_number)})
             and str(shop.get("EshopId")) == str(intellectmoney.shop_id)
             and str(amount.get("Currency")).upper() in {"RUB", "RUR"}
@@ -454,6 +457,8 @@ async def _checked_sbp_payment_payload(
         log.warning("IntellectMoney status check failed for order %s", order.order_number)
 
     order = await _ensure_persisted_paid_state(session, order)
+    if sbp_retries.tracking(order).get("handoff") and manual_review.is_open(order):
+        return manual_review.response(order, payment=True), False
     if direct and (str(order.payment_invoice_id) != checked_invoice_id or order.is_paid or order.is_canceled or order.is_shipped
                    or order.payment_status not in {"created", "pending"}
                    or payment_step not in PENDING_PAYMENT_STEPS):
@@ -563,6 +568,8 @@ async def _verify_sbp_documents(session, order, settlement):
 
 
 def checkout_ready(order, method):
+    if manual_review.identity_review(order) or sbp_retries.tracking(order).get("handoff"):
+        return False
     hold = (order.checkout_snapshot or {}).get("stock_reservation") or {}
     if method == "sbp" and hold.get("expires_at"):
         try:
@@ -613,6 +620,10 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
     if order.is_paid or order.payment_status == "paid":
         order = await _ensure_persisted_paid_state(session, order)
         return _payment_status_payload(order)
+    if manual_review.identity_review(order):
+        return manual_review.response(order)
+    if sbp_retries.tracking(order).get("handoff"):
+        return manual_review.response(order, payment=True)
 
     from . import manager_delivery
     if manager_delivery.receipt(order):
@@ -629,15 +640,12 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
         )
     )
     if has_existing_intellectmoney_payment:
-        existing_payload, provider_confirmed_dead = await _checked_sbp_payment_payload(
+        existing_payload, _ = await _checked_sbp_payment_payload(
             session,
             request=request,
             order=order,
         )
-        if (order.checkout_snapshot or {}).get("ms_checkout_version") == 2:
-            return {**existing_payload, "can_retry": False}
-        if not provider_confirmed_dead:
-            return existing_payload
+        return {**existing_payload, "can_retry": False}
 
     v2 = (order.checkout_snapshot or {}).get("ms_checkout_version") == 2
     if (v2 or _uses_standard_document_export(order)) and order.payment_method and requested_payment_method != order.payment_method:
@@ -690,10 +698,14 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
         )
         return _accepted_manager_order(order, accept_pending_amount) if v2 else _payment_status_payload(order)
 
-    if ((settlement or _uses_standard_document_export(order))
-            and order.payment_provider == "intellectmoney" and not order.payment_invoice_id
+    if (order.payment_provider == "intellectmoney" and not order.payment_invoice_id
             and order.payment_status in {"created", "error"}):
-        raise PaymentRejected("previous_attempt_unconfirmed", "Не удалось подтвердить статус предыдущей попытки оплаты. Обратитесь в поддержку, чтобы не создать второй счёт.")
+        await _lock_payment_state(session, order)
+        if manual_review.is_open(order) and not order.payment_invoice_id:
+            await sbp_retries.request_review(session, order)
+            await session.commit()
+            return manual_review.response(order, payment=True)
+        return {**_payment_status_payload(order), "can_retry": False}
     if v2:
         require_exported_reservation(order)
         if not _uses_standard_document_export(order):
@@ -817,8 +829,12 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
             if invoice_id and order.payment_invoice_id == invoice_id:
                 raise HTTPException(503, "Waiting for payment provider QR") from exc
             raise HTTPException(409, "Provider submission requires reconciliation") from exc
-        await update_order(session, order, OrderUpdate(payment_status="error", payment_error="Платежный провайдер временно недоступен"), commit=True)
-        raise external_service_http_exception(service="intellectmoney", operation="create_payment_for_order", public_detail="Payment provider is temporarily unavailable", raw_detail=str(exc), exc=exc) from exc
+        await _lock_payment_state(session, order)
+        if manual_review.is_open(order):
+            await sbp_retries.request_review(session, order)
+            await session.commit()
+            return manual_review.response(order, payment=True)
+        return {**_payment_status_payload(order), "can_retry": False}
 
     except Exception as exc:
         log.exception("Failed to initialize SBP payment for order %s", order.order_number)
@@ -828,8 +844,13 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
             if invoice_id and order.payment_invoice_id == invoice_id:
                 raise HTTPException(503, "Waiting for payment provider QR") from exc
             raise HTTPException(409, "Provider submission requires reconciliation") from exc
-        await update_order(session, order, OrderUpdate(payment_status="error", payment_error="Не удалось инициализировать СБП"), commit=True)
-        raise external_service_http_exception(service="intellectmoney", operation="create_payment_for_order", public_detail="Failed to initialize SBP payment", raw_detail=str(exc), exc=exc) from exc
+        await session.rollback()
+        await _lock_payment_state(session, order)
+        if manual_review.is_open(order):
+            await sbp_retries.request_review(session, order)
+            await session.commit()
+            return manual_review.response(order, payment=True)
+        return {**_payment_status_payload(order), "can_retry": False}
 
 
 async def issue_replacement_sbp(session, request, order, expires_at):
@@ -889,6 +910,12 @@ async def issue_replacement_sbp(session, request, order, expires_at):
 async def get_payment_status_for_order(session: AsyncSession, *, request: Request, order: Order,
                                        accept_pending_amount: bool = False, check_invoice: bool = False) -> dict[str, Any]:
     from . import manager_delivery
+    if manual_review.identity_review(order) and manual_review.is_open(order):
+        return manual_review.response(order)
+    if sbp_retries.tracking(order).get("handoff") and manual_review.is_open(order):
+        if manager_delivery.accepted(order):
+            return manager_delivery.response(order)
+        return manual_review.response(order, payment=True)
     if (manager_delivery.receipt(order) and not order.is_paid and not order.is_canceled
             and order.payment_status not in {"paid", "canceled", "refunded"}):
         return manager_delivery.response(order)

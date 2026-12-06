@@ -97,6 +97,9 @@ async def _mark_remote_export(session, order, cid, client):
 
 async def sync_order_to_moysklad(session: AsyncSession, *, order: Order, user: User) -> MoySkladOrderSyncResult:
     if not MOY_SKLAD_ORDER_SYNC_ENABLED: return MoySkladOrderSyncResult(enabled=False, skipped_reason="disabled")
+    from src.app.services.orders.manual_review import flag_identity, identity_review
+    if identity_review(order):
+        return MoySkladOrderSyncResult(enabled=True, skipped_reason="identity_review")
     if (order.checkout_snapshot or {}).get("stock_reservation", {}).get("status") == "released":
         return MoySkladOrderSyncResult(enabled=True, skipped_reason="reservation_expired")
 
@@ -140,6 +143,13 @@ async def sync_order_to_moysklad(session: AsyncSession, *, order: Order, user: U
                 phone=_counterparty_phone(user, order), actual_address=None)
         except CounterpartyReviewRequired as exc:
             await queue_counterparty_review(exc, user_id=user_id)
+            if not order.is_paid and not order.payment_invoice_id and not order.moysklad_customerorder_id:
+                await session.execute(select(Order.id).where(Order.id == order.id).with_for_update())
+                await session.refresh(order, attribute_names=["checkout_snapshot", "is_paid", "is_canceled",
+                    "is_shipped", "payment_status", "payment_invoice_id", "moysklad_customerorder_id"])
+                if not order.payment_invoice_id and not order.moysklad_customerorder_id:
+                    await flag_identity(session, order, exc)
+                    await session.commit()
             raise
 
     if user.moysklad_counterparty_id != counterparty_result.counterparty_id:

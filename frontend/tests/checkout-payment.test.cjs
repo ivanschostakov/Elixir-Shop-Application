@@ -201,7 +201,20 @@ test("a late readiness response after leaving checkout cannot start payment", as
     assert.equal(await api.createPaymentWhenReady(payload, { ...options, checkFirst: true, isActive: () => active }), null)
 })
 
-const { laterCheckoutState, mergePaymentState, resolvePaymentPhase, visibleOrderReference, visibleOrderTotal } = loadTs("screens/payment/payment-state.ts")
+const { laterCheckoutState, mergePaymentState, resolvePaymentPhase, safeSbpRetryInvoice, visibleOrderReference, visibleOrderTotal } = loadTs("screens/payment/payment-state.ts")
+
+test("a pending or unverified SBP attempt never authorizes a replacement", () => {
+    const failed = { order_id: 42, payment_method: "sbp", invoice_id: "1234", payment_status: "error",
+        can_retry: true, sbp_retries_left: 2 }
+    assert.equal(safeSbpRetryInvoice(failed), "1234")
+    assert.equal(safeSbpRetryInvoice({ ...failed, sbp_retries_left: null }), null)
+    assert.equal(safeSbpRetryInvoice({ ...failed, invoice_id: null }), null)
+    assert.equal(safeSbpRetryInvoice({ ...failed, payment_status: "pending" }), null)
+    assert.equal(safeSbpRetryInvoice({ ...failed, manager_review: true }), null)
+    const checking = { ...failed, checkout_progress: "processing" }
+    assert.equal(safeSbpRetryInvoice(checking), null)
+    assert.equal(resolvePaymentPhase(checking, "sbp"), "waiting")
+})
 
 test("the MoySklad order number wins over a stale payment response with the EP code", () => {
     const order = { id: 5, order_code: "EP-EXAMPLE", order_number: "01-P58DS8" }

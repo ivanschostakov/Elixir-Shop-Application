@@ -19,7 +19,7 @@ from config import (
 from src.app.services.cache import get_cache_service
 from src.app.services.orders.invoice_preparation import InvoicePreparationPending, RobotGracePending
 from src.app.services.orders import checkout_lifecycle as lifecycle
-from src.app.services.orders import checkout_deadline
+from src.app.services.orders import checkout_deadline, manual_review
 from src.app.services.admin.exports import generate_admin_export
 from src.app.services.admin.campaigns import execute_push_campaign, mark_push_campaign_failed
 from src.app.services.admin.alerts import raise_admin_alert, resolve_admin_alert
@@ -43,6 +43,7 @@ PROCESSING_QUEUE_NAME = f"{ADMIN_JOB_QUEUE_NAME}:processing"
 SCHEDULED_QUEUE_NAME = f"{ADMIN_JOB_QUEUE_NAME}:scheduled"
 QUEUE_MARKER_PREFIX = f"{ADMIN_JOB_QUEUE_NAME}:run"
 WORKER_HEARTBEAT_PREFIX = f"{ADMIN_JOB_QUEUE_NAME}:heartbeat"
+SQL_CHECKOUT_OPERATIONS = (checkout_deadline.WATCH, manual_review.PAYMENT)
 PENDING_RUN_STATUSES = frozenset(("queued", "retrying"))
 DELIVERY_ALERT_THRESHOLD = 3
 
@@ -243,7 +244,7 @@ async def recover_due_database_runs() -> int:
 
         due_ids = list((await db.execute(
             select(IntegrationRun.id).where(
-                IntegrationRun.operation != checkout_deadline.WATCH,
+                IntegrationRun.operation.not_in(SQL_CHECKOUT_OPERATIONS),
                 IntegrationRun.status.in_(PENDING_RUN_STATUSES),
                 or_(IntegrationRun.next_attempt_at.is_(None), IntegrationRun.next_attempt_at <= now),
             ).order_by(IntegrationRun.started_at.asc()).limit(200)
@@ -255,12 +256,11 @@ async def recover_due_database_runs() -> int:
     return len(due_ids)
 
 
-async def due_checkout_watches(limit, exclude=()):
-    """Independent SQL lane: a long financial operation or an unavailable Redis must not hide a deadline."""
+async def _due_checkout_runs(operations, limit, exclude):
     now = datetime.now(timezone.utc)
     async with SessionLocal() as db:
         rows = (await db.scalars(select(IntegrationRun).where(
-            IntegrationRun.provider == "app", IntegrationRun.operation == checkout_deadline.WATCH,
+            IntegrationRun.provider == "app", IntegrationRun.operation.in_(operations),
             IntegrationRun.id.not_in(exclude),
             or_(and_(IntegrationRun.status.in_(PENDING_RUN_STATUSES), IntegrationRun.next_attempt_at <= now),
                 and_(IntegrationRun.status == "running", IntegrationRun.heartbeat_at < now - timedelta(seconds=ADMIN_JOB_STALE_SECONDS))),
@@ -271,6 +271,15 @@ async def due_checkout_watches(limit, exclude=()):
         ids = [row.id for row in rows]
         await db.commit()
         return ids
+
+
+async def due_checkout_watches(limit, exclude=()):
+    """Financial deadlines must be visible even when Redis or the checkout worker is busy."""
+    return await _due_checkout_runs(SQL_CHECKOUT_OPERATIONS, limit, exclude)
+
+
+async def due_checkouts_without_redis(limit, exclude=()):
+    return await _due_checkout_runs((lifecycle.OPERATION,), limit, exclude)
 
 
 async def _run_order_operation(operation: str, target_id: str | None) -> dict[str, Any]:
@@ -446,7 +455,7 @@ async def _execute_operation(run_id: int) -> dict[str, Any]:
             if order is None: return {"skipped": "order_missing"}
             return await apply_payment_effects(db, order, input_json)
 
-    if provider == "app" and operation == "handoff_failed_sbp" and target_type == "order":
+    if provider == "app" and operation == manual_review.PAYMENT and target_type == "order":
         from src.app.services.orders.sbp_retries import handoff
         async with SessionLocal() as db:
             order = await get_order_by_id(db, int(target_id))
@@ -561,7 +570,7 @@ async def execute_integration_run(run_id: int) -> None:
                 return
             run.error = _error_text(error)
             run.heartbeat_at = datetime.now(timezone.utc)
-            watch = run.provider == "app" and run.operation == checkout_deadline.WATCH
+            watch = run.provider == "app" and run.operation in SQL_CHECKOUT_OPERATIONS
             deliver_only = watch or lifecycle.awaiting_manager(run)
             if deliver_only or (is_retryable_error(error) and lifecycle.can_attempt(run, run.heartbeat_at)):
                 retry_delay = min(30, 5 * run.attempts) if deliver_only else retry_delay_for_error(error, run.attempts)
@@ -588,6 +597,17 @@ async def execute_integration_run(run_id: int) -> None:
                     run.next_attempt_at = min(run.next_attempt_at, lifecycle.deadline(run))
                     retry_delay = math.ceil((run.next_attempt_at - run.heartbeat_at).total_seconds())
                     await lifecycle.record_state(db, run, "processing")
+                if (run.provider == "app" and run.operation == "sync_amgroup_lead"
+                        and run.target_type == "order" and run.attempts == DELIVERY_ALERT_THRESHOLD
+                        and await db.scalar(select(Order.is_paid).where(Order.id == int(run.target_id)))):
+                    failure_alert = {
+                        "severity": "error", "source": "integration", "code": "integration_run_failed",
+                        "title_ru": "Оплаченный заказ не связан с amoCRM",
+                        "title_en": "Paid order not linked to amoCRM",
+                        "message": f"{run.provider}.{run.operation}: {run.error}",
+                        "fingerprint": _failure_fingerprint(run), "entity_type": "order",
+                        "entity_id": run.target_id, "path": f"/sales/orders/{run.target_id}",
+                    }
             else:
                 run.status = "error"
                 run.finished_at = datetime.now(timezone.utc)

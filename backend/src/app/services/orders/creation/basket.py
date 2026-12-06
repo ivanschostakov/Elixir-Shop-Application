@@ -20,6 +20,7 @@ from src.integrations.moysklad.order_sync import sync_order_to_moysklad_safe
 from src.app.services.orders.common import _delivery_string, validate_checkout_recipient
 from src.app.services.orders.recipients import is_profile_recipient
 from src.app.services.orders.automatic_checkout import commit_created_order
+from src.app.services.orders.manual_review import flag_identity
 from src.app.services.orders.creation.quote import verify_checkout_total
 from src.app.services.orders.crm import ensure_order_has_amocrm_lead
 from src.integrations.moysklad.amgroup import uses_amgroup
@@ -28,12 +29,12 @@ from src.app.services.orders.settlement_payment import serialized_settlement_che
 from .helpers import _generate_order_code, _get_or_create_self_recipient
 from .delivery import _build_selected_delivery_payload
 from .snapshots import _build_checkout_snapshot
-from .benefits import _persist_order_benefit_applications, _resolve_checkout_benefits
+from .benefits import _persist_order_benefit_applications, resolve_or_review_identity
 from .payloads import _build_order_create_data, _build_order_item_from_basket_row
 
 
 @serialized_settlement_checkout
-async def create_order_from_basket_for_user(session: AsyncSession, *, user: User, payment_method: str, checkout_request: Request | None = None, expected_total_kopecks: int | None = None, entered_code: str | None = None, use_bonus_rubles: bool = False, bonus_rubles_to_use: Decimal | None = None, reward_mode: str | None = None, client_platform: str | None = None, mobile_welcome: bool = False, recovery_key: OrderCheckoutRequest | None = None) -> Order:
+async def create_order_from_basket_for_user(session: AsyncSession, *, user: User, payment_method: str, checkout_request: Request | None = None, expected_total_kopecks: int | None = None, entered_code: str | None = None, use_bonus_rubles: bool = False, bonus_rubles_to_use: Decimal | None = None, reward_mode: str | None = None, client_platform: str | None = None, mobile_welcome: bool = False, recovery_key: OrderCheckoutRequest | None = None, pending_identity_error=None) -> Order:
     user_id = int(user.__dict__.get("id") or user.id)
     basket = await get_basket_by_user_id(session, user_id, lock=True)
     if basket is None or not basket.items: raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Basket is empty")
@@ -78,8 +79,9 @@ async def create_order_from_basket_for_user(session: AsyncSession, *, user: User
     checkout_source = SimpleNamespace(delivery_address=basket.delivery_address, delivery_address_id=basket.delivery_address_id, recipient=basket.recipient, recipient_id=basket.recipient_id, items=snapshot_items, basket_subtotal=basket_subtotal, delivery_total=basket.delivery_total, grand_total=basket_subtotal + basket.delivery_total, currency=basket.currency, delivery_period_min=basket.delivery_period_min, delivery_period_max=basket.delivery_period_max, comment=None,)
     selected_delivery_service, selected_delivery_payload = await _build_selected_delivery_payload(checkout_source, cdek_quote=authoritative_quote)
     discountable_subtotal = await discountable_subtotal_for_lines(session, ((item.product_id, line_total) for item, _, line_total in order_item_rows),)
-    resolved_benefits = await _resolve_checkout_benefits(
+    resolved_benefits, identity_error = await resolve_or_review_identity(
         session,
+        pending_identity_error=pending_identity_error,
         user=user,
         subtotal=basket_subtotal,
         discountable_subtotal=discountable_subtotal,
@@ -99,11 +101,13 @@ async def create_order_from_basket_for_user(session: AsyncSession, *, user: User
         reward_mode=reward_mode,
         mobile_welcome=mobile_welcome,
     )
-    grand_total = (quantize_money(resolved_benefits["cash_total"]) if resolved_benefits.get("cash_total") is not None else (quantize_money(resolved_benefits["total_after_discounts"]) or Decimal("0.00")) + basket.delivery_total)
-    verify_checkout_total(grand_total, expected_total_kopecks)
+    grand_total = basket_subtotal + basket.delivery_total
+    if identity_error is None:
+        grand_total = (quantize_money(resolved_benefits["cash_total"]) if resolved_benefits.get("cash_total") is not None else (quantize_money(resolved_benefits["total_after_discounts"]) or Decimal("0.00")) + basket.delivery_total)
+        verify_checkout_total(grand_total, expected_total_kopecks)
     from src.app.services.discounts import get_non_discountable_product_ids
     resolved_benefits["discount_excluded_product_ids"] = sorted(await get_non_discountable_product_ids(session, [item.product_id for item in basket.items]))
-    checkout_snapshot = _build_checkout_snapshot(checkout_source, client_platform=client_platform, payment_method=payment_method, selected_delivery_service=selected_delivery_service, selected_delivery_payload=selected_delivery_payload, resolved_benefits=resolved_benefits, linked_buyer_id=user.moysklad_counterparty_id, catalog_sources={item.variant_id: (item.variant.price, item.product) for item in basket.items},
+    checkout_snapshot = _build_checkout_snapshot(checkout_source, client_platform=client_platform, payment_method=payment_method, selected_delivery_service=selected_delivery_service, selected_delivery_payload=selected_delivery_payload, resolved_benefits=None if identity_error else resolved_benefits, linked_buyer_id=user.moysklad_counterparty_id, catalog_sources={item.variant_id: (item.variant.price, item.product) for item in basket.items},
                                              automatic_checkout=checkout_request is not None)
     delivery_string = _delivery_string(selected_delivery_service, normalize_address_for_cf(selected_delivery_payload.get("address")))
 
@@ -114,12 +118,15 @@ async def create_order_from_basket_for_user(session: AsyncSession, *, user: User
     order_items = [_build_order_item_from_basket_row(user_id=user_id, order_id=order.id, row=row) for row in order_item_rows]
     session.add_all(order_items)
     await session.flush()
-    await _persist_order_benefit_applications(session, order=order, user=user, resolved_benefits=resolved_benefits)
-    from src.app.services.orders.stock_reservations import reserve_order_stock
-    await reserve_order_stock(session, order)
-    for item, _, _ in order_item_rows: await record_purchase(session, user_id=user_id, product_id=item.product_id, quantity=item.quantity, commit=False)
-    if checkout_request is None and recovery_key is None and not uses_amgroup(order):
-        await ensure_order_has_amocrm_lead(session, order, user=user)
+    if identity_error:
+        await flag_identity(session, order, identity_error)
+    else:
+        await _persist_order_benefit_applications(session, order=order, user=user, resolved_benefits=resolved_benefits)
+        from src.app.services.orders.stock_reservations import reserve_order_stock
+        await reserve_order_stock(session, order)
+        for item, _, _ in order_item_rows: await record_purchase(session, user_id=user_id, product_id=item.product_id, quantity=item.quantity, commit=False)
+        if checkout_request is None and recovery_key is None and not uses_amgroup(order):
+            await ensure_order_has_amocrm_lead(session, order, user=user)
     await session.execute(delete(BasketItem).where(BasketItem.basket_id == basket.id))
     basket.delivery_address_id = None
     basket.recipient_id = None
@@ -127,11 +134,11 @@ async def create_order_from_basket_for_user(session: AsyncSession, *, user: User
     basket.currency = "RUB"
     basket.delivery_period_min = None
     basket.delivery_period_max = None
-    await commit_created_order(session, order, checkout_request)
+    await commit_created_order(session, order, None if identity_error else checkout_request)
 
     created_order = await get_order_by_id(session, order.id, user_id=user_id)
     if created_order is None: raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load created order")
-    if checkout_request is not None:
+    if checkout_request is not None or identity_error:
         return created_order
     if recovery_key is not None and not uses_amgroup(created_order):
         # Commit identity before the first irreversible external operation.

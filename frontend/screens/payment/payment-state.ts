@@ -137,11 +137,11 @@ export function resolvePaymentPhase(payment: PaymentStatusRead, requestedMethod:
     const { statusCode, issue } = checkoutStatus(order, payment)
     if (order && payment.order_id !== order.id) return "failure"
     if (order?.is_canceled || statusCode === "canceled") return "failure"
-    if (hasManagerSignal(payment) && (statusCode === "processing" || statusCode === "preparing")) return "waiting"
-    if (FINAL_STOP_STATUSES.has(payment.payment_status ?? "")) return "failure"
+    if (FINAL_STOP_STATUSES.has(payment.payment_status ?? "") && payment.payment_status !== "error") return "failure"
     if (statusCode === "checkout_failed" || payment.checkout_progress === "needs_review") return "failure"
     if (statusCode === "processing" || statusCode === "preparing" || issue?.retrying) return "waiting"
     if (payment.is_paid || payment.payment_status === "paid") return "success"
+    if (FINAL_STOP_STATUSES.has(payment.payment_status ?? "")) return "failure"
 
     const method = payment.payment_method ?? order?.payment_method ?? requestedMethod
     if (method === "later" || hasManagerSignal(payment) || hasManagerSignal(order)) {
@@ -149,6 +149,13 @@ export function resolvePaymentPhase(payment: PaymentStatusRead, requestedMethod:
     }
     const qr = paymentQr(payment)
     return method === "sbp" && (qr.link || qr.image) ? "sbp" : "waiting"
+}
+
+export function safeSbpRetryInvoice(payment: PaymentStatusRead | null) {
+    if (!payment || hasManagerSignal(payment) || payment.payment_method !== "sbp" || !payment.can_retry
+        || payment.sbp_retries_left == null || payment.sbp_retries_left < 1 || !payment.invoice_id
+        || payment.checkout_progress || payment.checkout_issue || payment.payment_status !== "error") return null
+    return payment.invoice_id
 }
 
 export function mergePaymentState(previous: PaymentStatusRead | null, next: PaymentStatusRead) {

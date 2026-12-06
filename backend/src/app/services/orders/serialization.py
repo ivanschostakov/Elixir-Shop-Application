@@ -10,7 +10,8 @@ from src.database.schemas import OrderItemRead, OrderRead
 from .serialization_utils import build_order_item_image_url, get_products_by_id, get_variants_by_id
 from .stock_reservations import has_exported_reservation
 from .checkout_readiness import customer_order_status
-from . import manager_delivery
+from . import manager_delivery, sbp_retries
+from .manual_review import identity_review, is_open as reviewable
 from .robot_handoff import confirmed_handoff
 from src.integrations.moysklad.settlement_checkout import awaiting_quoted_invoice
 
@@ -55,6 +56,10 @@ def _serialize_order(request: Request, order: Order, *, products_by_id: dict[int
         issue = public_issue(run, order)
         if issue: issue = {**issue, "retrying": False}
     delivered = manager_delivery.receipt(order) if manager_delivery.accepted(order) else {}
+    if identity_review(order) and reviewable(order):
+        delivered = {"reason": "order_reconciliation", "verified": False}
+    elif not delivered and sbp_retries.tracking(order).get("manager_alerted") and reviewable(order):
+        delivered = {"reason": "payment_reconciliation", "verified": False}
     if delivered:
         code = get_order_status_code(order)
         if code in {"created", "processing", "checkout_failed"}:
@@ -87,7 +92,7 @@ def _serialize_order(request: Request, order: Order, *, products_by_id: dict[int
         ms_reservation_confirmed=delivered["verified"] if delivered else has_exported_reservation(order),
         payment_method="later" if delivered else order.payment_method,
         payment_provider=order.payment_provider,
-        payment_status=order.payment_status,
+        payment_status="pending" if delivered else order.payment_status,
         payment_invoice_id=None if delivered else order.payment_invoice_id,
         payment_paid_at=order.payment_paid_at,
         payment_error=order.payment_error,

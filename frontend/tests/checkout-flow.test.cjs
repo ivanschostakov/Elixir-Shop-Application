@@ -397,12 +397,13 @@ test("unknown member create outcome checks the request without offering another 
 
 test("history adopts an old unscheduled draft once, but stored jobs, review and bank failures never auto-submit", async t => {
     t.mock.timers.enable({ apis: ["setTimeout"] })
-    for (const scenario of ["legacy", "job", "review", "retry", "no retry"]) {
+    for (const scenario of ["legacy", "job", "review", "retry", "legacy retry", "no retry"]) {
         const status = {
             order_id: 42, payment_method: "sbp",
             payment_status: scenario.includes("retry") ? "error" : "draft",
             checkout_progress: scenario === "job" ? "processing" : scenario === "review" ? "needs_review" : null,
-            can_retry: scenario === "retry" || scenario === "review",
+            can_retry: scenario === "retry" || scenario === "legacy retry" || scenario === "review",
+            ...(scenario === "retry" ? { sbp_retries_left: 2, invoice_id: "1234" } : {}),
         }
         const app = mount(t, "payment", { params: { orderId: "42" }, status: () => status,
             onPost: () => ({ ...status, checkout_progress: "processing" }) })
@@ -415,14 +416,15 @@ test("history adopts an old unscheduled draft once, but stored jobs, review and 
         assert.deepEqual(paths(), scenario === "legacy" ? ["/payments/status", "/payments/create"] : ["/payments/status"])
         if (scenario === "review") assert.ok(app.elements().includes("payment.checkoutReview"))
         if (scenario === "retry") {
-            assert.equal(app.cta().accessibilityLabel, "payment.retry")
+            assert.equal(app.cta().accessibilityLabel, "payment.retryWithCount")
             app.cta().onPress()
             app.cta().onPress()
             await tick()
         } else assert.notEqual(app.cta().accessibilityLabel, "payment.retry")
         const posts = app.calls.filter(([path]) => path === "/payments/create")
         assert.equal(posts.length, Number(scenario === "legacy" || scenario === "retry"))
-        for (const [, body] of posts) assert.deepEqual(body, { order_id: 42, payment_method: "sbp", automatic_checkout: true })
+        for (const [, body] of posts) assert.deepEqual(body, { order_id: 42, payment_method: "sbp", automatic_checkout: true,
+            ...(scenario === "retry" ? { retry_sbp_invoice_id: "1234" } : {}) })
     }
 })
 

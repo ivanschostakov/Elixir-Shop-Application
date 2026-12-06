@@ -67,7 +67,10 @@ export function AdminLayout() {
         key: "sales",
         icon: <ShoppingCartOutlined />,
         label: t("sales"),
-        children: [{ key: "/sales/orders", label: t("orders") }],
+        children: [
+          { key: "/sales/orders", label: t("orders") },
+          { key: "/sales/orders/reviews", label: locale === "ru" ? "Срочные сверки" : "Order reviews" },
+        ],
       } : null,
       allowed("customers.read") || allowed("tasks.read") || allowed("leads.read") || allowed("support.read") || allowed("ai_chats.read") ? {
         key: "crm",
@@ -115,10 +118,11 @@ export function AdminLayout() {
         ].filter(Boolean),
       } : null,
     ].filter(Boolean)
-  }, [hasPermission, t])
+  }, [hasPermission, locale, t])
 
   const selectedKey = location.pathname === "/" ? "/"
     : location.pathname.startsWith("/customers/") ? "/customers"
+    : location.pathname === "/sales/orders/reviews" ? "/sales/orders/reviews"
     : location.pathname.startsWith("/sales/orders/") ? "/sales/orders"
     : `/${location.pathname.split("/").filter(Boolean).slice(0, 2).join("/")}`
   const initials = `${principal?.user.name?.[0] || ""}${principal?.user.surname?.[0] || ""}`.toUpperCase() || "A"

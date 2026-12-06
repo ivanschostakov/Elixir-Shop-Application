@@ -16,7 +16,8 @@ from src.integrations.moysklad.app_invoice import direct_balance_checkout, owned
 from src.integrations.moysklad.amgroup import uses_amgroup
 from src.integrations.moysklad.settlement_checkout import awaiting_quoted_invoice, order_settlement
 from . import payments
-from . import checkout_deadline, robot_handoff, sbp_retries
+from . import checkout_deadline, manual_review, robot_handoff, sbp_retries
+from src.integrations.moysklad.identity import CounterpartyReviewRequired
 from .settlement_payment import RobotInvoicePending
 from .crm import ensure_order_has_amocrm_lead
 from .invoice_preparation import InvoicePreparationPending
@@ -141,6 +142,8 @@ async def checkout_response(db, order, request, *, submit=False, automatic=False
     if run:
         # Never combine a completed run with an order loaded before the worker committed.
         order = await get_order_by_id(db, order.id)
+    if manual_review.identity_review(order) and manual_review.is_open(order):
+        return manual_review.response(order)
     if not run and not (automatic and (order.checkout_snapshot or {}).get("ms_checkout_version") == 2):
         return None
     if order.is_paid or order.payment_status in {"paid", "refunded", "canceled"} or order.is_canceled:
@@ -149,6 +152,11 @@ async def checkout_response(db, order, request, *, submit=False, automatic=False
             result["payment_status"] = "canceled"
         return result
     snapshot = order.checkout_snapshot or {}
+    if sbp_retries.tracking(order).get("manager_alerted"):
+        from . import manager_delivery
+        if manager_delivery.accepted(order):
+            return manager_delivery.response(order)
+        return manual_review.response(order, payment=True)
     if snapshot.get("manager_delivery"):
         from . import manager_delivery
         decision = manager_delivery.receipt(order)
@@ -351,6 +359,8 @@ async def complete_checkout(db, order_id, intent):
         return {"order_id": order_id, "paid": True}
     if order.is_canceled or order.is_shipped or order.payment_status in {"canceled", "refunded"}:
         return {"skipped": "superseded"}
+    if manual_review.identity_review(order):
+        return {"skipped": "identity_review"}
     if checkout_deadline.manager_due(intent, order):
         return await checkout_deadline.route_due(db, order_id)
     explicit_manager = (method == "later" and (order.checkout_snapshot or {}).get("manager_order_handoff")
@@ -429,6 +439,14 @@ async def complete_checkout(db, order_id, intent):
                     await db.commit()
         if explicit_manager:
             return await checkout_deadline.deliver(db, order, original_method=method)
+    except CounterpartyReviewRequired as exc:
+        await db.rollback()
+        order = await get_order_by_id(db, order_id)
+        if order:
+            await payments._lock_payment_state(db, order)
+            await manual_review.flag_identity(db, order, exc)
+            await db.commit()
+        return {"order_id": order_id, "skipped": "identity_review"}
     except checkout_deadline.DeadlineExpired:
         await db.rollback()
         return await checkout_deadline.route_due(db, order_id)

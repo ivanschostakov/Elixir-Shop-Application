@@ -1,14 +1,16 @@
 from datetime import datetime, timezone
+import re
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import func, select
+from sqlalchemy import String, and_, case, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from starlette import status
 
 from src.app.modules.admin.helpers import ensure_not_stale, serialize_admin_order, serialize_admin_order_detail
 from config import (
+    AMOCRM_BASE_URL,
     CDEK_ACCOUNT,
     CDEK_SECURE_PASSWORD,
     INTELLECTMONEY_BEARER_TOKEN,
@@ -33,9 +35,13 @@ from src.app.services.admin import (
 )
 from src.app.services.admin.order_search import order_payment_status_clause, order_search_clause
 from src.app.services.admin.order_transitions import ALLOWED_TRANSITIONS, transition_is_allowed, transition_status_id
+from src.app.modules.admin.schemas.core.orders import AdminOrderReview, OrderReviewKind
+from src.app.services.orders import manual_review
 from src.database import get_db
-from src.database.models import IntegrationRun, Order, User
+from src.database.models import AdminAlert, IntegrationRun, Order, User
 from src.database.models.orders.history import OrderStatusCode, build_status_code_clause, get_order_status_code
+from src.normalize import coerce_uuid
+from src.integrations.amocrm.links import amocrm_record_url
 
 admin_orders_router = APIRouter(prefix="/orders", tags=["admin_orders"])
 
@@ -87,6 +93,65 @@ async def list_orders(
     total = int((await db.execute(select(func.count()).select_from(base.subquery()))).scalar_one())
     rows = list((await db.execute(base.options(*_order_options()).order_by(Order.created_at.desc(), Order.id.desc()).offset(offset).limit(limit))).scalars().unique().all())
     return AdminPage(items=[serialize_admin_order(row) for row in rows], total=total, limit=limit, offset=offset)
+
+
+@admin_orders_router.get("/reviews", response_model=AdminPage[AdminOrderReview])
+async def list_order_reviews(
+    kind: OrderReviewKind | None = None,
+    q: str | None = Query(default=None, max_length=100),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: AsyncSession = Depends(get_db),
+    _: AdminContext = Depends(require_permission("orders.read")),
+) -> AdminPage[AdminOrderReview]:
+    identity = AdminAlert.code.in_((manual_review.IDENTITY, "counterparty_identity_review"))
+    payment = AdminAlert.code.in_((manual_review.PAYMENT, "sbp_archived_status"))
+    crm = and_(AdminAlert.code == "integration_run_failed", AdminAlert.message.startswith("app.sync_amgroup_lead:"))
+    checkout = and_(AdminAlert.code == "integration_run_failed", or_(
+        AdminAlert.message.startswith("app.complete_mobile_checkout:"),
+        AdminAlert.message.startswith("app.watch_sbp_checkout_deadline:"),
+    ))
+    category = case((identity, "identity"), (payment, "payment"), (crm, "crm"), else_="checkout")
+    base = (select(AdminAlert, Order, User, category.label("kind"))
+            .outerjoin(Order, and_(AdminAlert.entity_type == "order", AdminAlert.entity_id == cast(Order.id, String)))
+            .outerjoin(User, or_(Order.user_id == User.id,
+                       and_(AdminAlert.entity_type == "customer", AdminAlert.entity_id == cast(User.id, String))))
+            .where(AdminAlert.resolved_at.is_(None), or_(
+                and_(Order.id.is_not(None), or_(identity, payment, crm, checkout)),
+                and_(AdminAlert.entity_type == "customer", identity, User.id.is_not(None),
+                     User.moysklad_counterparty_id.is_(None)),
+            )))
+    if kind:
+        base = base.where(category == kind)
+    if term := (q or "").strip():
+        search = order_search_clause(term, include_customer=True)
+        if search is not None:
+            base = base.where(or_(search, AdminAlert.entity_id == term))
+    total = await db.scalar(select(func.count()).select_from(base.subquery()))
+    rows = (await db.execute(base.order_by(
+        case((AdminAlert.severity == "error", 0), else_=1), AdminAlert.last_occurred_at.desc(), AdminAlert.id.desc(),
+    ).offset(offset).limit(limit))).all()
+    items = []
+    for alert, order, user, review_kind in rows:
+        candidates = []
+        if review_kind == "identity":
+            candidates = [cid for raw in re.findall(r"[0-9a-fA-F-]{36}", alert.message) if (cid := coerce_uuid(raw))]
+            if user and user.moysklad_counterparty_id:
+                candidates.insert(0, user.moysklad_counterparty_id)
+        items.append(AdminOrderReview(
+            id=alert.id, kind=review_kind, order_id=order.id if order else None,
+            order_code=order.order_code if order else None,
+            moysklad_customerorder_number=order.moysklad_customerorder_number if order else None,
+            moysklad_customerorder_id=order.moysklad_customerorder_id if order else None,
+            customer_id=user.id if user else None,
+            customer_name=" ".join(part for part in (user.name, user.surname) if part) if user else None,
+            counterparty_ids=list(dict.fromkeys(candidates)),
+            amocrm_url=amocrm_record_url(AMOCRM_BASE_URL, "leads", order.amocrm_lead_id) if order else None,
+            payment_invoice_id=order.payment_invoice_id if order else None, is_paid=bool(order and order.is_paid),
+            title_ru=alert.title_ru, title_en=alert.title_en,
+            message=alert.message, last_occurred_at=alert.last_occurred_at,
+        ))
+    return AdminPage(items=items, total=total or 0, limit=limit, offset=offset)
 
 
 @admin_orders_router.get("/{order_id}", response_model=AdminOrderDetail)

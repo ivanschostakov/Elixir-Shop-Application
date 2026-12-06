@@ -55,7 +55,8 @@ def customer_order_status(order):
 
 async def record_created_when_ready(db, order, *, verified_checkout=False):
     from src.app.services.customer_intelligence import record_customer_event_safe
-    if order.is_canceled or order.payment_status in {"error", "refunded", "canceled"} or (
+    from .manual_review import identity_review
+    if identity_review(order) or order.is_canceled or order.payment_status in {"error", "refunded", "canceled"} or (
         not verified_checkout and checkout_preparing(order)
     ):
         return

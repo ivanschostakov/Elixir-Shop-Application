@@ -89,3 +89,21 @@ async def _resolve_checkout_benefits(session: AsyncSession, *, user: User, subto
         await check_balance_use(session, counterparty_id=user.moysklad_counterparty_id, amount=resolved["bonus_applied_rubles"])
     if use_bonus_rubles and resolved.get("balance_redemption_mode") != "automatic" and not (resolved.get("bonus_option") or {}).get("is_applicable"): raise HTTPException(409, "Баланс недоступен или изменился. Обновите оформление заказа.")
     return resolved
+
+
+async def resolve_or_review_identity(session, *, pending_identity_error=None, **options):
+    from config import LOYALTY_USE_SETTLEMENT_BALANCE, MOY_SKLAD_ORDER_SYNC_ENABLED
+    from src.app.services.orders.manual_review import unresolved_identity
+    from src.integrations.moysklad.identity import CounterpartyReviewRequired
+
+    user = options["user"]
+    try:
+        if pending_identity_error:
+            raise pending_identity_error
+        if MOY_SKLAD_ORDER_SYNC_ENABLED:
+            await unresolved_identity(session, user)
+        if LOYALTY_USE_SETTLEMENT_BALANCE and not user.moysklad_counterparty_id and options["use_bonus_rubles"]:
+            raise CounterpartyReviewRequired("балансу покупателя")
+        return await _resolve_checkout_benefits(session, **options), None
+    except CounterpartyReviewRequired as error:
+        return {}, error

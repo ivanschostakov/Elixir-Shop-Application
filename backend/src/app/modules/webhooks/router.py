@@ -195,7 +195,7 @@ def _validate_payment_event(order, payload):
     invoice_id = str(payload.get("PaymentId") or "")
     if not invoice_id or invoice_id != str(order.payment_invoice_id or "") or order.payment_provider != "intellectmoney":
         raise HTTPException(409, "Payment attempt mismatch")
-    refs = ({str(sbp_retries.provider_reference(order))} if sbp_retries.tracking(order)
+    refs = ({str(sbp_retries.provider_reference(order))} if sbp_retries.supports_retries(order)
             else {str(order.id), str(order.order_number)})
     if str(payload.get("OrderId") or "") not in refs:
         raise HTTPException(400, "Payment order mismatch")
@@ -203,9 +203,9 @@ def _validate_payment_event(order, payload):
         amount = Decimal(str(payload.get("RecipientAmount")))
     except InvalidOperation as exc:
         raise HTTPException(400, "Invalid payment amount") from exc
-    canceled_retry = sbp_retries.tracking(order) and str(payload.get("PaymentStatus")) == "4"
+    canceled_invoice = sbp_retries.supports_retries(order) and str(payload.get("PaymentStatus")) == "4"
     amount_matches = amount.is_finite() and (
-        (canceled_retry and amount == 0) or (0 < amount <= Decimal(order.grand_total)
+        (canceled_invoice and amount == 0) or (0 < amount <= Decimal(order.grand_total)
         and (amount == Decimal(order.grand_total) or payload.get("PaymentStatus") == "7")))
     if (not amount_matches or str(payload.get("RecipientCurrency", "")).upper() not in {"RUB", "RUR"}
             or order.currency != "RUB"):

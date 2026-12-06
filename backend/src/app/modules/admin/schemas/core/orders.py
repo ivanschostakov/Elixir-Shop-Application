@@ -1,9 +1,32 @@
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal
+from uuid import UUID
 from pydantic import BaseModel, Field
 from src.database.schemas.orders.order import OrderStatusCode
 from .base import CustomerCompact
+
+
+OrderReviewKind = Literal["identity", "payment", "crm", "checkout"]
+
+
+class AdminOrderReview(BaseModel):
+    id: int
+    kind: OrderReviewKind
+    order_id: int | None
+    order_code: str | None
+    moysklad_customerorder_number: str | None
+    moysklad_customerorder_id: UUID | None
+    customer_id: int | None
+    customer_name: str | None
+    counterparty_ids: list[UUID]
+    amocrm_url: str | None
+    payment_invoice_id: str | None
+    is_paid: bool
+    title_ru: str
+    title_en: str
+    message: str
+    last_occurred_at: datetime
 
 
 class AdminOrderListItem(BaseModel):

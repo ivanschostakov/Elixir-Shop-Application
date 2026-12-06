@@ -15,6 +15,7 @@ from src.app.services.admin.jobs import (
     PROCESSING_QUEUE_NAME,
     acknowledge_queued_marker,
     execute_integration_run,
+    due_checkouts_without_redis,
     due_checkout_watches,
     move_due_scheduled_runs,
     parse_job,
@@ -45,7 +46,7 @@ async def _cleanup_customer_events() -> int:
     return deleted
 
 
-async def _deadline_lane(stop_event):
+async def _sql_lane(stop_event, lookup, *, concurrency, standby=None):
     active = {}
     try:
         while not stop_event.is_set():
@@ -53,9 +54,12 @@ async def _deadline_lane(stop_event):
                 for rid, task in list(active.items()):
                     if task.done():
                         del active[rid]
-                        task.result()
-                if len(active) < 8:
-                    for rid in await due_checkout_watches(8 - len(active), tuple(active)):
+                        try:
+                            task.result()
+                        except Exception:
+                            log.exception("SQL checkout job failed run_id=%s", rid)
+                if len(active) < concurrency and (standby is None or not standby.is_set()):
+                    for rid in await lookup(concurrency - len(active), tuple(active)):
                         active[rid] = asyncio.create_task(execute_integration_run(rid))
             except Exception:
                 log.exception("Checkout deadline recovery failed")
@@ -66,20 +70,20 @@ async def _deadline_lane(stop_event):
         await asyncio.gather(*active.values(), return_exceptions=True)
 
 
-async def _queue_loop(stop_event):
+async def _queue_loop(stop_event, redis_ready):
     cache = get_cache_service()
-    await cache.connect()
-    redis = cache.client
-    if redis is None:
-        raise RuntimeError("Redis is required for the admin job worker")
-
-    loop = asyncio.get_running_loop()
-    await recover_processing_queue()
-    await recover_due_database_runs()
-    await _cleanup_customer_events()
-    last_recovery_at = loop.time()
-    last_event_cleanup_at = loop.time()
     try:
+        await cache.connect()
+        redis = cache.client
+        if redis is None:
+            raise RuntimeError("Redis is required for the admin job worker")
+        loop = asyncio.get_running_loop()
+        await recover_processing_queue()
+        await recover_due_database_runs()
+        await _cleanup_customer_events()
+        redis_ready.set()
+        last_recovery_at = loop.time()
+        last_event_cleanup_at = loop.time()
         while not stop_event.is_set():
             await record_worker_heartbeat("admin_jobs")
             await move_due_scheduled_runs()
@@ -101,7 +105,9 @@ async def _queue_loop(stop_event):
             except Exception: log.exception("Admin background job failed")
             finally: await redis.lrem(PROCESSING_QUEUE_NAME, 1, payload)
             
-    finally: await cache.close()
+    finally:
+        redis_ready.clear()
+        await cache.close()
 
 
 async def run_forever() -> None:
@@ -110,17 +116,20 @@ async def run_forever() -> None:
     for signal_name in ("SIGINT", "SIGTERM"):
         with suppress(AttributeError, NotImplementedError):
             loop.add_signal_handler(getattr(signal, signal_name), stop_event.set)
-    watchdog = asyncio.create_task(_deadline_lane(stop_event))
+    redis_ready = asyncio.Event()
+    watchdog = asyncio.create_task(_sql_lane(stop_event, due_checkout_watches, concurrency=8))
+    recovery = asyncio.create_task(_sql_lane(stop_event, due_checkouts_without_redis, concurrency=4, standby=redis_ready))
     try:
         while not stop_event.is_set():
             try:
-                await _queue_loop(stop_event)
+                await _queue_loop(stop_event, redis_ready)
             except Exception:
                 log.exception("Admin queue unavailable; SQL deadline recovery remains active")
                 await asyncio.sleep(2)
     finally:
         watchdog.cancel()
-        await asyncio.gather(watchdog, return_exceptions=True)
+        recovery.cancel()
+        await asyncio.gather(watchdog, recovery, return_exceptions=True)
 
 
 if __name__ == "__main__":

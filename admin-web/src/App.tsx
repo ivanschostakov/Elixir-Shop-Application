@@ -29,6 +29,7 @@ const CustomerDetailPage = lazy(() => import("./pages/customers/CustomerDetailPa
 const CustomersPage = lazy(() => import("./pages/customers/CustomersPage").then((module) => ({ default: module.CustomersPage })))
 const OrderDetailPage = lazy(() => import("./pages/orders/OrderDetailPage").then((module) => ({ default: module.OrderDetailPage })))
 const OrdersPage = lazy(() => import("./pages/orders/OrdersPage").then((module) => ({ default: module.OrdersPage })))
+const OrderReviewsPage = lazy(() => import("./pages/orders/OrderReviewsPage").then((module) => ({ default: module.OrderReviewsPage })))
 const AuditPage = lazy(() => import("./pages/settings/AuditPage").then((module) => ({ default: module.AuditPage })))
 const StaffPage = lazy(() => import("./pages/settings/StaffPage").then((module) => ({ default: module.StaffPage })))
 
@@ -66,6 +67,7 @@ export default function App() {
         <Route element={<ProtectedRoute><AdminLayout /></ProtectedRoute>}>
           <Route index element={guarded("dashboard.read", <DashboardPage />)} />
           <Route path="sales/orders" element={guarded("orders.read", <OrdersPage />)} />
+          <Route path="sales/orders/reviews" element={guarded("orders.read", <OrderReviewsPage />)} />
           <Route path="sales/orders/:orderId" element={guarded("orders.read", <OrderDetailPage />)} />
           <Route path="customers" element={guarded("customers.read", <CustomersPage />)} />
           <Route path="customers/:customerId" element={guarded("customers.read", <CustomerDetailPage />)} />

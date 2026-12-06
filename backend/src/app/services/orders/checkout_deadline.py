@@ -85,7 +85,8 @@ async def stage_watch(db, order_id, clock):
 
 async def manager_owns_documents(db, order):
     snapshot = order.checkout_snapshot or {}
-    if snapshot.get("manager_delivery"):
+    from . import manual_review, sbp_retries
+    if snapshot.get("manager_delivery") or manual_review.identity_review(order) or sbp_retries.tracking(order).get("handoff"):
         return True
     expired = elapsed(snapshot)
     if not expired and not snapshot.get("manager_order_handoff"):
@@ -145,6 +146,9 @@ async def route_due(db, order_id):
     order = await get_order_by_id(db, order_id)
     if not order or order.is_paid or order.is_shipped or order.is_canceled or order.payment_status in {"paid", "refunded", "canceled"}:
         return {"skipped": "closed"}
+    from .manual_review import identity_review
+    if identity_review(order):
+        return {"skipped": "identity_review"}
     if not manager_due(run.input_json, order):
         if ready(run.input_json, run.input_json.get("submitted_invoice_id")):
             return {"skipped": "on_time_qr"}
@@ -155,5 +159,15 @@ async def route_due(db, order_id):
     reconcile = bool(run.input_json.get("payment_submitted") or order.payment_invoice_id
                      or order.payment_provider == "intellectmoney")
     run.input_json = {**run.input_json, "deadline_manager": True}
+    if reconcile:
+        from .sbp_retries import record_manager_review
+        from .payments import _lock_payment_state
+        # Persist the review even if the CRM is down. Lock the order before changing its snapshot.
+        await db.commit()
+        await _lock_payment_state(db, order)
+        from .manual_review import is_open
+        if not is_open(order):
+            return {"skipped": "closed"}
+        await record_manager_review(db, order)
     await db.commit()  # Persist the fence before CRM I/O; release the intent-row lock.
     return await deliver(db, order, original_method="sbp", reconcile_payment=reconcile)

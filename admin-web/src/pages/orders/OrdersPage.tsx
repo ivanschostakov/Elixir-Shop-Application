@@ -1,4 +1,4 @@
-import { AppstoreOutlined, BarsOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons"
+import { AppstoreOutlined, BarsOutlined, ReloadOutlined, SearchOutlined, WarningOutlined } from "@ant-design/icons"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Button, Card, Input, Segmented, Select, Space, Table, Tag, Typography, message } from "antd"
 import { useState } from "react"
@@ -78,7 +78,10 @@ export function OrdersPage() {
 
   return (
     <div className="page-stack">
-      <PageHeader title={copy.title} description={copy.description} actions={<Button icon={<ReloadOutlined />} onClick={() => void query.refetch()} />} />
+      <PageHeader title={copy.title} description={copy.description} actions={<Space>
+        <Link to="/sales/orders/reviews"><WarningOutlined /> {locale === "ru" ? "Срочные сверки" : "Order reviews"}</Link>
+        <Button icon={<ReloadOutlined />} onClick={() => void query.refetch()} />
+      </Space>} />
       <Card className="filter-card">
         <Space wrap>
           <Input allowClear prefix={<SearchOutlined />} placeholder={locale === "ru" ? "Номер заказа или код EP" : "Order number or EP code"} value={search} onChange={(event) => updateFilters({ q: event.target.value, page: 1 })} />
