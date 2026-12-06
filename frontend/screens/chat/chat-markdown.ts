@@ -1,3 +1,5 @@
+import { normalizeChatHref, splitChatLinks } from "./chat-links"
+
 export function markdownToHtml(markdown: string) {
     const normalizedMarkdown = markdown.replace(/\r\n/g, "\n").trim()
     if (!normalizedMarkdown) {
@@ -115,31 +117,35 @@ export function markdownToHtml(markdown: string) {
 }
 
 function renderInlineMarkdown(text: string) {
-    const codeFragments: string[] = []
-    let html = escapeHtml(text)
-
-    html = html.replace(/`([^`\n]+)`/g, (_match, code) => {
-        const token = `__CHAT_CODE_${codeFragments.length}__`
-        codeFragments.push(`<code>${code}</code>`)
+    const fragments: string[] = []
+    const protect = (html: string) => {
+        const token = `\uE000CHAT${fragments.length}\uE001`
+        fragments.push(html)
         return token
+    }
+    // Protect code and links before emphasis so URL underscores stay literal,
+    // anchors are never nested and code samples remain non-interactive.
+    let source = text.replace(/`([^`\n]+)`/g, (_match, code) => protect(`<code>${escapeHtml(code)}</code>`))
+    source = source.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_match, label, href) => {
+        const safeHref = normalizeChatHref(href)
+        const renderedLabel = formatInlineEmphasis(escapeHtml(label.trim() || href))
+        return protect(safeHref ? `<a href="${escapeHtml(safeHref)}">${renderedLabel}</a>` : renderedLabel)
     })
+    let html = splitChatLinks(source).map(part => part.href
+        ? protect(`<a href="${escapeHtml(part.href)}">${escapeHtml(part.text)}</a>`)
+        : escapeHtml(part.text)).join("")
+    html = formatInlineEmphasis(html)
+    return html.replace(/\uE000CHAT(\d+)\uE001/g, (token, index) => fragments[Number(index)] ?? token)
+}
 
-    html = html.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_match, label, href) => {
-        const escapedLabel = label.trim() ? label.trim() : href
-        const safeHref = escapeHtml(href)
-        return `<a href="${safeHref}">${escapedLabel}</a>`
-    })
-
+function formatInlineEmphasis(value: string) {
+    let html = value
     html = html.replace(/\*\*\*([^*]+)\*\*\*/g, "<strong><em>$1</em></strong>")
     html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     html = html.replace(/__([^_]+)__/g, "<strong>$1</strong>")
     html = html.replace(/~~([^~]+)~~/g, "<s>$1</s>")
     html = html.replace(/\*([^*]+)\*/g, "<em>$1</em>")
     html = html.replace(/_([^_]+)_/g, "<em>$1</em>")
-
-    for (let codeIndex = 0; codeIndex < codeFragments.length; codeIndex += 1) {
-        html = html.split(`__CHAT_CODE_${codeIndex}__`).join(codeFragments[codeIndex])
-    }
 
     return html
 }

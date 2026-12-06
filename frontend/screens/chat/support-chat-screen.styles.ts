@@ -2,6 +2,7 @@ import { StyleSheet } from "react-native"
 
 import type { ThemePalette } from "@/theme/colors"
 import { spacing } from "@/theme/spacing"
+import { chatMessageStyles } from "./chat-message.styles"
 
 export const createSupportChatStyles = (colors: ThemePalette) => StyleSheet.create({
     overlay: { ...StyleSheet.absoluteFillObject, zIndex: 55 },
@@ -17,7 +18,7 @@ export const createSupportChatStyles = (colors: ThemePalette) => StyleSheet.crea
     backText: { color: colors.text, fontSize: 25, lineHeight: 27 },
     keyboard: { flex: 1 },
     messages: { flex: 1 },
-    messagesContent: { flexGrow: 1, justifyContent: "flex-end", paddingHorizontal: spacing.md, gap: spacing.sm },
+    messagesContent: { flexGrow: 1, justifyContent: "flex-end", paddingHorizontal: spacing.sm, gap: spacing.sm },
     state: { alignItems: "center", justifyContent: "center", paddingHorizontal: spacing.lg, paddingVertical: spacing.xl, gap: spacing.sm },
     stateIcon: { width: 72, height: 72, borderRadius: 36, alignItems: "center", justifyContent: "center", backgroundColor: colors.primaryMuted },
     stateIconText: { color: colors.primary, fontSize: 28, fontWeight: "900" },
@@ -32,11 +33,12 @@ export const createSupportChatStyles = (colors: ThemePalette) => StyleSheet.crea
     historyMeta: { color: colors.mutedText, fontSize: 10, lineHeight: 13, marginTop: 3 },
     messageBlock: { alignItems: "flex-start", gap: 4 },
     messageBlockMine: { alignItems: "flex-end" },
-    messageBubble: { maxWidth: "82%", borderRadius: 18, borderBottomLeftRadius: 7, paddingHorizontal: 12, paddingVertical: 9, gap: 5, backgroundColor: colors.surfaceOverlay, borderWidth: 1, borderColor: colors.borderSoft },
-    messageBubbleMine: { borderBottomLeftRadius: 18, borderBottomRightRadius: 7, backgroundColor: colors.primaryMuted, borderColor: colors.primaryMuted },
-    author: { color: colors.primary, fontSize: 11, lineHeight: 14, fontWeight: "800" },
-    messageText: { color: colors.text, fontSize: 15, lineHeight: 21 },
-    messageMeta: { color: colors.mutedText, fontSize: 10, lineHeight: 13, alignSelf: "flex-end" },
+    messageBubble: { ...chatMessageStyles.bubble, ...chatMessageStyles.incoming },
+    messageBubbleMine: chatMessageStyles.outgoing,
+    author: { color: colors.primary, fontSize: 12, lineHeight: 15, fontWeight: "600", marginBottom: 4 },
+    messageText: chatMessageStyles.text,
+    messageMeta: chatMessageStyles.meta,
+    messageMetaMine: chatMessageStyles.outgoingMeta,
     attachmentImage: { width: 220, height: 170, borderRadius: 13, backgroundColor: colors.surfaceMuted },
     attachmentName: { color: colors.stateText, fontSize: 11, lineHeight: 15 },
 })

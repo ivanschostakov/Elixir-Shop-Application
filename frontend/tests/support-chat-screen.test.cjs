@@ -56,6 +56,7 @@ function setup() {
         "@/screens/chat/chat-screen.attachments": { AttachmentSheet: "AttachmentSheet", QueuedAttachmentStrip: "QueuedAttachments" },
         "@/screens/chat/chat-screen.constants": { CHAT_BACKGROUND_LIGHT: "light", CHAT_BACKGROUND_DARK: "dark" },
         "@/screens/chat/chat-composer": { ChatComposer: "Composer" },
+        "@/screens/chat/chat-message-text": { ChatMessageText: "MessageText" },
         "@/components/platform/app-icon-button": { AppIconButton: "IconButton", hasNativeControls: false },
         "@/components/platform/app-surface": { AppSurface: "SharedSurface", AppComposerSurface: "ComposerSurface" },
         "@/components/platform/app-menu": { AppMenu: "Menu" },

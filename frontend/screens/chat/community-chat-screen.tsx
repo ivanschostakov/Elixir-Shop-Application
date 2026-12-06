@@ -1,6 +1,7 @@
 import { AppFormLayout } from "@/components/platform/app-form-layout"
 import { requestChatRecordingPermission } from "@/screens/chat/chat-recording-permission"
 import { ChatComposer } from "@/screens/chat/chat-composer"
+import { ChatMessageText } from "@/screens/chat/chat-message-text"
 import { useCallback, useEffect, useRef, useState } from "react"
 import {
     ActivityIndicator,
@@ -661,8 +662,8 @@ function CommunityMessageBubble({ message, onDoubleTap, onLongPress, onOpenAttac
                     style={[styles.messageBubble, mine ? styles.messageBubbleMine : null, message.is_deleted ? styles.messageBubbleDeleted : null]}
                 >
                     <Text style={styles.authorName}>{message.author.full_name}</Text>
-                    {message.is_deleted ? <Text style={styles.deletedMessageText}>{t("chat.communityDeletedMessage")}</Text> : <>{message.reply_to ? <View style={styles.replyPreview}><Text style={styles.replyAuthor}>{message.reply_to.author_name}</Text><Text numberOfLines={2} style={styles.replyText}>{message.reply_to.text}</Text></View> : null}{message.attachments.map((attachment) => attachment.kind === "image" && attachment.media_url ? <CommunityMessageImage key={attachment.id} fallbackUrl={message.telegram_url} onLongPress={() => onLongPress(message)} onOpen={() => onOpenAttachment(attachment)} uri={attachment.media_url} /> : <Pressable key={attachment.id} onLongPress={() => onLongPress(message)} onPress={() => onOpenAttachment(attachment)} style={styles.documentCard}><Text style={styles.documentIcon}>{attachment.mime_type?.startsWith("audio/") ? "♫" : "▧"}</Text><Text numberOfLines={2} style={styles.documentName}>{attachment.filename}</Text></Pressable>)}{message.text ? <Text style={styles.messageText}>{message.text}</Text> : null}{message.unsupported_type ? <View style={styles.unsupportedCard}><Text style={styles.unsupportedText}>{t("chat.communityUnsupported")}</Text>{message.telegram_url ? <Pressable onPress={() => { void Linking.openURL(message.telegram_url as string) }}><Text style={styles.telegramLink}>{t("chat.communityOpenTelegram")}</Text></Pressable> : null}</View> : null}</>}
-                    <Text style={styles.messageMeta}>{meta}</Text>
+                    {message.is_deleted ? <Text style={styles.deletedMessageText}>{t("chat.communityDeletedMessage")}</Text> : <>{message.reply_to ? <View style={styles.replyPreview}><Text style={styles.replyAuthor}>{message.reply_to.author_name}</Text><Text numberOfLines={2} style={styles.replyText}>{message.reply_to.text}</Text></View> : null}{message.attachments.map((attachment) => attachment.kind === "image" && attachment.media_url ? <CommunityMessageImage key={attachment.id} fallbackUrl={message.telegram_url} onLongPress={() => onLongPress(message)} onOpen={() => onOpenAttachment(attachment)} uri={attachment.media_url} /> : <Pressable key={attachment.id} onLongPress={() => onLongPress(message)} onPress={() => onOpenAttachment(attachment)} style={styles.documentCard}><Text style={styles.documentIcon}>{attachment.mime_type?.startsWith("audio/") ? "♫" : "▧"}</Text><Text numberOfLines={2} style={styles.documentName}>{attachment.filename}</Text></Pressable>)}{message.text ? <ChatMessageText text={message.text} mine={mine} /> : null}{message.unsupported_type ? <View style={styles.unsupportedCard}><Text style={styles.unsupportedText}>{t("chat.communityUnsupported")}</Text>{message.telegram_url ? <Pressable onPress={() => { void Linking.openURL(message.telegram_url as string) }}><Text style={styles.telegramLink}>{t("chat.communityOpenTelegram")}</Text></Pressable> : null}</View> : null}</>}
+                    <Text style={[styles.messageMeta, mine && styles.messageMetaMine]}>{meta}</Text>
                 </Pressable>
             </View>
             {!message.is_deleted && reactions.length ? <View style={[styles.reactionRow, mine ? styles.reactionRowMine : null]}>{reactions.map((reaction) => <Pressable disabled={reacting} key={reaction.emoji} onPress={() => onReact(reaction.emoji)} style={[styles.reactionChip, reaction.reacted_by_me ? styles.reactionChipMine : null]}><Text style={styles.reactionEmoji}>{reaction.emoji}</Text><Text style={[styles.reactionCount, reaction.reacted_by_me ? styles.reactionCountMine : null]}>{reaction.count}</Text></Pressable>)}</View> : null}
@@ -768,8 +769,8 @@ function CommunityMessageMenuPreview({ message }: { message: CommunityMessage })
                             <Text numberOfLines={1} style={styles.documentName}>{attachment.filename}</Text>
                         </View>
                     ))}
-                    {message.text ? <Text numberOfLines={6} style={styles.messageText}>{message.text}</Text> : null}
-                    <Text style={styles.messageMeta}>{meta}</Text>
+                    {message.text ? <Text numberOfLines={6} style={[styles.messageText, mine && styles.messageTextMine]}>{message.text}</Text> : null}
+                    <Text style={[styles.messageMeta, mine && styles.messageMetaMine]}>{meta}</Text>
                 </View>
             </View>
         </View>

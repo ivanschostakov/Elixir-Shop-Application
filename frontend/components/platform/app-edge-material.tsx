@@ -13,7 +13,7 @@ export function AppEdgeMaterial({ dark, topEdge = false, style }: {
     }
 
     return <BlurView
-        intensity={18}
+        intensity={15}
         pointerEvents="none"
         style={style}
         tint={dark ? "systemUltraThinMaterialDark" : "systemUltraThinMaterialLight"}

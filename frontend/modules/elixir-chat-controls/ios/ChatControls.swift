@@ -125,11 +125,10 @@ final class ChatMaterialView: UIView {
     laidOutSize = bounds.size
     fade.frame = bounds
     let height = max(bounds.height, 1)
-    let middle = min(13 / height, 0.65)
-    let end = min(32 / height, 1)
+    let end = min(40 / height, 1)
     fade.gradient.startPoint = CGPoint(x: 0.5, y: topEdge ? 1 : 0)
     fade.gradient.endPoint = CGPoint(x: 0.5, y: topEdge ? 0 : 1)
-    fade.gradient.locations = [0, NSNumber(value: middle), NSNumber(value: end)]
+    fade.gradient.locations = [0.0, 0.18, 0.38, 0.60, 0.80, 1.0].map { NSNumber(value: $0 * end) }
     material.mask = fade
   }
 
@@ -151,7 +150,7 @@ final class ChatMaterialView: UIView {
     let animator = UIViewPropertyAnimator(duration: 1, curve: .linear) { [weak material] in
       material?.effect = blur
     }
-    animator.fractionComplete = 0.40
+    animator.fractionComplete = 0.34
     blurAnimator = animator
   }
 }
@@ -162,7 +161,7 @@ private final class ComposerFadeMask: UIView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    gradient.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.38).cgColor, UIColor.black.cgColor]
+    gradient.colors = [0.0, 0.06, 0.20, 0.46, 0.76, 1.0].map { UIColor.black.withAlphaComponent($0).cgColor }
   }
 
   @available(*, unavailable)

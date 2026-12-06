@@ -1,6 +1,7 @@
 import { StyleSheet } from "react-native"
 import type { ThemePalette } from "@/theme/colors"
 import { spacing } from "@/theme/spacing"
+import { chatMessageStyles } from "./chat-message.styles"
 
 export const createCommunityChatStyles = (colors: ThemePalette) => StyleSheet.create({
     screen: { flex: 1, backgroundColor: colors.surfaceSoft },
@@ -65,14 +66,15 @@ export const createCommunityChatStyles = (colors: ThemePalette) => StyleSheet.cr
     authorAvatar: { width: 32, height: 32, borderRadius: 16, backgroundColor: colors.primaryMuted },
     avatarFallback: { alignItems: "center", justifyContent: "center" },
     avatarInitials: { color: colors.primary, fontSize: 11, fontWeight: "900" },
-    messageBubble: { maxWidth: "78%", borderRadius: 18, borderBottomLeftRadius: 7, paddingHorizontal: 11, paddingVertical: 8, gap: 5, backgroundColor: colors.surfaceOverlay, borderWidth: 1, borderColor: colors.borderSoft },
-    messageBubbleMine: { borderBottomLeftRadius: 18, borderBottomRightRadius: 7, backgroundColor: colors.primaryMuted, borderColor: colors.primaryMuted },
+    messageBubble: { ...chatMessageStyles.bubble, ...chatMessageStyles.incoming },
+    messageBubbleMine: chatMessageStyles.outgoing,
     messageBubbleDeleted: { opacity: 0.72, backgroundColor: colors.surfaceMuted, borderStyle: "dashed" },
-    authorName: { color: colors.primary, fontSize: 12, lineHeight: 15, fontWeight: "800" },
+    authorName: { color: colors.primary, fontSize: 12, lineHeight: 15, fontWeight: "600", marginBottom: 4 },
     replyPreview: { borderLeftWidth: 3, borderLeftColor: colors.primary, borderRadius: 6, backgroundColor: colors.veil, paddingHorizontal: 8, paddingVertical: 5 },
     replyAuthor: { color: colors.primary, fontSize: 11, lineHeight: 14, fontWeight: "800" },
     replyText: { color: colors.stateText, fontSize: 11, lineHeight: 15 },
-    messageText: { color: colors.text, fontSize: 15, lineHeight: 21 },
+    messageText: chatMessageStyles.text,
+    messageTextMine: chatMessageStyles.outgoingText,
     deletedMessageText: { color: colors.mutedText, fontSize: 14, lineHeight: 20, fontStyle: "italic" },
     messageImage: { width: 220, height: 170, borderRadius: 13, backgroundColor: colors.surfaceMuted },
     documentCard: { minHeight: 46, borderRadius: 12, paddingHorizontal: 9, flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: colors.surfaceMuted },
@@ -81,7 +83,8 @@ export const createCommunityChatStyles = (colors: ThemePalette) => StyleSheet.cr
     unsupportedCard: { borderRadius: 12, backgroundColor: colors.warningMuted, padding: 9, gap: 5 },
     unsupportedText: { color: colors.warning, fontSize: 12, lineHeight: 16 },
     telegramLink: { color: colors.primary, fontSize: 12, lineHeight: 16, fontWeight: "800" },
-    messageMeta: { color: colors.mutedText, fontSize: 10, lineHeight: 13, alignSelf: "flex-end" },
+    messageMeta: chatMessageStyles.meta,
+    messageMetaMine: chatMessageStyles.outgoingMeta,
     reactionRow: { marginLeft: 39, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 },
     reactionRowMine: { marginLeft: 0, marginRight: 39, justifyContent: "flex-end" },
     reactionChip: { minHeight: 28, borderRadius: 14, paddingHorizontal: 8, flexDirection: "row", alignItems: "center", gap: 3, backgroundColor: colors.surfaceOverlay, borderWidth: 1, borderColor: colors.borderSoft },

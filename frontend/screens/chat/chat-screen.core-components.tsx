@@ -21,6 +21,7 @@ import { useThemeStyles } from "@/hooks/use-theme-styles"
 import { useTheme } from "@/providers/theme-provider"
 import { SAFE_LINK_PROTOCOL_PATTERN } from "@/screens/chat/chat-screen.constants"
 import { markdownToHtml } from "@/screens/chat/chat-markdown"
+import { chatMessageStyles } from "@/screens/chat/chat-message.styles"
 import type {
     AIInteractiveAction,
     AIInteractivePayload,
@@ -147,7 +148,6 @@ export function MessageMarkdown({
     width: number
 }) {
     const chatScreenStyles = useThemeStyles(createChatScreenStyles)
-    const { palette } = useTheme()
     const htmlSource = useMemo(() => ({ html: markdownToHtml(markdown) }), [markdown])
     const textColor = isUserMessage ? "#17311C" : "#15191E"
     const markdownWrapStyle = hasImageAttachments ? chatScreenStyles.messageMarkdownWithMedia : null
@@ -165,7 +165,8 @@ export function MessageMarkdown({
                 enableExperimentalMarginCollapsing
                 renderersProps={{
                     a: {
-                        onPress: (_event, href) => {
+                        onPress: (event, href) => {
+                            event.stopPropagation()
                             if (!href) {
                                 return
                             }
@@ -181,10 +182,7 @@ export function MessageMarkdown({
                 }}
                 source={htmlSource}
                 tagsStyles={{
-                    a: {
-                        color: palette.primary,
-                        textDecorationLine: "underline",
-                    },
+                    a: chatMessageStyles.link,
                     blockquote: {
                         borderLeftColor: "rgba(95,115,128,0.45)",
                         borderLeftWidth: 3,

@@ -2,6 +2,7 @@ import { StyleSheet } from "react-native"
 
 import type { ThemePalette } from "@/theme/colors"
 import { spacing } from "@/theme/spacing"
+import { chatMessageStyles } from "./chat-message.styles"
 
 const glassShadow = {
     shadowColor: "#0C2A3A",
@@ -238,35 +239,17 @@ export const createChatScreenStyles = (colors: ThemePalette) => StyleSheet.creat
         lineHeight: 20,
         textAlign: "center",
     },
-    messageBubble: {
-        maxWidth: "83%",
-        borderRadius: 18,
-        paddingHorizontal: 12,
-        paddingTop: 8,
-        paddingBottom: 7,
-    },
+    messageBubble: chatMessageStyles.bubble,
     messageBubbleWithMedia: {
         paddingHorizontal: 4,
         paddingTop: 4,
     },
-    userMessageBubble: {
-        alignSelf: "flex-end",
-        backgroundColor: "rgba(228,255,203,0.92)",
-        borderBottomRightRadius: 8,
-    },
-    aiMessageBubble: {
-        alignSelf: "flex-start",
-        backgroundColor: "rgba(255,255,255,0.96)",
-        borderBottomLeftRadius: 8,
-    },
+    userMessageBubble: chatMessageStyles.outgoing,
+    aiMessageBubble: chatMessageStyles.incoming,
     failedMessageBubble: {
         backgroundColor: "rgba(255,244,246,0.96)",
     },
-    messageText: {
-        color: "#15191E",
-        fontSize: 16,
-        lineHeight: 22,
-    },
+    messageText: chatMessageStyles.text,
     messageMarkdownBaseText: {
         fontSize: 16,
         lineHeight: 22,
@@ -282,9 +265,7 @@ export const createChatScreenStyles = (colors: ThemePalette) => StyleSheet.creat
     messageBubblePressed: {
         opacity: 0.88,
     },
-    userMessageText: {
-        color: "#17311C",
-    },
+    userMessageText: chatMessageStyles.outgoingText,
     messageAttachmentStack: {
         gap: 6,
     },
@@ -344,16 +325,8 @@ export const createChatScreenStyles = (colors: ThemePalette) => StyleSheet.creat
     userAttachmentName: {
         color: "#2F6F36",
     },
-    messageMeta: {
-        alignSelf: "flex-end",
-        marginTop: spacing.xs,
-        color: "rgba(36,43,47,0.58)",
-        fontSize: 11,
-        lineHeight: 13,
-    },
-    userMessageMeta: {
-        color: "rgba(23,49,28,0.58)",
-    },
+    messageMeta: chatMessageStyles.meta,
+    userMessageMeta: chatMessageStyles.outgoingMeta,
     pendingMessageMeta: {
         color: "rgba(23,49,28,0.42)",
     },

@@ -50,6 +50,7 @@ import {
     CHAT_RECORDING_AUDIO_MODE,
 } from "@/screens/chat/chat-screen.constants"
 import { ChatComposer } from "@/screens/chat/chat-composer"
+import { ChatMessageText } from "@/screens/chat/chat-message-text"
 import { AppIconButton } from "@/components/platform/app-icon-button"
 import { AppSurface } from "@/components/platform/app-surface"
 import { AppMenu } from "@/components/platform/app-menu"
@@ -410,8 +411,8 @@ export function SupportChatScreen({
                                                 {message.attachments.map((attachment) => (
                                                     <SupportMessageAttachment key={attachment.id} attachment={attachment} />
                                                 ))}
-                                                {message.body ? <Text style={styles.messageText}>{message.body}</Text> : null}
-                                                <Text style={styles.messageMeta}>
+                                                {message.body ? <ChatMessageText text={message.body} mine={mine} /> : null}
+                                                <Text style={[styles.messageMeta, mine && styles.messageMetaMine]}>
                                                     {messageTime(message.created_at)}
                                                     {mine ? message.read_at ? ` · ${t("chat.supportRead")}` : ` · ${t("chat.supportDelivered")}` : ""}
                                                 </Text>

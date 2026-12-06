@@ -5,6 +5,7 @@ const fs = require("node:fs")
 const path = require("node:path")
 const ts = require("typescript")
 const loadTs = require("./load-ts.cjs")
+const messageStyles = loadTs("screens/chat/chat-message.styles.ts", { "react-native": { StyleSheet: { create: value => value } } })
 const timezones = loadTs("screens/chat/companion-timezones.ts")
 
 test("stationary chat chrome and retained conversations share keyboard motion without resizing the screen", () => {
@@ -53,6 +54,7 @@ test("stationary chat chrome and retained conversations share keyboard motion wi
     assert.ok(!input.attributes.properties.some(attr => ["onFocus", "onBlur"].includes(attr.name?.text)), "Input focus must not cause a JS layout commit before the native keyboard animation")
     assert.ok(nodes.some(node => tag(node) === "MentorSetup"), "The leaf opens the questionnaire or placeholder over the retained chat")
     const { createChatScreenStyles } = loadTs("screens/chat/chat-screen.styles.ts", {
+        "./chat-message.styles": messageStyles,
         "react-native": { StyleSheet: { create: value => value, absoluteFillObject: { position: "absolute" } } },
         "@/theme/spacing": { spacing: { xs: 4, sm: 8, md: 16, lg: 24, xl: 32 } },
     })

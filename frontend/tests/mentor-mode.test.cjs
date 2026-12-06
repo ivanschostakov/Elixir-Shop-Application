@@ -1,6 +1,7 @@
 const { test } = require("node:test")
 const assert = require("node:assert/strict")
 const loadTs = require("./load-ts.cjs")
+const messageStyles = loadTs("screens/chat/chat-message.styles.ts", { "react-native": { StyleSheet: { create: value => value } } })
 
 function createMode(resolveProfileEnabled, initiallyShown) {
     const slots = []
@@ -114,6 +115,7 @@ test("the mentor icon shortcut retains accessible labels while switching AI mode
 
 test("AI header wrappers allow the wallpaper to show in ordinary and mentor modes", () => {
     const { createChatScreenStyles } = loadTs("screens/chat/chat-screen.styles.ts", {
+        "./chat-message.styles": messageStyles,
         "react-native": { StyleSheet: { create: value => value, absoluteFillObject: { position: "absolute" } } },
         "@/theme/spacing": { spacing: { xs: 4, sm: 8, md: 16, lg: 24, xl: 32 } },
     })

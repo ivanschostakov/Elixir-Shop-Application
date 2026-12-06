@@ -4,10 +4,35 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-// Backport Device Hub support to the SDK 54 CLI. Xcode 27 moved its apps to
-// Contents/Applications and replaced Simulator.app with DeviceHub.app.
+// Backport Device Hub/device discovery support to the SDK 54 CLI. Xcode 27 moved
+// its apps to Contents/Applications and replaced Simulator.app with DeviceHub.app.
 // https://github.com/expo/expo/issues/46882
 const replacements = {
+  "start/platforms/ios/promptAppleDevice.js": [
+    [
+      `    const defaultId = await (0, _getBestSimulator.getBestSimulatorAsync)({
+        osType
+    });`,
+      `    if (!devices.length) return devices;
+    let defaultId;
+    try {
+        defaultId = await (0, _getBestSimulator.getBestSimulatorAsync)({ osType });
+    } catch (error) {
+        // Simulator preference is optional when a physical device is connected.
+        // Do not suppress CoreSimulator failures or other unexpected errors.
+        if (error.code !== 'UNSUPPORTED_OS_TYPE' || !devices.some((device) => device.deviceType === 'device')) {
+            throw error;
+        }
+        return devices;
+    }`,
+    ],
+  ],
+  "start/platforms/ios/devicectl.js": [
+    [
+      `if ((devicesJson == null ? void 0 : (_devicesJson_info = devicesJson.info) == null ? void 0 : _devicesJson_info.jsonVersion) !== 2) {`,
+      `if (![2, 3, 4, 5].includes(devicesJson == null ? void 0 : (_devicesJson_info = devicesJson.info) == null ? void 0 : _devicesJson_info.jsonVersion)) {`,
+    ],
+  ],
   "start/doctor/apple/SimulatorAppPrerequisite.js": [
     [
       `return (await (0, _osascript().execAsync)('id of app "Simulator"')).trim();`,

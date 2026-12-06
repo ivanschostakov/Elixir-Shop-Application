@@ -2,7 +2,7 @@
   "expo": {
     "name": "Elixir Peptide",
     "slug": "elixir-shop",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "orientation": "portrait",
     "icon": "./assets/images/adaptive-icon-preview.png",
     "scheme": "elixirpeptide",

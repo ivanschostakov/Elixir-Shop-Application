@@ -86,7 +86,7 @@ test("Android blurs only the chat material and fades the edge facing the message
     })
     for (const topEdge of [true, false]) {
         const layer = AppEdgeMaterial({ dark: topEdge, topEdge, style: { height: 80 } })
-        assert.deepEqual(layer.props.fadingEdgeLength, topEdge ? { start: 0, end: 32 } : { start: 32, end: 0 })
+        assert.deepEqual(layer.props.fadingEdgeLength, topEdge ? { start: 0, end: 40 } : { start: 40, end: 0 })
         assert.equal(layer.props.pointerEvents, "none")
         assert.equal(layer.props.scrollEnabled, false)
         assert.equal(layer.props.importantForAccessibility, "no-hide-descendants")
