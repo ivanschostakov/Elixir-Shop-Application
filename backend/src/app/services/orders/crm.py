@@ -537,11 +537,28 @@ async def _move_lead_to_payment_result_status(session: AsyncSession, order: Orde
     return updated_order
 
 async def apply_amocrm_status_update(session: AsyncSession, *, order: Order, status_id: int) -> Order:
+    from . import manager_payment_reconciliation as manager_payment
+
     await session.execute(select(Order.id).where(Order.id == order.id).with_for_update())
     await session.refresh(order, attribute_names=["is_paid", "is_canceled", "is_shipped", "payment_status", "payment_provider", "payment_method", "status", "delivery_created_at", "checkout_snapshot", "grand_total", "currency"])
-    if order.payment_status == "refunded" and status_id in amocrm_client.PAID_STATUS_IDS:
+    paid_stage = status_id in amocrm_client.PAID_STATUS_IDS
+    if order.payment_status == "refunded" and paid_stage:
         return order
+    reconciled = order.is_paid and order.payment_status == "paid" and bool(
+        (order.checkout_snapshot or {}).get(manager_payment.RECEIPT))
+    if reconciled:
+        if not paid_stage:
+            if status_id in {amocrm_client.STATUS_IDS["canceled"], amocrm_client.STATUS_IDS["refund_declined"]}:
+                await manager_payment.flag_crm_conflict(session, order)
+            return order
+        stages = [amocrm_client.STATUS_WORDS[stage] for stage in amocrm_client.PAID_STATUS_IDS]
+        if order.status in stages and stages.index(amocrm_client.STATUS_WORDS[status_id]) <= stages.index(order.status):
+            return order
     direct = direct_zero_checkout(order)
+    if paid_stage and await manager_payment.schedule(session, order, expedite=True):
+        # A CRM status wakes the check but cannot itself confirm the payment.
+        await session.commit()
+        return order
     if (direct or uses_amgroup(order)) and order.payment_method == "sbp" and not order.is_paid and status_id in amocrm_client.PAID_STATUS_IDS:
         # Only the verified gateway receipt may trigger paid/fulfillment effects for a QR.
         return order
@@ -559,7 +576,7 @@ async def apply_amocrm_status_update(session: AsyncSession, *, order: Order, sta
         patch.pop("is_paid", None)
     order = await update_order(session, order, OrderUpdate(**patch), commit=False)
 
-    if (status_id in amocrm_client.PAID_STATUS_IDS and order.delivery_created_at is None
+    if (not reconciled and paid_stage and order.delivery_created_at is None
             and (order.is_paid or order.payment_provider not in {"intellectmoney", "moysklad_balance"})):
         try: delivery_patch = await create_delivery_for_order(order)
         except HTTPException as exc:
@@ -581,7 +598,7 @@ async def apply_amocrm_status_update(session: AsyncSession, *, order: Order, sta
     await session.commit()
     refreshed_order = await get_order_by_id(session, order.id)
     if refreshed_order is None: raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to reload order after amoCRM update")
-    if status_id in amocrm_client.PAID_STATUS_IDS:
+    if not reconciled and paid_stage:
         await sync_moysklad_customerorder_state(refreshed_order, state_name=MOY_SKLAD_STATE_INVOICE_PAID)
         if not direct:
             await sync_moysklad_invoiceout_state(refreshed_order, state_name=MOY_SKLAD_INVOICEOUT_STATE_PAID)

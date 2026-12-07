@@ -350,13 +350,29 @@ def test_support_to_crm_reply_lead_and_ai_visibility_flow(
         assert client.get(attachment["download_url"]).content == pdf
         customer_url = f"/api/v1/users/me/support/attachments/{attachment['id']}"
         assert client.get(customer_url, headers=customer_headers).content == pdf
+        for url, headers in ((attachment["download_url"], {}), (customer_url, customer_headers)):
+            preview = client.get(url, headers=headers, params={"preview": "inline"})
+            assert preview.content == pdf
+            assert preview.headers["content-disposition"].startswith("inline;")
+            assert preview.headers["cache-control"] == "private, no-store"
+            assert preview.headers["x-content-type-options"] == "nosniff"
         other_headers = {"Authorization": f"Bearer {operator_auth['access_token']}"}
         assert client.get(customer_url, headers=other_headers).status_code == 404
+        assert client.get(customer_url, headers=other_headers, params={"preview": "inline"}).status_code == 404
+        sent = client.post(
+            f"/api/v1/users/me/support/conversations/{conversation_id}/messages",
+            data={"client_message_id": str(uuid.uuid4())},
+            files={"attachments": ("client.pdf", pdf, "application/pdf")},
+            headers=customer_headers,
+        )
+        assert sent.status_code == 200, sent.text
+        assert sent.json()["messages"][-1]["attachments"][0]["mime_type"] == "application/pdf"
         note = client.post(upload_url, data={"is_internal": "true"},
                            files={"attachments": ("note.pdf", pdf, "application/pdf")})
         assert note.status_code == 200, note.text
         private_id = note.json()["messages"][-1]["attachments"][0]["id"]
-        assert client.get(f"/api/v1/users/me/support/attachments/{private_id}", headers=customer_headers).status_code == 404
+        assert client.get(f"/api/v1/users/me/support/attachments/{private_id}", headers=customer_headers,
+                          params={"preview": "inline"}).status_code == 404
 
         internal_note = client.post(
             f"/api/v1/admin/support/conversations/{conversation_id}/messages",
@@ -371,7 +387,7 @@ def test_support_to_crm_reply_lead_and_ai_visibility_flow(
         )
         assert customer_thread.status_code == 200, customer_thread.text
         visible_messages = customer_thread.json()["messages"]
-        assert visible_messages[-1]["author_name"] == "Elixir Peptide"
+        assert [message for message in visible_messages if message["sender_type"] == "admin"][-1]["author_name"] == "Elixir Peptide"
         assert visible_messages[-1]["author_role"] is None
         assert all(not message["is_internal"] for message in visible_messages)
 

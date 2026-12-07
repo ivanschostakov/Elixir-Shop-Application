@@ -1,70 +1,50 @@
 import { useEffect, useState } from "react"
-import { ActivityIndicator, Alert, Image, Platform, Pressable, Text } from "react-native"
-import { Directory } from "expo-file-system"
-import type { Directory as NativeDirectory } from "expo-file-system/build/ExpoFileSystem.types"
+import { ActivityIndicator, Image, Pressable, Text, View } from "react-native"
+import Svg, { Path } from "react-native-svg"
 import { useThemeStyles } from "@/hooks/use-theme-styles"
 import { useLanguage } from "@/providers/language-provider"
-import { downloadSupportAttachment } from "@/services/api/support"
+import { useTheme } from "@/providers/theme-provider"
+import { previewSupportAttachment } from "@/services/api/support"
 import type { SupportAttachment } from "@/services/api/support.types"
 import { createSupportChatStyles } from "./support-chat-screen.styles"
+import { asSupportDataUrl } from "./support-preview-file"
 
-function asDataUrl(blob: Blob): Promise<string> {
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => resolve(String(reader.result))
-        reader.onerror = () => reject(reader.error)
-        reader.readAsDataURL(blob)
-    })
-}
-
-export function SupportMessageAttachment({ attachment }: { attachment: SupportAttachment }) {
+export function SupportMessageAttachment({ attachment, onOpen }: {
+    attachment: SupportAttachment
+    onOpen: () => void
+}) {
     const { t } = useLanguage()
+    const { palette } = useTheme()
     const styles = useThemeStyles(createSupportChatStyles)
     const [uri, setUri] = useState("")
     const [failed, setFailed] = useState(false)
-    const [attempt, setAttempt] = useState(0)
-    const [saving, setSaving] = useState(false)
-    const isImage = attachment.mime_type.startsWith("image/")
+    const { id, original_filename: name, mime_type: mime } = attachment
+    const isImage = mime.startsWith("image/")
     useEffect(() => {
         if (!isImage) return
         let active = true
-        setFailed(false)
-        void downloadSupportAttachment(attachment.id).then(asDataUrl).then(value => {
+        void previewSupportAttachment(id, "thumbnail").then(asSupportDataUrl).then(value => {
             if (active) setUri(value)
         }).catch(() => { if (active) setFailed(true) })
         return () => { active = false }
-    }, [attachment.id, isImage, attempt])
+    }, [id, isImage])
 
-    async function save() {
-        setSaving(true)
-        try {
-            const name = Array.from(attachment.original_filename, c => c.charCodeAt(0) < 32 || "/\\:".includes(c) ? "_" : c).join("")
-            const file = await downloadSupportAttachment(attachment.id)
-            if (Platform.OS === "web") {
-                const url = URL.createObjectURL(file)
-                const link = document.createElement("a")
-                link.href = url; link.download = name; link.click()
-                setTimeout(() => URL.revokeObjectURL(url), 30000)
-            } else {
-                const data = await asDataUrl(file)
-                // Shared TypeScript config also resolves Expo's web declarations, which omit the native picker.
-                const picker = Directory as typeof Directory & Pick<typeof NativeDirectory, "pickDirectoryAsync">
-                const directory = await picker.pickDirectoryAsync()
-                const output = directory.createFile(name, attachment.mime_type)
-                output.write(data.slice(data.indexOf(",") + 1), { encoding: "base64" })
-            }
-        } catch (error) {
-            if (!/cancel/i.test(String(error))) Alert.alert(t("common.errorTitle"), t("chat.attachmentsLoadFailedTitle"))
-        } finally { setSaving(false) }
-    }
-    if (isImage && !failed) return uri
-        ? <Image source={{ uri }} style={styles.attachmentImage} resizeMode="cover" onError={() => setFailed(true)} />
-        : <ActivityIndicator />
-    return <Pressable accessibilityRole="button" disabled={saving} onPress={isImage
-        ? () => { setUri(""); setAttempt(n => n + 1) }
-        : () => void save()}>
-        {saving ? <ActivityIndicator /> : <Text style={styles.attachmentName}>
-            {isImage ? t("common.retry") : t("chat.saveAttachment")} · {attachment.original_filename}
-        </Text>}
+    return <Pressable accessibilityRole="button"
+        accessibilityLabel={`${t("chat.supportOpenAttachment")}: ${name}`}
+        onPress={onOpen} style={({ pressed }) => ({ opacity: pressed ? 0.72 : 1 })}>
+        {isImage && !failed ? <View style={styles.attachmentImage}>
+            {uri ? <Image source={{ uri }} style={styles.attachmentThumbnail} resizeMode="cover" onError={() => setFailed(true)} />
+                : <ActivityIndicator color={palette.primary} />}
+        </View> : <View style={styles.attachmentFile}>
+            <View style={styles.attachmentFileIcon}>
+                <Svg width={23} height={23} viewBox="0 0 24 24" fill="none" stroke={palette.primary} strokeWidth={1.8}>
+                    <Path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9ZM13 2v7h7M8 13h8m-8 4h6" />
+                </Svg>
+            </View>
+            <View style={styles.attachmentFileText}>
+                <Text numberOfLines={2} style={styles.attachmentName}>{name}</Text>
+                <Text style={styles.attachmentType}>{mime === "application/pdf" ? "PDF" : t("chat.attachmentsFileTitle")}</Text>
+            </View>
+        </View>}
     </Pressable>
 }

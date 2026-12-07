@@ -61,6 +61,7 @@ import type {
 import type { AIUsageOverview, AIUsageSource } from "../api/aiUsageTypes"
 import { PageHeader } from "../components/PageHeader"
 import { MetricLineChart } from "../components/MetricLineChart"
+import { SupportAttachments } from "../components/SupportAttachments"
 import { useAuth } from "../auth/AuthProvider"
 import { useLanguage } from "../i18n/LanguageProvider"
 import { domainLabel } from "../i18n/domain"
@@ -717,16 +718,7 @@ function SupportInboxTab() {
                       {item.author_role ? <small> · {item.author_role}</small> : null}
                     </strong>
                     <span>{item.body}</span>
-                    {item.attachments.map((attachment) => (
-                      <Button
-                        key={attachment.id}
-                        size="small"
-                        icon={<DownloadOutlined />}
-                        onClick={() => void apiDownload(attachment.download_url.replace("/api/v1/admin", "")).then(({ blob, fileName }) => downloadBlob(blob, fileName || attachment.original_filename))}
-                      >
-                        {attachment.original_filename}
-                      </Button>
-                    ))}
+                    <SupportAttachments files={item.attachments} />
                     <small>{dateTime(item.created_at, locale)}{item.sender_type === "admin" && !item.is_internal ? ` · ${item.read_at ? copy.read : copy.delivered}` : ""}</small>
                   </div>
                 </div>

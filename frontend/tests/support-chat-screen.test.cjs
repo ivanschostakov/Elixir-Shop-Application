@@ -38,6 +38,10 @@ function setup() {
         "@/screens/chat/chat-recording-permission": { requestChatRecordingPermission: async () => true },
         "@/services/api/ai-chat": { transcribeMyAiChatVoice: async () => ({ text: "Spoken order question" }) },
         "expo-image-picker": { launchImageLibraryAsync: async () => ({ canceled: false, assets: [{ uri: "file:///photo.jpg", fileName: "photo.jpg" }] }) },
+        "expo-document-picker": { getDocumentAsync: async options => {
+            assert.equal(options.type, "application/pdf")
+            return { canceled: false, assets: [{ uri: "file:///receipt.pdf", name: "receipt.pdf" }] }
+        } },
         "expo-router": { useRouter: () => ({ push: () => {} }) },
         "react-native-safe-area-context": { useSafeAreaInsets: () => ({ top: 59, bottom: 34 }) },
         "@/components/platform/chat-layout": { ChatKeyboardPane: "Pane", ChatMessageScrollView: "Messages", ChatComposerDock: "Dock" },
@@ -49,6 +53,7 @@ function setup() {
         "@/providers/language-provider": { useLanguage: () => ({ t: key => key }) },
         "@/providers/theme-provider": { useTheme: () => ({ isDark: false, themeName: "light", palette: {} }) },
         "./support-message-attachment": { SupportMessageAttachment: "SupportAttachment" },
+        "./support-attachment-viewer": { SupportAttachmentViewer: "SupportViewer" },
         "@/screens/chat/chat-attachments": {
             createAttachmentFromImagePickerAsset: asset => ({ uri: asset.uri, fileName: asset.fileName, mimeType: "image/jpeg" }),
             formatVoiceDuration: () => "0:01", getVoiceRecordingFilename: () => "voice.m4a", getVoiceRecordingMimeType: () => "audio/mp4",
@@ -85,7 +90,26 @@ test("support displays an attachment-only manager reply in the conversation", ()
     h.inbox.active = { id: 12, status: "open", messages: [
         { id: 3, sender_type: "admin", author_name: "Support", body: "", created_at: new Date().toISOString(), attachments: [file] },
     ] }
-    assert.equal(h.find(h.render(), "SupportAttachment").props.attachment, file)
+    const tile = h.find(h.render(), "SupportAttachment")
+    assert.equal(tile.props.attachment, file)
+    tile.props.onOpen()
+    const viewer = h.find(h.render(), "SupportViewer")
+    assert.equal(viewer.props.attachment, file)
+    assert.deepEqual(h.requests, [])
+    viewer.props.onClose()
+    assert.equal(h.find(h.render(), "SupportViewer"), undefined)
+})
+
+test("support can send a PDF attachment without a text body", async () => {
+    const h = setup()
+    h.inbox.active = { id: 12, status: "open", messages: [], customer_unread_count: 0 }
+    h.find(h.render(), "Composer").props.onAttachment()
+    h.find(h.render(), "AttachmentSheet").props.onPickFiles()
+    await flush()
+    h.find(h.render(), "Composer").props.onAction()
+    await flush()
+    assert.deepEqual(h.requests, [{ kind: "send", payload: { clientMessageId: "stable-message-id",
+        message: "", attachments: [{ uri: "file:///receipt.pdf", fileName: "receipt.pdf", mimeType: "application/pdf" }] } }])
 })
 
 test("support opens with text composer and creates a conversation without another service", async () => {

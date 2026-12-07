@@ -1,4 +1,3 @@
-from pathlib import Path
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -6,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 from starlette import status
-from starlette.responses import FileResponse
+from starlette.responses import Response
 
 from src.app.modules.auth.dependencies import get_current_user
 from src.app.modules.users.me.schemas import (
@@ -16,6 +15,7 @@ from src.app.modules.users.me.schemas import (
 )
 from src.app.modules.users.me.schemas.support import SupportConversationCreatePayload
 from src.app.services.app_integrity import require_app_integrity
+from src.app.services.support_media import SupportPreview, support_attachment_response
 from src.app.services.support import (
     ACTIVE_CONVERSATION_STATUSES,
     add_user_support_message,
@@ -134,10 +134,11 @@ async def mark_my_support_conversation_read(
 @support_router.get("/attachments/{attachment_id}")
 async def download_my_support_attachment(
     attachment_id: int,
+    preview: SupportPreview | None = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     _app_integrity: None = Depends(require_app_integrity("support:read")),
-) -> FileResponse:
+) -> Response:
     attachment = (await db.execute(
         select(CrmMessageAttachment)
         .options(joinedload(CrmMessageAttachment.message))
@@ -151,12 +152,4 @@ async def download_my_support_attachment(
     )).scalar_one_or_none()
     if attachment is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Support attachment not found")
-    path = Path(attachment.path)
-    if not path.is_file():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Support attachment file not found")
-    return FileResponse(
-        path,
-        media_type=attachment.mime_type,
-        filename=attachment.original_filename,
-        headers={"Cache-Control": "private, no-store"},
-    )
+    return await support_attachment_response(attachment, preview)

@@ -5,7 +5,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 from starlette import status
-from starlette.responses import FileResponse
+from starlette.responses import Response
 
 from config import ufa_now
 from src.app.modules.admin.helpers import ensure_not_stale
@@ -20,6 +20,7 @@ from src.app.modules.admin.schemas import (
     AdminSupportReadResponse,
 )
 from src.app.services.admin import AdminContext, add_admin_audit, require_permission, resolve_admin_alert
+from src.app.services.support_media import SupportPreview, support_attachment_response
 from src.app.services.support import (
     ACTIVE_CONVERSATION_STATUSES,
     add_admin_support_message,
@@ -303,7 +304,7 @@ async def _send_reply(
     conversation_id: int, body: str, is_internal: bool, uploads: list[UploadFile] | None,
     request: Request, db: AsyncSession, context: AdminContext,
 ) -> AdminSupportConversationDetail:
-    prepared = await prepare_support_attachments(uploads, allow_pdf=True)
+    prepared = await prepare_support_attachments(uploads)
     if not body.strip() and not prepared:
         raise HTTPException(status_code=422, detail="Message or attachment is required")
     conversation = await get_support_conversation(db, conversation_id, lock=True)
@@ -414,9 +415,10 @@ async def update_support_conversation(
 @admin_support_router.get("/attachments/{attachment_id}")
 async def download_support_attachment(
     attachment_id: int,
+    preview: SupportPreview | None = None,
     db: AsyncSession = Depends(get_db),
     _: AdminContext = Depends(require_permission("support.read")),
-) -> FileResponse:
+) -> Response:
     attachment = (await db.execute(
         select(CrmMessageAttachment)
         .options(joinedload(CrmMessageAttachment.message))
@@ -424,12 +426,4 @@ async def download_support_attachment(
     )).scalar_one_or_none()
     if attachment is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Support attachment not found")
-    path = Path(attachment.path)
-    if not path.is_file():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Support attachment file not found")
-    return FileResponse(
-        path,
-        media_type=attachment.mime_type,
-        filename=attachment.original_filename,
-        headers={"Cache-Control": "private, no-store"},
-    )
+    return await support_attachment_response(attachment, preview)

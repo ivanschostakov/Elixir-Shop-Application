@@ -39,6 +39,11 @@ export const createSupportChatStyles = (colors: ThemePalette) => StyleSheet.crea
     messageText: chatMessageStyles.text,
     messageMeta: chatMessageStyles.meta,
     messageMetaMine: chatMessageStyles.outgoingMeta,
-    attachmentImage: { width: 220, height: 170, borderRadius: 13, backgroundColor: colors.surfaceMuted },
-    attachmentName: { color: colors.stateText, fontSize: 11, lineHeight: 15 },
+    attachmentImage: { width: 220, maxWidth: "100%", height: 170, borderRadius: 8, backgroundColor: colors.surfaceMuted, alignItems: "center", justifyContent: "center", overflow: "hidden" },
+    attachmentThumbnail: { width: "100%", height: "100%" },
+    attachmentFile: { width: 220, maxWidth: "100%", padding: 8, minHeight: 52, flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 8, backgroundColor: colors.surfaceOverlay },
+    attachmentFileIcon: { height: 36, width: 36, borderRadius: 8, backgroundColor: colors.primaryMuted, alignItems: "center", justifyContent: "center" },
+    attachmentFileText: { flex: 1, minWidth: 0 },
+    attachmentName: { color: colors.text, fontSize: 13, lineHeight: 17, fontWeight: "600" },
+    attachmentType: { color: colors.stateText, fontSize: 11, lineHeight: 15 },
 })

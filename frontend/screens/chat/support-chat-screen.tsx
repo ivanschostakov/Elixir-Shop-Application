@@ -20,6 +20,7 @@ import {
     useAudioRecorderState,
 } from "expo-audio"
 import * as ImagePicker from "expo-image-picker"
+import * as DocumentPicker from "expo-document-picker"
 import { useRouter } from "expo-router"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 
@@ -34,8 +35,9 @@ import { useLanguage } from "@/providers/language-provider"
 import { useTheme } from "@/providers/theme-provider"
 import { transcribeMyAiChatVoice } from "@/services/api/ai-chat"
 import type { UploadableChatAttachment } from "@/services/api/ai-chat.types"
-import type { SupportConversationStatus } from "@/services/api/support.types"
+import type { SupportAttachment, SupportConversationStatus } from "@/services/api/support.types"
 import { SupportMessageAttachment } from "./support-message-attachment"
+import { SupportAttachmentViewer } from "./support-attachment-viewer"
 import {
     createAttachmentFromImagePickerAsset,
     formatVoiceDuration,
@@ -104,6 +106,7 @@ export function SupportChatScreen({
     const [draft, setDraft] = useState("")
     const [attachments, setAttachments] = useState<UploadableChatAttachment[]>([])
     const [attachmentSheetVisible, setAttachmentSheetVisible] = useState(false)
+    const [previewAttachment, setPreviewAttachment] = useState<SupportAttachment | null>(null)
     const [composerHeight, setComposerHeight] = useState(74)
     const voiceStarting = useRef(false)
     const [voiceRecording, setVoiceRecording] = useState(false)
@@ -129,6 +132,8 @@ export function SupportChatScreen({
     const contentBottom = isHistorical ? 0 : composerHeight
     const hasComposerContent = Boolean(draft.trim()) || attachments.length > 0
     const voiceStatusVisible = voiceRecording || voiceTranscribing
+
+    useEffect(() => { setPreviewAttachment(null) }, [active, conversation?.id])
 
     useEffect(() => {
         if (!active || !requestedConversationId || conversation?.id === requestedConversationId) return
@@ -207,6 +212,22 @@ export function SupportChatScreen({
             Alert.alert(t("chat.attachmentsLoadFailedTitle"), t("chat.attachmentsLoadFailedMessage"))
         }
     }, [appendAttachments, cameraPermission?.granted, closeAttachmentSheet, requestCameraPermission, t])
+
+    const openFiles = useCallback(async () => {
+        closeAttachmentSheet()
+        try {
+            const result = await DocumentPicker.getDocumentAsync({
+                type: "application/pdf", copyToCacheDirectory: true, multiple: true,
+            })
+            if (!result.canceled) {
+                appendAttachments(result.assets.map(asset => ({
+                    uri: asset.uri, fileName: asset.name, mimeType: "application/pdf",
+                })))
+            }
+        } catch {
+            Alert.alert(t("chat.attachmentsLoadFailedTitle"), t("chat.attachmentsLoadFailedMessage"))
+        }
+    }, [appendAttachments, closeAttachmentSheet, t])
 
     const submitSupportContent = useCallback(async (
         text: string,
@@ -409,7 +430,8 @@ export function SupportChatScreen({
                                             <View style={[styles.messageBubble, mine ? styles.messageBubbleMine : null]}>
                                                 {!mine ? <Text style={styles.author}>{message.author_name}{message.author_role ? ` · ${message.author_role}` : ""}</Text> : null}
                                                 {message.attachments.map((attachment) => (
-                                                    <SupportMessageAttachment key={attachment.id} attachment={attachment} />
+                                                    <SupportMessageAttachment key={attachment.id} attachment={attachment}
+                                                        onOpen={() => { Keyboard.dismiss(); setPreviewAttachment(attachment) }} />
                                                 ))}
                                                 {message.body ? <ChatMessageText text={message.body} mine={mine} /> : null}
                                                 <Text style={[styles.messageMeta, mine && styles.messageMetaMine]}>
@@ -472,13 +494,14 @@ export function SupportChatScreen({
                 </AppFormLayout>
                 {!embedded && overlaysChatChrome ? <ChatEdgeBlur dark={isDark} topEdge style={[chatStyles.dialogTopBlur, { height: contentTop + 10 }]} /> : null}
                 <AttachmentSheet
-                    allowFiles={false}
                     onClose={closeAttachmentSheet}
                     onOpenCamera={() => { void openCamera() }}
                     onOpenNativeGallery={() => { void openGallery() }}
-                    onPickFiles={() => undefined}
+                    onPickFiles={() => { void openFiles() }}
                     visible={attachmentSheetVisible}
                 />
+                {active && previewAttachment ? <SupportAttachmentViewer key={previewAttachment.id}
+                    attachment={previewAttachment} onClose={() => setPreviewAttachment(null)} /> : null}
             </View>
         </ChatKeyboardPane>
     )

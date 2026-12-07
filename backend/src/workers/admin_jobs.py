@@ -20,6 +20,7 @@ from src.app.services.admin.jobs import (
     move_due_scheduled_runs,
     parse_job,
     recover_due_database_runs,
+    recover_manager_payment_reconciliations,
     recover_processing_queue,
     record_worker_heartbeat,
 )
@@ -79,6 +80,7 @@ async def _queue_loop(stop_event, redis_ready):
             raise RuntimeError("Redis is required for the admin job worker")
         loop = asyncio.get_running_loop()
         await recover_processing_queue()
+        await recover_manager_payment_reconciliations()
         await recover_due_database_runs()
         await _cleanup_customer_events()
         redis_ready.set()
@@ -92,6 +94,7 @@ async def _queue_loop(stop_event, redis_ready):
                 await retry_due_webhook_deliveries()
                 from src.app.services.orders.stock_reservations import expire_local_reservations
                 await expire_local_reservations()
+                await recover_manager_payment_reconciliations()
                 await recover_due_database_runs()
                 last_recovery_at = loop.time()
             

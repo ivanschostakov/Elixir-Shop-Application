@@ -12,6 +12,7 @@ test("support requests retain integrity and attachments and never call AI endpoi
     global.FormData = FormData
     try {
         const api = loadTs("services/api/support.ts", {
+            "react-native": { Platform: { OS: "ios" } },
             "@/services/api/constants": { ENDPOINTS: { USERS: "/v1/users" } },
             "@/services/api/client": Object.fromEntries(["apiGet", "apiPost", "apiPostMultipart"].map(method => [method, (...args) => { calls.push({ method, args }); return Promise.resolve({ id: 12 }) }])),
         })
@@ -21,9 +22,14 @@ test("support requests retain integrity and attachments and never call AI endpoi
         await api.sendMySupportMessage(12, { clientMessageId: "next", message: "Photo", attachments: [{ uri: "file:///photo.jpg", mimeType: "image/jpeg", fileName: "photo.jpg" }] })
         await api.markMySupportConversationRead(12)
         await api.downloadSupportAttachment(42)
-        assert.equal(calls.length, 6)
+        await api.previewSupportAttachment(42, "thumbnail")
+        await api.previewSupportAttachment(43, "inline")
+        assert.equal(calls.length, 8)
         assert.equal(calls[5].args[0], "/v1/users/me/support/attachments/42")
         assert.equal(calls[5].args[2].responseType, "blob")
+        assert.deepEqual(calls[6].args, ["/v1/users/me/support/attachments/42", { preview: "thumbnail" },
+            { appIntegrityAction: "support:read", responseType: "blob" }])
+        assert.deepEqual(calls[7].args[1], { preview: "inline" })
         for (const { args } of calls) {
             assert.ok(args[0].startsWith("/v1/users/me/support"))
             assert.match(args[2].appIntegrityAction, /^support:(read|write)$/)
@@ -31,6 +37,27 @@ test("support requests retain integrity and attachments and never call AI endpoi
         assert.deepEqual(calls[3].args[1].fields, [["client_message_id", "next"], ["message", "Photo"], ["attachments", { uri: "file:///photo.jpg", name: "photo.jpg", type: "image/jpeg" }]])
     } finally {
         global.FormData = originalFormData
+    }
+})
+
+test("support PDF upload on web sends the binary with its name and MIME type", async () => {
+    let submitted
+    const localFile = new Blob(["%PDF-1.4\n"], { type: "application/pdf" })
+    const api = loadTs("services/api/support.ts", {
+        "react-native": { Platform: { OS: "web" } },
+        "@/services/api/constants": { ENDPOINTS: { USERS: "/v1/users" } },
+        "@/services/api/client": { apiPostMultipart: (_path, form) => { submitted = form } },
+    })
+    const uri = URL.createObjectURL(localFile)
+    try {
+        await api.sendMySupportMessage(1, { clientMessageId: "one", message: "",
+            attachments: [{ uri, fileName: "receipt.pdf", mimeType: "application/pdf" }] })
+        const sent = submitted.get("attachments")
+        assert.equal(sent.name, "receipt.pdf")
+        assert.equal(sent.type, "application/pdf")
+        assert.equal(await sent.text(), "%PDF-1.4\n")
+    } finally {
+        URL.revokeObjectURL(uri)
     }
 })
 

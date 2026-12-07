@@ -175,5 +175,9 @@ async def ensure_delivery(db, order, *, original_method, reconcile_payment=False
         "confirmed_at": datetime.now(timezone.utc).isoformat()}}
     if not reconcile_payment:
         order.payment_method, order.payment_provider, order.payment_status = "later", "manager", "pending"
+    else:
+        from .manager_payment_reconciliation import schedule
+
+        await schedule(db, order)
     await db.commit()
     return response(order)

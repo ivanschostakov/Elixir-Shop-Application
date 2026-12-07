@@ -36,7 +36,7 @@ from src.app.services.admin import (
 from src.app.services.admin.order_search import order_payment_status_clause, order_search_clause
 from src.app.services.admin.order_transitions import ALLOWED_TRANSITIONS, transition_is_allowed, transition_status_id
 from src.app.modules.admin.schemas.core.orders import AdminOrderReview, OrderReviewKind
-from src.app.services.orders import manual_review
+from src.app.services.orders import manager_payment_reconciliation, manual_review
 from src.database import get_db
 from src.database.models import AdminAlert, IntegrationRun, Order, User
 from src.database.models.orders.history import OrderStatusCode, build_status_code_clause, get_order_status_code
@@ -105,7 +105,11 @@ async def list_order_reviews(
     _: AdminContext = Depends(require_permission("orders.read")),
 ) -> AdminPage[AdminOrderReview]:
     identity = AdminAlert.code.in_((manual_review.IDENTITY, "counterparty_identity_review"))
-    payment = AdminAlert.code.in_((manual_review.PAYMENT, "sbp_archived_status"))
+    payment = or_(
+        AdminAlert.code.in_((manual_review.PAYMENT, "sbp_archived_status", manager_payment_reconciliation.REVIEW)),
+        and_(AdminAlert.code == "integration_run_failed",
+             AdminAlert.message.startswith(f"app.{manager_payment_reconciliation.OPERATION}:")),
+    )
     crm = and_(AdminAlert.code == "integration_run_failed", AdminAlert.message.startswith("app.sync_amgroup_lead:"))
     checkout = and_(AdminAlert.code == "integration_run_failed", or_(
         AdminAlert.message.startswith("app.complete_mobile_checkout:"),

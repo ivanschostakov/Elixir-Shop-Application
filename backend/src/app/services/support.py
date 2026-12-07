@@ -23,6 +23,7 @@ from config import (
     ufa_now,
 )
 from src.app.services.push_notifications import send_push_to_user
+from src.app.services.support_media import IMAGE_TYPES
 from src.app.services.upload_limits import read_upload_file_limited
 from src.database.models import (
     Admin,
@@ -38,14 +39,6 @@ from src.database.models import (
 log = logging.getLogger(__name__)
 ACTIVE_CONVERSATION_STATUSES = ("new", "open", "waiting_customer", "waiting_team")
 SUPPORT_PUBLIC_AUTHOR_NAME = "Elixir Peptide"
-SUPPORTED_IMAGE_MIME_TYPES = {
-    "image/gif",
-    "image/heic",
-    "image/heif",
-    "image/jpeg",
-    "image/png",
-    "image/webp",
-}
 
 
 def _admin_name(admin: Admin | None) -> str | None:
@@ -242,7 +235,7 @@ def serialize_support_conversation(
     return data
 
 
-async def prepare_support_attachments(uploads: list[UploadFile] | None, *, allow_pdf: bool = False) -> list[tuple[str, str, str, bytes]]:
+async def prepare_support_attachments(uploads: list[UploadFile] | None) -> list[tuple[str, str, str, bytes]]:
     files = uploads or []
     if len(files) > SUPPORT_MAX_ATTACHMENTS:
         raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=f"Maximum {SUPPORT_MAX_ATTACHMENTS} attachments")
@@ -260,12 +253,12 @@ async def prepare_support_attachments(uploads: list[UploadFile] | None, *, allow
         if total_bytes > SUPPORT_MAX_TOTAL_ATTACHMENT_BYTES:
             raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail="Support attachments exceed total limit")
         mime_type = (upload.content_type or "").split(";", 1)[0].strip().lower()
-        if allow_pdf and mime_type == "application/pdf":
+        if mime_type == "application/pdf":
             if not content.startswith(b"%PDF-"):
                 raise HTTPException(status_code=415, detail="Invalid PDF attachment")
-        elif mime_type not in SUPPORTED_IMAGE_MIME_TYPES:
-            raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail="Only image attachments are supported")
-        original_filename = Path((upload.filename or f"image-{index}").strip()).name[:255] or f"image-{index}"
+        elif mime_type not in IMAGE_TYPES:
+            raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail="Only images and PDF attachments are supported")
+        original_filename = Path((upload.filename or f"attachment-{index}").strip()).name[:255] or f"attachment-{index}"
         extension = Path(original_filename).suffix.lower()
         if not extension:
             extension = mimetypes.guess_extension(mime_type) or ".bin"

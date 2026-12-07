@@ -19,7 +19,7 @@ from config import (
 from src.app.services.cache import get_cache_service
 from src.app.services.orders.invoice_preparation import InvoicePreparationPending, RobotGracePending
 from src.app.services.orders import checkout_lifecycle as lifecycle
-from src.app.services.orders import checkout_deadline, manual_review
+from src.app.services.orders import checkout_deadline, manager_payment_reconciliation, manual_review
 from src.app.services.admin.exports import generate_admin_export
 from src.app.services.admin.campaigns import execute_push_campaign, mark_push_campaign_failed
 from src.app.services.admin.alerts import raise_admin_alert, resolve_admin_alert
@@ -256,6 +256,11 @@ async def recover_due_database_runs() -> int:
     return len(due_ids)
 
 
+async def recover_manager_payment_reconciliations() -> None:
+    async with SessionLocal() as db:
+        await manager_payment_reconciliation.discover(db)
+
+
 async def _due_checkout_runs(operations, limit, exclude):
     now = datetime.now(timezone.utc)
     async with SessionLocal() as db:
@@ -294,6 +299,8 @@ async def _run_order_operation(operation: str, target_id: str | None) -> dict[st
             raise HTTPException(status_code=404, detail="Order not found")
 
         if operation == "payment_check":
+            if manager_payment_reconciliation.eligible(order, datetime.now(timezone.utc)):
+                return await manager_payment_reconciliation.reconcile(db, order.id)
             return await recheck_payment_status_for_admin(db, order=order)
 
         if operation == "prepare_robot_invoice":
@@ -460,6 +467,10 @@ async def _execute_operation(run_id: int) -> dict[str, Any]:
         async with SessionLocal() as db:
             order = await get_order_by_id(db, int(target_id))
             return await handoff(db, order, opening_attempt=input_json.get("opening_attempt")) if order else {"skipped": "order_missing"}
+
+    if provider == "app" and operation == manager_payment_reconciliation.OPERATION and target_type == "order":
+        async with SessionLocal() as db:
+            return await manager_payment_reconciliation.reconcile(db, int(target_id))
 
     if provider == "moysklad" and operation == "post_intellectmoney_payment" and target_type == "order":
         from src.app.services.orders.sbp_incoming_payment import post_incoming_payment
@@ -657,6 +668,13 @@ async def execute_integration_run(run_id: int) -> None:
     async with SessionLocal() as db:
         run = await db.get(IntegrationRun, run_id, with_for_update=True)
         if run is None or run.status != "running" or run.attempts != attempt:
+            return
+        if run.operation == manager_payment_reconciliation.OPERATION and counters.get("waiting_for_payment"):
+            now = datetime.now(timezone.utc)
+            run.status, run.error, run.heartbeat_at = "retrying", None, now
+            run.next_attempt_at = manager_payment_reconciliation.next_poll(now, run.started_at)
+            run.counters_json = counters
+            await db.commit()
             return
         run.status = "success"
         run.counters_json = jsonable_encoder(counters)

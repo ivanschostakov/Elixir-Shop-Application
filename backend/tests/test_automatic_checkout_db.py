@@ -39,6 +39,108 @@ def _due(run_id):
         db.commit()
 
 
+def test_manager_payment_worker_recovers_existing_handoff_and_archives_old_callback(client, checkout, monkeypatch):
+    from src.app.modules.webhooks import router as webhooks
+    from src.app.services.orders import crm, manager_payment_reconciliation as recovery
+    from src.database.models import AdminAlert, AdminAuditLog
+    from src.integrations.moysklad.idempotency import build_customerorder_external_code
+
+    monkeypatch.setattr(recovery.config, "LOYALTY_USE_SETTLEMENT_BALANCE", True)
+    order_id, _ = checkout.submit()
+    order = _get_order(order_id)
+    oid, iid, pid, buyer, org, currency = (uuid4() for _ in range(6))
+    amount = int(order.grand_total * 100)
+    crm_id = 215689
+    _update_order(order_id, payment_method="sbp", payment_provider="intellectmoney", payment_status="error",
+        payment_invoice_id="manager-test-bank", moysklad_customerorder_id=oid, amocrm_lead_id=crm_id,
+        checkout_snapshot={**order.checkout_snapshot, "ms_checkout_version": 2,
+            "moysklad_document_identity": {"counterparty_id": str(buyer), "organization_id": str(org)},
+            "manager_delivery": {"state": "confirmed", "reason": "payment_reconciliation",
+                                 "original_method": "sbp", "lead": str(crm_id), "ms_order": str(oid)},
+        })
+
+    def ref_id(kind, doc_id):
+        return {"meta": {"href": f"https://example.test/entity/{kind}/{doc_id}", "type": kind}}
+
+    shared = {"applicable": True, "agent": ref_id("counterparty", buyer),
+              "organization": ref_id("organization", org), "rate": {"currency": ref_id("currency", currency)},
+              "sum": amount, "payedSum": amount}
+    ms_order = {**shared, "id": str(oid), "invoicesOut": [ref_id("invoiceout", iid)],
+                "externalCode": build_customerorder_external_code(order_id=order_id),
+                "state": {"name": "Груз доставлен / Успех"}, "shippedSum": amount}
+    ms_invoice = {**shared, "id": str(iid), "customerOrder": ref_id("customerorder", oid),
+                  "payments": [ref_id("paymentin", pid)]}
+    ms_payment = {**shared, "id": str(pid), "state": {"name": "Оплата"},
+                  "moment": datetime.now(timezone.utc).isoformat(),
+                  "operations": [{**ref_id("invoiceout", iid), "linkedSum": amount}]}
+    ms = SimpleNamespace(get_customer_order=AsyncMock(return_value=ms_order),
+        get_invoiceout=AsyncMock(return_value=ms_invoice), _get_entity_by_id=AsyncMock(return_value=ms_payment),
+        get_currency_identity=AsyncMock(return_value={"id": str(currency), "isoCode": "RUB", "code": "643"}))
+    gateway = SimpleNamespace(shop_id="test-shop")
+    monkeypatch.setattr(recovery, "get_moysklad_client", lambda: ms)
+    monkeypatch.setattr(payments, "intellectmoney", gateway)
+    monkeypatch.setattr(webhooks, "intellectmoney", gateway)
+    monkeypatch.setattr(payments, "_verify_provider_purchase", AsyncMock(return_value={
+        "State": "Created", "OrderId": order.order_code, "InvoiceRefundsData": [],
+        "LeftToPayAmount": {"Currency": "RUB", "Amount": str(order.grand_total)},
+    }))
+    monkeypatch.setattr(jobs, "enqueue_integration_run", AsyncMock())
+    sync_ms = AsyncMock()
+    monkeypatch.setattr(crm, "sync_moysklad_customerorder_state", sync_ms)
+    create_delivery = AsyncMock()
+    monkeypatch.setattr(crm, "create_delivery_for_order", create_delivery)
+
+    async def process():
+        # No callback is required: repeated worker discovery produces one durable job.
+        await jobs.recover_manager_payment_reconciliations()
+        await jobs.recover_manager_payment_reconciliations()
+        async with SessionLocal() as db:
+            run_id = (await db.scalars(select(IntegrationRun.id).where(
+                IntegrationRun.idempotency_key == f"{recovery.KEY_PREFIX}{order_id}",
+            ))).one()
+        ms_order["payedSum"] = 0
+        await jobs.execute_integration_run(run_id)
+        async with SessionLocal() as db:
+            job = await db.get(IntegrationRun, run_id)
+            assert job.status == "retrying" and job.next_attempt_at > datetime.now(timezone.utc)
+            assert not (await db.get(Order, order_id)).is_paid
+            job.next_attempt_at = datetime.now(timezone.utc)
+            await db.commit()
+        ms_order["payedSum"] = amount
+        await jobs.execute_integration_run(run_id)
+        await jobs.execute_integration_run(run_id)
+        async with SessionLocal() as db:
+            paid = await db.get(Order, order_id)
+            assert paid.is_paid and paid.is_shipped and paid.payment_status == "paid"
+            assert paid.payment_invoice_id is None and paid.moysklad_invoiceout_id == iid
+            assert paid.checkout_snapshot[recovery.RECEIPT]["moysklad_payment_id"] == str(pid)
+            assert (await db.get(IntegrationRun, run_id)).status == "success"
+            prior_status = paid.status
+            await crm.apply_amocrm_status_update(db, order=paid, status_id=crm.amocrm_client.STATUS_IDS["check_paid"])
+            assert paid.status == prior_status
+            sync_ms.assert_not_awaited()
+            create_delivery.assert_not_awaited()
+            result = await webhooks._apply_intellectmoney_event(db, {
+                "OrderId": paid.order_code, "EshopId": gateway.shop_id,
+                "PaymentId": "manager-test-bank", "PaymentStatus": "5",
+            })
+            assert result == {"ok": True, "retained": "needs_review"}
+            assert (await db.get(Order, order_id, populate_existing=True)).payment_provider == "manager"
+            assert (await db.scalars(select(AdminAuditLog.id).where(
+                AdminAuditLog.action == "order.manager_payment.reconciled",
+                AdminAuditLog.entity_id == str(order_id),
+            ))).one()
+            assert await db.scalar(select(AdminAlert.id).where(
+                AdminAlert.entity_id == str(order_id), AdminAlert.code == "sbp_archived_status",
+            ))
+            assert not await db.scalar(select(IntegrationRun.id).where(
+                IntegrationRun.target_id == str(order_id),
+                IntegrationRun.operation.in_(("post_intellectmoney_payment", "payment_effects")),
+            ))
+
+    client.portal.call(process)
+
+
 @pytest.fixture
 def checkout(client, registered_user, guest_email, variant_factory, stub_amocrm, monkeypatch):
     headers = registered_user["headers"]
