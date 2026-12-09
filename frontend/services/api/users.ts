@@ -84,6 +84,10 @@ export function acceptMyPartnerOffer() {
     return apiPost<LoyaltyMilestones, null>(usersPath("/me/referral-profile/milestones/accept"), null)
 }
 
+export function claimMyPersonalPromoCode(code: string) {
+    return apiPost<LoyaltyMilestones, { code: string }>(usersPath("/me/referral-profile/personal-code"), { code })
+}
+
 export function selectMyRewardProgram(payload: RewardProgramSelectPayload) {
     return apiPost<ReferralProfileResponse, RewardProgramSelectPayload>(
         usersPath("/me/referral-profile/program"),

@@ -35,7 +35,7 @@ def milestone_code(cid: UUID) -> str:
     return "EP-" + sha256(cid.bytes).hexdigest()[:16].upper()
 
 
-async def find_ms_code_owners(code, client):
+async def find_ms_code_owners(code, client, *, include_archived=False):
     from src.app.services.benefits.settlement import OWN_PROMO_ATTRIBUTE_ID, PROGRAM_ATTRIBUTE_ID, PROGRAM_NAMES
 
     code = ms_referrer_code(code)
@@ -45,28 +45,31 @@ async def find_ms_code_owners(code, client):
         raise HTTPException(503, "Не удалось проверить промокод в МойСкладе. Попробуйте позже.")
     attr = f"{client.base_url.rstrip('/')}/entity/counterparty/metadata/attributes/{OWN_PROMO_ATTRIBUTE_ID}"
     owners = {}
-    offset = 0
     try:
         # '=' is case sensitive in MS. '~' is not, but also returns substrings.
-        while True:
-            page = await client.get_page("/entity/counterparty", limit=100, offset=offset, filter=f"{attr}~{code}")
-            rows = page["rows"]
-            size = int(page["meta"]["size"])
-            if size > 1000 or not isinstance(rows, list) or (not rows and offset < size):
-                raise ValueError("Incomplete counterparty search")
-            for row in rows:
-                if row.get("archived"):
-                    continue
-                values = {a["id"]: a.get("value") for a in row.get("attributes", [])}
-                own = ms_referrer_code(values.get(OWN_PROMO_ATTRIBUTE_ID))
-                if not own or own.casefold() != code.casefold():
-                    continue
-                program = values.get(PROGRAM_ATTRIBUTE_ID) or {}
-                owners[UUID(row["id"])] = (own, PROGRAM_NAMES.get(str(program.get("name", "")).strip().casefold()),
-                                            moysklad_counterparty_sales_amount_rubles(row))
-            offset += len(rows)
-            if offset >= size:
-                break
+        groups = (";archived=false", ";archived=true") if include_archived else ("",)
+        for archived in groups:
+            offset = 0
+            while True:
+                page = await client.get_page("/entity/counterparty", limit=100, offset=offset,
+                                             filter=f"{attr}~{code}{archived}")
+                rows = page["rows"]
+                size = int(page["meta"]["size"])
+                if size > 1000 or not isinstance(rows, list) or (not rows and offset < size):
+                    raise ValueError("Incomplete counterparty search")
+                for row in rows:
+                    if row.get("archived") and not include_archived:
+                        continue
+                    values = {a["id"]: a.get("value") for a in row.get("attributes", [])}
+                    own = ms_referrer_code(values.get(OWN_PROMO_ATTRIBUTE_ID))
+                    if not own or own.casefold() != code.casefold():
+                        continue
+                    program = values.get(PROGRAM_ATTRIBUTE_ID) or {}
+                    owners[UUID(row["id"])] = (own, PROGRAM_NAMES.get(str(program.get("name", "")).strip().casefold()),
+                                                moysklad_counterparty_sales_amount_rubles(row))
+                offset += len(rows)
+                if offset >= size:
+                    break
     except (httpx.HTTPError, RuntimeError, ValueError, TypeError, AttributeError, KeyError) as exc:
         raise HTTPException(503, "Не удалось проверить промокод в МойСкладе. Попробуйте позже.") from exc
     return owners

@@ -93,6 +93,7 @@ from .referrals import (
     AppReferralAccrual,
     AppReferralPurchase,
     BonusProgramPurchase,
+    PersonalPromoClaim,
     ReferralProfile,
     RewardProgramSelectionEvent,
 )
@@ -184,6 +185,7 @@ __all__ = [
     "AppReferralAccrual",
     "AppReferralPurchase",
     "BonusProgramPurchase",
+    "PersonalPromoClaim",
     "ReferralProfile",
     "RewardProgramSelectionEvent",
     "Review",

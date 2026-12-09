@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 
@@ -22,9 +22,10 @@ from src.database import get_db
 from src.database.models import User
 from src.app.modules.users.me.schemas.settlement import SettlementRead
 from src.app.services.benefits.settlement import get_account_settlement
-from pydantic import BaseModel
-from src.app.services.referrals.milestones import check_milestones
+from pydantic import BaseModel, Field
+from src.app.services.referrals.milestones import check_milestones, claim_personal_code
 from src.app.services.referrals.bind import bind_referrer
+from src.app.services.rate_limit import enforce_rate_limit
 
 my_referral_profile_router = APIRouter(prefix="/referral-profile", tags=["my_referral_profile"])
 
@@ -34,6 +35,17 @@ class LoyaltyMilestones(BaseModel):
     own_code_eligible: bool
     own_promo_code: str | None
     company_promo_code: str | None
+
+
+class PersonalPromoPayload(BaseModel):
+    code: str = Field(min_length=1, max_length=64)
+
+
+@my_referral_profile_router.post("/personal-code", response_model=LoyaltyMilestones)
+async def claim_my_personal_code(payload: PersonalPromoPayload, request: Request, db: AsyncSession = Depends(get_db),
+                                 current_user: User = Depends(get_current_user)):
+    await enforce_rate_limit(request, scope="personal_promo_claim", limit=6, window_seconds=60, key=str(current_user.id))
+    return await claim_personal_code(db, user=current_user, code=payload.code)
 
 
 @my_referral_profile_router.post("/milestones/check", response_model=LoyaltyMilestones)

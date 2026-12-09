@@ -142,6 +142,12 @@ function DiscountsView({ userId }: { userId: number }) {
                 if (milestones) milestones.bindingChanged()
                 else void reload({ showLoading: false })
             }}
+            onOwnCodeClaimed={code => {
+                if (lastGood.current) lastGood.current = { ...lastGood.current, own_promo_code: code }
+                setData(current => current ? { ...current, own_promo_code: code } : null)
+                void milestones?.check()
+                void reload({ showLoading: false })
+            }}
             onClose={() => setSection(null)} />}
     </FeedTemplate>
 }

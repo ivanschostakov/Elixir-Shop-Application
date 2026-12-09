@@ -16,7 +16,7 @@ import { createProfileDiscountsScreenStyles } from "@/screens/profile/profile-di
 import { getMyAppRewards } from "@/services/api/benefits"
 import type { AppRewardsResponse } from "@/services/api/benefits.types"
 import type { SettlementResponse } from "@/services/api/settlement"
-import { bindMyReferrerCode, detachMyReferrerCode, getMyPromotions } from "@/services/api/users"
+import { bindMyReferrerCode, claimMyPersonalPromoCode, detachMyReferrerCode, getMyPromotions } from "@/services/api/users"
 import { commerceAccountRevision } from "@/services/commerce-account"
 import { confirmPromoBinding } from "@/screens/cart/confirm-promo-binding"
 import { getErrorMessage } from "@/utils/errors"
@@ -34,19 +34,25 @@ type DetailsProps = {
     onClose: () => void
     onUnlinked: () => void
     onBound: (code: string) => void
+    onOwnCodeClaimed: (code: string) => void
 }
 
-export function DiscountsDetails({ section, account, accountStatus, userId, onClose, onUnlinked, onBound }: DetailsProps) {
+export function DiscountsDetails({ section, account, accountStatus, userId, onClose, onUnlinked, onBound, onOwnCodeClaimed }: DetailsProps) {
     const styles = useThemeStyles(createProfileDiscountsScreenStyles)
     const { milestones } = useAuth()
-    const ownCode = milestones?.data?.own_promo_code ?? account?.own_promo_code
+    const [claimedCode, setClaimedCode] = useState<string | null>(null)
+    const ownCode = claimedCode ?? account?.own_promo_code ?? milestones?.data?.own_promo_code
+    const canChooseOwn = !ownCode && !accountStatus && account?.status === "fresh"
+        && (milestones?.data?.own_code_eligible || Number(account.total_purchases_rubles) >= 100_000)
     const { t } = useLanguage()
     const { palette, accentPalette } = useTheme()
     const { bottom } = useAppSafeAreaInsets()
     const [busy, setBusy] = useState(false)
     const [notice, setNotice] = useState("")
     const [entry, setEntry] = useState("")
-    const pendingAction = useRef<"bind" | "unlink" | null>(null)
+    const [ownEntry, setOwnEntry] = useState("")
+    const [ownNotice, setOwnNotice] = useState("")
+    const pendingAction = useRef<"bind" | "unlink" | "claim" | null>(null)
     const offers = useAsyncData<ProfilePromotionResponse[]>({
         deps: [userId], enabled: section === "offers", fetcher: getMyPromotions, initialData: [], showErrorAlert: false,
     })
@@ -60,7 +66,7 @@ export function DiscountsDetails({ section, account, accountStatus, userId, onCl
     }
 
     function close() {
-        if (pendingAction.current !== "unlink") onClose()
+        if (pendingAction.current !== "unlink" && pendingAction.current !== "claim") onClose()
     }
 
     async function bind() {
@@ -77,6 +83,26 @@ export function DiscountsDetails({ section, account, accountStatus, userId, onCl
             onBound(result.referrer_promo_code)
         } catch (error) {
             setNotice(getErrorMessage(error, t("cart.promoCodeUnavailableMessage")))
+        } finally {
+            setBusy(false)
+            pendingAction.current = null
+        }
+    }
+
+    async function claimOwnCode() {
+        if (pendingAction.current || !canChooseOwn || !ownEntry.trim()) return
+        const revision = commerceAccountRevision()
+        pendingAction.current = "claim"
+        setBusy(true)
+        setOwnNotice("")
+        try {
+            const result = await claimMyPersonalPromoCode(ownEntry.trim())
+            if (!result.own_promo_code) throw new Error(t("profile.referral.ownPromoFailed"))
+            if (revision !== commerceAccountRevision()) return
+            setClaimedCode(result.own_promo_code)
+            onOwnCodeClaimed(result.own_promo_code)
+        } catch (error) {
+            if (revision === commerceAccountRevision()) setOwnNotice(getErrorMessage(error, t("profile.referral.ownPromoFailed")))
         } finally {
             setBusy(false)
             pendingAction.current = null
@@ -192,6 +218,20 @@ export function DiscountsDetails({ section, account, accountStatus, userId, onCl
                         {!!ownCode && <View style={styles.detailCard}>
                             <Text style={styles.rowSubtitle}>{t("profile.referral.ownPromo")}</Text>
                             <Text selectable style={styles.value}>{ownCode}</Text>
+                        </View>}
+                        {!!canChooseOwn && <View style={styles.detailCard}>
+                            <Text style={styles.detailTitle}>{t("profile.referral.ownPromoChoose")}</Text>
+                            <TextInput value={ownEntry} editable={!busy} maxLength={32}
+                                onChangeText={code => { setOwnEntry(code); setOwnNotice("") }}
+                                accessibilityLabel={t("profile.referral.ownPromo")} placeholder={t("profile.referral.ownPromoPlaceholder")}
+                                placeholderTextColor={palette.mutedText} autoCapitalize="none" autoCorrect={false}
+                                style={styles.promoInput} returnKeyType="done" onSubmitEditing={() => void claimOwnCode()} />
+                            {!!ownNotice && <Text accessibilityLiveRegion="polite" style={styles.body}>{ownNotice}</Text>}
+                            <Pressable accessibilityRole="button" disabled={busy || !ownEntry.trim()}
+                                onPress={() => void claimOwnCode()} style={[styles.action, (busy || !ownEntry.trim()) && styles.pressed]}>
+                                {pendingAction.current === "claim" ? <ActivityIndicator /> :
+                                    <Text style={styles.actionLabel}>{t("profile.referral.ownPromoCreate")}</Text>}
+                            </Pressable>
                         </View>}
                     </>}
 
