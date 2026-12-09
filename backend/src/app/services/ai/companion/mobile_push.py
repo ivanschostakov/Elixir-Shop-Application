@@ -12,14 +12,16 @@ from . import service
 from .jobs import local_due, save_reminder_message
 from .meals import eating_habits
 from .push_rules import MINUTE, Notice, nutrition_notices, plan_signature, program_complete, wellbeing_notices, workout_notices
-from .schemas import Settings, WorkoutPlan
+from .schemas import CourseProgram, Settings, WorkoutPlan
 from .timezones import timezone_info
 
 
 async def candidates(db, profile, now):
     settings = Settings.model_validate(profile.settings)
     topics = set(settings.mobile.topics)
-    if settings.notifications_paused or (not topics and not settings.meal_reminders):
+    course = CourseProgram.model_validate(profile.course_program) if getattr(profile, "course_program", None) else None
+    course_time = course.reminder_time if course else None
+    if settings.notifications_paused or (not topics and not settings.meal_reminders and not course_time):
         return {}
     zone = timezone_info(settings.timezone)
     day = now.astimezone(zone).date()
@@ -42,7 +44,13 @@ async def candidates(db, profile, now):
     if "sleep" in topics:
         yesterday_bed = await db.scalar(select(AICompanionReminder.id).where(AICompanionReminder.user_id == profile.user_id,
             AICompanionReminder.dedupe_key == f"bed:{day-timedelta(days=1)}", AICompanionReminder.status == "sent"))
-    notices.extend(wellbeing_notices(settings, now, zone, rows, clock, yesterday_bed))
+    course_today = course_time is not None and course.started_on <= day
+    notices.extend(n for n in wellbeing_notices(settings, now, zone, rows, clock, yesterday_bed) if not course_today or n.kind != "wellbeing")
+    if course_today and (due := clock(course_time)) and not any(
+        row.kind == "wellbeing" and row.data.get("course_checkin") is not None and row.occurred_at.astimezone(zone).date() == day
+        for row in rows
+    ):
+        notices.append(Notice("course_program", f"course-checkin:{day}", due, "Мой курс", "Время для короткой отметки.", ()))
     plan = WorkoutPlan.model_validate(profile.data["workout_plan"]) if profile.data.get("workout_plan") else None
     if "program" in topics and plan and plan.end_date:
         recent = [r for r in rows if r.kind == "workout" and r.data["workout"]["status"] == "completed" and r.data["workout"].get("scheduled_date")

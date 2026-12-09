@@ -30,6 +30,7 @@ export function MentorSetup({ controller: c, onClose, renderChat, visible = true
     const [error, setError] = useState("")
     const [saving, setSaving] = useState(false)
     const active = useRef(true)
+    const courseBack = useRef<(() => void) | null>(null)
     const savingRef = useRef(false)
     const pendingOptionalStep = useRef<number | null>(null)
     const submission = useRef<CompanionAction | null>(null)
@@ -108,7 +109,7 @@ export function MentorSetup({ controller: c, onClose, renderChat, visible = true
     const stage = readyContent()
 
     function readyContent() {
-        if (view === "home") return <MentorMainScreen controller={{ ...c, state: currentState }} onClose={exitToShop} onContinue={openOptional} renderChat={renderChat} initialTab={initialTab} visible={visible} />
+        if (view === "home") return <MentorMainScreen controller={{ ...c, state: currentState }} onClose={exitToShop} onContinue={openOptional} renderChat={renderChat} initialTab={initialTab} visible={visible} courseBack={courseBack} />
         if (view === "nutrition") return <MentorNutritionResult state={currentState} onContinue={openOptional} onDecline={() => setView("home")} onBack={() => { submission.current = null; setView("form") }} onClose={close} />
         if (view === "optional") return <MentorOptionalOnboarding value={optional} onChange={changeOptional} step={optionalStep} onBack={() => { if (savingRef.current) return; submission.current = null; setError(""); if (optionalStep) setOptionalStep(optionalStep - 1); else setView("nutrition") }} onClose={close} onNext={saveOptional} saving={saving} editingLocked={saving && pendingOptionalStep.current === optionalStep} error={error} />
         return undefined
@@ -124,7 +125,10 @@ export function MentorSetup({ controller: c, onClose, renderChat, visible = true
         </>}
         <Pressable accessibilityRole="button" onPress={close} style={styles.back}><Text style={{ color: colors.green }}>{mt("Назад")}</Text></Pressable>
     </View>
-    return <MentorOnboarding visible={visible} contentSafeTop={view !== "home"} contentSafeBottom={view !== "home"} onDismiss={onDismiss} value={form} onChange={change} onClose={close} onSave={save} saving={saving} error={error}>{content}</MentorOnboarding>
+    return <MentorOnboarding visible={visible} contentSafeTop={view !== "home"} contentSafeBottom={view !== "home"} onDismiss={onDismiss} value={form} onChange={change} onClose={() => {
+        if (courseBack.current) courseBack.current()
+        else close()
+    }} onSave={save} saving={saving} error={error}>{content}</MentorOnboarding>
 }
 
 const styles = StyleSheet.create({

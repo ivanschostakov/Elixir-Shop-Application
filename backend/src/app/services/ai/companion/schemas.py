@@ -175,6 +175,57 @@ class MeasurementData(StrictModel):
         return self
 
 
+class CourseAnswers(StrictModel):
+    goal: str = Field(min_length=1, max_length=500)
+    obstacle: str = Field(default="", max_length=500)
+    pregnancy: Literal["yes", "no", "skip"] = "skip"
+    breastfeeding: Literal["yes", "no", "skip"] = "skip"
+    restrictions: Literal["yes", "no", "skip"] = "skip"
+    rhythm: Literal["morning", "evening", "none"] = "none"
+    topics: list[Literal["wellbeing", "sleep", "habits"]] = Field(min_length=1, max_length=3)
+
+    @model_validator(mode="after")
+    def clean(self):
+        self.goal, self.obstacle = self.goal.strip(), self.obstacle.strip()
+        if not self.goal or len(set(self.topics)) != len(self.topics):
+            raise ValueError("Укажите цель и выберите, что отслеживать")
+        return self
+
+
+class CourseGoalSummary(StrictModel):
+    title: str
+
+    @field_validator("title")
+    @classmethod
+    def two_words(cls, value):
+        words = value.strip().split()
+        if len(words) != 2 or any(not word.replace("-", "").isalpha() for word in words) or len(value) > 64:
+            raise ValueError("Сформулируйте цель в двух словах")
+        return " ".join(words)
+
+
+class CourseProgram(StrictModel):
+    answers: CourseAnswers
+    title: str
+    started_on: date | None = None
+    week_start: date | None = None
+    reminder_time: time | None = None
+    simple: bool = False
+    _title = field_validator("title")(CourseGoalSummary.two_words.__func__)
+
+    @model_validator(mode="after")
+    def coherent_dates(self):
+        if bool(self.started_on) != bool(self.week_start) or self.started_on and self.week_start < self.started_on:
+            raise ValueError("Проверьте даты программы")
+        if self.reminder_time and (self.reminder_time.tzinfo is not None or self.started_on is None):
+            raise ValueError("Напоминание требует активной программы и местного времени")
+        return self
+
+
+class CourseCheckin(StrictModel):
+    habit_done: bool | None = None
+
+
 class ProfileData(StrictModel):
     goal: Literal["weight_loss", "weight_gain", "maintain", "course", "custom"] = "weight_loss"
     custom_goal: str = Field(default="", max_length=500)
@@ -287,7 +338,7 @@ class Stage(StrictModel):
     start_date: date
     end_date: date
     amount: Decimal = Field(gt=0, le=1000000)
-    unit: Unit
+    unit: Unit | Literal["event"]
     interval_days: int = Field(default=1, ge=1, le=365)
     weekdays: list[int] = Field(default_factory=list, max_length=7)
     times: list[time] = Field(min_length=1, max_length=8)
@@ -326,6 +377,11 @@ class CourseItem(StrictModel):
             raise ValueError("Stages of one position must not overlap")
         if bool(self.package_amount is not None) != bool(self.package_unit is not None):
             raise ValueError("Package amount requires a unit")
+        if any(stage.unit == "event" for stage in self.stages) and (
+            self.variant_id or self.package_amount is not None or self.home_amount is not None
+            or any(stage.unit != "event" or stage.amount != 1 for stage in self.stages)
+        ):
+            raise ValueError("A schedule-only item has no dosage or inventory")
         return self
 
 
@@ -349,6 +405,7 @@ class EntryData(StrictModel):
     nutrition: Nutrition | None = None
     weight_kg: Decimal | None = Field(default=None, gt=0, le=500)
     wellbeing: int | None = Field(default=None, ge=1, le=5)
+    course_checkin: CourseCheckin | None = None
     appetite: int | None = Field(default=None, ge=1, le=5)
     energy: int | None = Field(default=None, ge=1, le=5)
     stress_change: Literal["calmer", "same", "tenser"] | None = None
@@ -366,6 +423,8 @@ class EntryData(StrictModel):
 
     @model_validator(mode="after")
     def check_entry(self):
+        if self.course_checkin is not None and self.kind != "wellbeing":
+            raise ValueError("Course check-ins belong to the wellbeing journal")
         if self.occurred_at.tzinfo is None:
             raise ValueError("Timestamp must include an offset")
         if self.kind == "meal" and (not self.name or self.nutrition is None):
@@ -386,7 +445,7 @@ class EntryData(StrictModel):
             raise ValueError("Weight is required")
         if self.kind != "wellbeing" and any(v is not None for v in (self.mood, self.stress, self.sleep_quality, self.stress_change)):
             raise ValueError("Mood, stress and sleep quality belong to a wellbeing record")
-        if self.kind == "wellbeing" and not self.note and all(v is None for v in (self.wellbeing, self.appetite, self.energy, self.sleep_hours, self.mood, self.stress, self.sleep_quality)):
+        if self.kind == "wellbeing" and not self.note and all(v is None for v in (self.wellbeing, self.appetite, self.energy, self.sleep_hours, self.mood, self.stress, self.sleep_quality, self.course_checkin.habit_done if self.course_checkin else None)):
             raise ValueError("A wellbeing value or note is required")
         for name in ("workout", "measurement"):
             if (getattr(self, name) is not None) != (self.kind == name):
@@ -425,7 +484,7 @@ class Action(StrictModel):
     meal_estimate_request: str | None = Field(default=None, min_length=8, max_length=64)
     request_key: str = Field(min_length=8, max_length=64)
     record_now: bool = False
-    kind: Literal["enable", "disable", "onboard", "onboarding_details", "profile", "settings", "plan", "plan_status", "workout_plan", "entry", "delete_entry", "event", "confirm", "cancel", "nutrition", "dialogue_confirm", "dialogue_cancel", "dialogue_undo", "dialogue_edit"]
+    kind: Literal["enable", "disable", "onboard", "onboarding_details", "profile", "settings", "plan", "plan_status", "workout_plan", "entry", "delete_entry", "event", "confirm", "cancel", "nutrition", "dialogue_confirm", "dialogue_cancel", "dialogue_undo", "dialogue_edit", "course_program"]
     expected_version: int | None = Field(default=None, ge=1)
     resource_id: int | None = Field(default=None, gt=0)
     profile: ProfileData | None = None
@@ -433,6 +492,8 @@ class Action(StrictModel):
     onboarding_details: OnboardingDetails | None = None
     settings: Settings | None = None
     plan: PlanData | None = None
+    course_program: CourseProgram | None = None
+    plan_reminders: bool | None = None
     workout_plan: WorkoutPlan | None = None
     entry: EntryData | None = None
     nutrition: Nutrition | None = None

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 import { InteractionManager, Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from "react-native"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { mentorText as mt } from "@/i18n/mentor-translations"
@@ -7,20 +7,21 @@ import { CompanionPanel, type useCompanion } from "@/screens/chat/companion"
 import { MentorHomeHeader, MentorHomeScreen, mentorHomeStyles } from "@/screens/chat/mentor-home"
 import { getNavigationFooterHeight } from "@/components/footer/sticky-footer.styles"
 import { mentorHomeData } from "@/screens/chat/mentor-home-data"
-import { MentorBottomNavigation, MentorTabPages, mentorTabLabel, mentorTabs, type MentorPage, type MentorTab } from "@/screens/chat/mentor-navigation"
+import { MentorBottomNavigation, MentorTabPages, mentorTabs, type MentorPage, type MentorTab } from "@/screens/chat/mentor-navigation"
 import { MentorQuestionIcon, type MentorQuestionIconName } from "@/screens/chat/mentor-question-icon"
 import { useMentorPalette } from "@/screens/chat/mentor-ui"
 import type { MentorQuestion } from "@/hooks/chat/use-mentor-question"
 import { MentorTrainingScreen } from "@/screens/chat/mentor-training"
 import { MentorWellbeingScreen } from "@/screens/chat/mentor-wellbeing"
 import { MentorGoalCelebration } from "@/screens/chat/mentor-goal-celebration"
+import { MentorCourseScreen } from "@/screens/chat/mentor-course"
 
 type Controller = ReturnType<typeof useCompanion>
 export type MentorChatRenderer = (props: { active: boolean; onBack: () => void; question?: MentorQuestion | null; onQuestionHandled?: (id: string) => void }) => ReactNode
 const unchanged = async () => {}
 
-export function MentorMainScreen({ controller: c, onClose, renderChat, onContinue, visible = true, initialTab = "nutrition" }: {
-    controller: Controller; onClose: () => void; renderChat: MentorChatRenderer; onContinue: () => void; visible?: boolean; initialTab?: MentorTab
+export function MentorMainScreen({ controller: c, onClose, renderChat, onContinue, visible = true, initialTab = "nutrition", courseBack }: {
+    controller: Controller; onClose: () => void; renderChat: MentorChatRenderer; onContinue: () => void; visible?: boolean; initialTab?: MentorTab; courseBack?: RefObject<(() => void) | null>
 }) {
     useLanguage()
     const colors = useMentorPalette()
@@ -29,6 +30,7 @@ export function MentorMainScreen({ controller: c, onClose, renderChat, onContinu
     const [navigation, setNavigation] = useState({ tab: initialTab, settingsOpen: false, direction: 1, revision: 0 })
     const { tab, settingsOpen, direction, revision } = navigation
     const route = useRef(navigation); route.current = navigation
+    const chatReturn = useRef<MentorTab>("nutrition")
     const [chatInteractive, setChatInteractive] = useState(initialTab === "chat")
     const [chatVisited, setChatVisited] = useState(initialTab === "chat")
     const [entrance, setEntrance] = useState(0)
@@ -36,6 +38,7 @@ export function MentorMainScreen({ controller: c, onClose, renderChat, onContinu
     useLayoutEffect(() => {
         if (!visible) return
         setNavigation({ tab: initialTab, settingsOpen: false, direction: 1, revision: 0 }); setChatInteractive(initialTab === "chat")
+        chatReturn.current = "nutrition"
         if (initialTab === "chat") setChatVisited(true)
         setEntrance(value => value + 1); void callbacks.current.refresh()
     }, [visible, initialTab])
@@ -54,7 +57,13 @@ export function MentorMainScreen({ controller: c, onClose, renderChat, onContinu
         const destination = { tab: next, settingsOpen: false, direction: mentorTabs.indexOf(next) > (current.settingsOpen ? mentorTabs.length : mentorTabs.indexOf(current.tab)) ? 1 : -1, revision: current.revision + 1 }
         route.current = destination; setNavigation(destination)
     }, [])
-    const backToMenu = useCallback(() => { const pending = callbacks.current.mentorQuestion; if (pending) callbacks.current.questionHandled(pending.id); select("nutrition") }, [select])
+    const backToMenu = useCallback(() => {
+        const pending = callbacks.current.mentorQuestion
+        if (pending) callbacks.current.questionHandled(pending.id)
+        const destination = chatReturn.current
+        chatReturn.current = "nutrition"
+        select(destination)
+    }, [select])
     useEffect(() => { if (visible && c.mentorQuestion) select("chat") }, [visible, c.mentorQuestion, select])
     const openSettings = () => { Keyboard.dismiss(); setNavigation(current => ({ ...current, settingsOpen: true, direction: 1, revision: current.revision + 1 })) }
     const closeSettings = () => setNavigation(current => ({ ...current, settingsOpen: false, direction: -1, revision: current.revision + 1 }))
@@ -80,6 +89,8 @@ export function MentorMainScreen({ controller: c, onClose, renderChat, onContinu
         if (page === "chat") return chatVisited ? <View style={styles.fill}>{renderChat({ active: visible && tab === "chat" && chatInteractive && !settingsOpen, onBack: backToMenu, question: c.mentorQuestion, onQuestionHandled: c.questionHandled })}</View> : null
         if (page === "workouts") return <View style={[styles.fill, { paddingTop: top, paddingBottom: footerHeight }]}><MentorTrainingScreen controller={c} active={visible && tab === "workouts" && !settingsOpen} onClose={onClose} onSettings={openSettings} /></View>
         if (page === "wellbeing") return <View style={[styles.fill, { paddingTop: top, paddingBottom: footerHeight }]}><MentorWellbeingScreen controller={c} active={visible && tab === "wellbeing" && !settingsOpen} onClose={onClose} onSettings={openSettings} /></View>
+        if (page === "course") return <View style={[styles.fill, { paddingTop: top, paddingBottom: footerHeight }]}><MentorCourseScreen controller={c} active={visible && tab === "course" && !settingsOpen} onClose={onClose} backRequest={courseBack}
+            onChat={text => { chatReturn.current = "course"; select("chat"); if (text) c.askMentor(text) }} /></View>
         if (page === "settings") return <View style={[styles.fill, { paddingTop: top, paddingBottom: footerHeight }]}>
             <MentorHomeHeader title={mt("Настройки")} onBack={closeSettings} />
             <ScrollView contentContainerStyle={mentorHomeStyles.body}>
@@ -93,9 +104,7 @@ export function MentorMainScreen({ controller: c, onClose, renderChat, onContinu
                 </View>
             </ScrollView>
         </View>
-        return <View style={[styles.fill, { paddingTop: top, paddingBottom: footerHeight }]}><MentorHomeHeader title={mentorTabLabel(page)} backLabel={mt("На главную магазина")} onBack={onClose} onSettings={openSettings} />
-            <View testID={`mentor-placeholder-${page}`} style={styles.placeholder}><View style={[styles.placeholderIcon, { backgroundColor: colors.soft }]}><MentorQuestionIcon name={page === "course" ? "course" : "maintain"} size={38} color={colors.green} /></View>
-                <Text accessibilityRole="header" style={[styles.placeholderTitle, { color: colors.text }]}>{mentorTabLabel(page)}</Text><Text style={[styles.placeholderCopy, { color: colors.muted }]}>{mt("Раздел скоро появится")}</Text></View></View>
+        return null
     }
     return <View style={[styles.fill, { backgroundColor: colors.surface }]}>
         <MentorTabPages active={settingsOpen ? "settings" : tab} direction={direction} transitionKey={revision} render={render} onSelect={select} onSettled={settled}
@@ -106,5 +115,4 @@ export function MentorMainScreen({ controller: c, onClose, renderChat, onContinu
     </View>
 }
 
-const styles = StyleSheet.create({ fill: { flex: 1, minHeight: 0 }, settingGroup: { borderWidth: 1, borderRadius: 18, paddingHorizontal: 14 }, settingIcon: { width: 36, height: 36, borderRadius: 12, alignItems: "center", justifyContent: "center" }, setting: { minHeight: 64, flexDirection: "row", gap: 14, alignItems: "center", paddingVertical: 12 }, settingText: { fontWeight: "600", flex: 1, fontSize: 17, lineHeight: 24 },
-    placeholder: { flex: 1, padding: 32, alignItems: "center", justifyContent: "center", gap: 14 }, placeholderIcon: { width: 78, height: 78, borderRadius: 26, alignItems: "center", justifyContent: "center" }, placeholderTitle: { fontSize: 25, fontWeight: "800" }, placeholderCopy: { fontWeight: "500", fontSize: 16, textAlign: "center", lineHeight: 23 } })
+const styles = StyleSheet.create({ fill: { flex: 1, minHeight: 0 }, settingGroup: { borderWidth: 1, borderRadius: 18, paddingHorizontal: 14 }, settingIcon: { width: 36, height: 36, borderRadius: 12, alignItems: "center", justifyContent: "center" }, setting: { minHeight: 64, flexDirection: "row", gap: 14, alignItems: "center", paddingVertical: 12 }, settingText: { fontWeight: "600", flex: 1, fontSize: 17, lineHeight: 24 } })

@@ -165,7 +165,7 @@ function CoursePlanDetails({ plan, recommended, reminders }: { plan: PlanData; r
                             <Text style={[styles.stageDate, { color: palette.text }]}>{dateRange(stage.start_date, stage.end_date)}</Text>
                         </View>
                         <View style={styles.stageTags}>
-                            <View style={[styles.doseTag, { backgroundColor: palette.primaryMuted }]}><Text style={[styles.doseText, { color: palette.primary }]}>{displayNumber(stage.amount)} {units[stage.unit]}</Text></View>
+                            {stage.unit !== "event" && <View style={[styles.doseTag, { backgroundColor: palette.primaryMuted }]}><Text style={[styles.doseText, { color: palette.primary }]}>{displayNumber(stage.amount)} {units[stage.unit]}</Text></View>}
                             <Text style={[styles.scheduleText, { color: palette.stateText }]}>{scheduleLabel(stage)}</Text>
                         </View>
                     </View>

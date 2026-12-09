@@ -285,3 +285,16 @@ def test_default_chat_cannot_read_personal_tools_before_first_save(monkeypatch):
         assert result["error"] == "personal_data_not_confirmed"
         read.assert_not_awaited()
     asyncio.run(run())
+
+
+def test_course_title_and_schedule_only_appointment_contract():
+    from src.app.services.ai.companion.schemas import CourseGoalSummary
+
+    assert CourseGoalSummary(title="  Спокойные   вечера ").title == "Спокойные вечера"
+    for invalid in ("One", "Too many words", "09:00 Reminder"):
+        with pytest.raises(ValidationError):
+            CourseGoalSummary(title=invalid)
+    draft = plan_data(unit="event")
+    assert all(event["data"]["unit"] == "event" for event in schedule_events(draft))
+    with pytest.raises(ValidationError, match="has no dosage or inventory"):
+        plan_data(unit="event", amount=2)

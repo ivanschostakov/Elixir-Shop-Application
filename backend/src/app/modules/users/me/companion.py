@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import config
 from src.app.modules.auth.dependencies import get_current_user
 from src.app.services.ai.companion import service
-from src.app.services.ai.companion.schemas import Action, EntryData, Settings, StrictModel
+from src.app.services.ai.companion.schemas import Action, CourseGoalSummary, EntryData, Settings, StrictModel
 from src.app.services.ai.companion.food_suggestions import FoodSuggestionRead, MealSuggestionContext
 from src.app.services.ai.companion.workout_drafts import WorkoutDraftRead, WorkoutDraftRequest
 from src.app.services.ai.companion.mentor import FavoriteMealsRead, MentorDashboard, ProgressSummary, dashboard
@@ -98,11 +98,13 @@ async def bounds(db, user_id, from_date, to_date):
 
 
 @companion_router.get("/entries")
-async def entries(from_date: date, to_date: date, kind: str | None = None, user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
+async def entries(from_date: date, to_date: date, kind: str | None = None, course_checkins: bool = False, user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
     if kind is not None and kind not in {"meal", "weight", "wellbeing", "workout", "measurement", "progress_photo", "water"}:
         raise HTTPException(422, "Неизвестный тип записи")
     start, end = await bounds(db, user.id, from_date, to_date)
-    return {"entries": await serialize_entries(db, user.id, await service.entries_for(db, user.id, start, end, kind))}
+    if course_checkins:
+        await service.require_consent(db, user.id)
+    return {"entries": await serialize_entries(db, user.id, await service.entries_for(db, user.id, start, end, kind, course_checkins=course_checkins))}
 
 
 @companion_router.get("/progress-photos", response_model=ProgressPhotosRead)
@@ -141,6 +143,54 @@ async def events(from_date: date, to_date: date, user: User = Depends(native_acc
 @companion_router.get("/nutrition")
 async def nutrition(user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
     return await service.nutrition_suggestion(db, user.id)
+
+
+class CourseGoalRequest(StrictModel):
+    goal: str = Field(min_length=1, max_length=500)
+    language: Literal["ru", "en", "kz"] = "ru"
+
+
+@companion_router.post("/course-goal", response_model=CourseGoalSummary)
+async def course_goal(payload: CourseGoalRequest, request: Request, user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
+    from openai import APIError
+    from src.app.services.rate_limit import enforce_rate_limit
+    from src.integrations.ai import get_professor_client
+
+    await require_ai_data_consent(db, user.id)
+    await service.require_consent(db, user.id)
+    profile = await service.profile_for(db, user.id)
+    if not profile or not profile.enabled:
+        raise HTTPException(403, "Сопровождение отключено")
+    goal = payload.goal.strip()
+    if not goal:
+        raise HTTPException(422, "Расскажите о своей цели")
+    await enforce_rate_limit(request, scope="mentor_course_goal", limit=5, window_seconds=60, key=str(user.id))
+    await db.commit()
+    try:
+        result = await get_professor_client().summarize_course_goal(goal, payload.language, CourseGoalSummary.model_json_schema())
+        return CourseGoalSummary.model_validate(result)
+    except (APIError, TimeoutError, ValidationError, ValueError) as error:
+        raise HTTPException(503, "Наставник пока не смог сформулировать цель. Попробуйте ещё раз.") from error
+
+
+@companion_router.get("/course-catalog")
+async def course_catalog(user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+    from src.app.services.stock_visibility import get_stock_visibility_policy
+    from src.database.models import Product
+
+    if not config.MENTOR_COURSE_NOTEBOOK_SKUS:
+        return {"products": []}
+    stock = await get_stock_visibility_policy(db)
+    products = (await db.scalars(select(Product).options(selectinload(Product.variants)).where(
+        Product.sku.in_(config.MENTOR_COURSE_NOTEBOOK_SKUS),
+        Product.archived.is_(False), Product.is_visible_in_app.is_(True), Product.in_stock.is_(True),
+    ).order_by(Product.priority.desc(), Product.id))).all()
+    available = [product for product in products if any(
+        not variant.archived and stock.visible_stock(variant.stock, product) > 0 for variant in product.variants
+    )][:2]
+    return {"products": [{"id": row.id, "name": row.name, "image_url": row.image_url} for row in available]}
 
 
 async def _message(request, text, client_request_id, attachments, dialogue_protocol, user, db, *, meal_estimate=False, nutrition_help=None, workout_request=None):

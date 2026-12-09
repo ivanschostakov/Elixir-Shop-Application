@@ -4,7 +4,8 @@ import type { CompanionEntry, Workout, WorkoutPlan, Unit } from "@/services/api/
 export type MentorPage = "today" | "nutrition" | "workouts" | "course" | "progress" | "more" | "adjust" | "ask"
 export const measurementLabels = { get waist_cm() { return mt("Талия, см") }, get chest_cm() { return mt("Грудь, см") }, get hips_cm() { return mt("Бёдра, см") }, get arm_cm() { return mt("Рука, см") }, get thigh_cm() { return mt("Бедро, см") }, get body_fat_percent() { return mt("Жир, % (измеренный)") } }
 export const goalLabels = { get weight_loss() { return mt("Снижение веса") }, get weight_gain() { return mt("Набор веса") }, get maintain() { return mt("Поддержание") }, get custom() { return mt("Своя цель") }, get course() { return mt("Сопровождение курса") } }
-export function mentorUnitLabel(unit: Unit) {
+export function mentorUnitLabel(unit: Unit | "event") {
+    if (unit === "event") return mt("событие")
     const labels: Record<Unit, string> = { mg: "мг", mcg: "мкг", g: "г", ml: "мл", capsule: "капсул", tablet: "таблеток", IU: "МЕ" }
     return mt(labels[unit])
 }

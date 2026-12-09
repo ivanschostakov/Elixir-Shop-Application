@@ -515,3 +515,64 @@ def test_account_deletion_queues_companion_erasure(monkeypatch):
             resource = (await db.execute(select(AIProviderResource))).scalar_one()
             assert resource.status == "pending_delete"
     asyncio.run(run())
+
+
+def test_my_course_keeps_profile_and_schedule_and_deduplicates_checkins(monkeypatch):
+    from src.app.services.ai.companion import mobile_push
+    from src.app.services.ai.companion.schemas import CourseProgram
+
+    now = datetime(2030, 1, 7, 17, tzinfo=timezone.utc)
+    monkeypatch.setattr(service, "now_utc", lambda: now)
+
+    async def run():
+        async with database() as (db, user):
+            profile = await enable(db, user)
+            program = CourseProgram.model_validate({
+                "answers": {"goal": "More peaceful evenings", "pregnancy": "skip", "topics": ["wellbeing", "habits"]},
+                "title": "Peaceful evenings", "started_on": "2030-01-07", "week_start": "2030-01-07", "reminder_time": "20:00",
+            })
+            await act(db, user, "course_program", expected_version=profile.version, course_program=program)
+            state = await service.get_state(db, user.id)
+            assert state["profile"]["course_program"]["title"] == "Peaceful evenings"
+            assert state["profile"]["data"] == {}
+            assert (await mobile_push.candidates(db, profile, now))["course-checkin:2030-01-07"].due == now
+
+            plan = PlanData.model_validate({"name": "Existing schedule", "items": [{"name": "Appointment", "stages": [
+                {"start_date": "2030-01-07", "end_date": "2030-01-21", "unit": "event", "amount": 1, "weekdays": [0], "times": ["22:00"]},
+            ]}]})
+            await act(db, user, "plan", expected_version=profile.version, plan=plan, plan_reminders=True)
+            assert profile.settings["course_reminders"]
+            assert profile.course_program["title"] == "Peaceful evenings"
+            assert (await service.supply_for(db, user.id))["items"] == []
+
+            await act(db, user, "entry", entry=EntryData(kind="wellbeing", occurred_at=now, wellbeing=4))
+            checkin = EntryData(kind="wellbeing", occurred_at=now, wellbeing=5, course_checkin={"habit_done": False})
+            await act(db, user, "entry", entry=checkin)
+            start, end = now - timedelta(hours=1), now + timedelta(hours=1)
+            matches = await service.entries_for(db, user.id, start, end, course_checkins=True)
+            assert len(matches) == 1
+            assert matches[0].data["course_checkin"] == {"habit_done": False}
+            assert "course-checkin:2030-01-07" not in await mobile_push.candidates(db, profile, now)
+            with pytest.raises(HTTPException, match="Отметка за этот день уже есть"):
+                await act(db, user, "entry", entry=checkin)
+    asyncio.run(run())
+
+
+def test_my_course_catalog_only_returns_curated_products_with_visible_stock(monkeypatch):
+    from src.app.modules.users.me.companion import course_catalog
+    from src.database.models import CatalogSettings, Product, Variant
+
+    async def run():
+        async with database() as (db, user):
+            eligible = Product(sku="course-paper", name="Paper journal", in_stock=True)
+            unavailable = Product(sku="course-unavailable", name="Paper diary", in_stock=True)
+            hidden = Product(sku="course-hidden", name="Hidden journal", in_stock=True, is_visible_in_app=False)
+            other = Product(sku="not-curated", name="Other product", in_stock=True)
+            for product, stock in ((eligible, 5), (unavailable, 2), (hidden, 5), (other, 5)):
+                product.variants = [Variant(name="Default", stock=stock, price=100)]
+            db.add_all([eligible, unavailable, hidden, other, CatalogSettings(id=1, stock_reduction_enabled=True, stock_reduction=2)])
+            await db.flush()
+            monkeypatch.setattr(config, "MENTOR_COURSE_NOTEBOOK_SKUS", [eligible.sku, unavailable.sku, hidden.sku])
+            result = await course_catalog(user=user, db=db)
+            assert [product["id"] for product in result["products"]] == [eligible.id]
+    asyncio.run(run())

@@ -87,6 +87,7 @@ function harness(file, overrides = {}) {
         "@/components/platform/app-surface": { AppSurface: "SharedSurface", AppComposerSurface: "ComposerSurface" },
         "@/screens/chat/mentor-wellbeing": { MentorWellbeingScreen: "WellbeingScreen" },
         "@/screens/chat/mentor-training": { MentorTrainingScreen: "TrainingScreen" },
+        "@/screens/chat/mentor-course": { MentorCourseScreen: "CourseScreen" },
         "@/screens/chat/mentor-goal-celebration": { MentorGoalCelebration: "GoalCelebration" },
         "@/components/platform/app-menu": { AppMenu: "Menu" },
         "@/components/platform/app-form-layout": { AppFormLayout: "KeyboardAvoidingView" },
@@ -132,9 +133,8 @@ test("nutrition editors, placeholder tabs, retained mentor chat and settings sha
     assert.equal(find(render(), "Tabs").props.active, "workouts")
     assert.equal(find(page("workouts"), "TrainingScreen").props.controller, c)
     find(render(), "Tabs").props.onSelect("course")
-    assert.ok(nodes(page("course")).some(node => node.props.testID === "mentor-placeholder-course"))
-    assert.ok(nodes(page("course")).some(node => node.props.name === "course"))
-    assert.equal(find(page("course"), "Header").props.title, "Мой курс")
+    assert.equal(find(page("course"), "CourseScreen").props.controller, c)
+    assert.equal(find(page("course"), "CourseScreen").props.active, true)
     find(render(), "Tabs").props.onSelect("wellbeing")
     assert.ok(nodes(page("wellbeing")).some(node => node.type === "WellbeingScreen" && node.props.controller === c))
     find(page("workouts"), "TrainingScreen").props.onClose(); assert.equal(closed, 1)

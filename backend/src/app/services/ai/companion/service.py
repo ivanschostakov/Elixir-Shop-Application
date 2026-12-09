@@ -1,6 +1,6 @@
 import hashlib
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
 
@@ -130,10 +130,12 @@ async def current_plan(db: AsyncSession, user_id: int):
     return (await db.execute(select(AICompanionPlan).where(AICompanionPlan.user_id == user_id, AICompanionPlan.is_current.is_(True)).order_by(AICompanionPlan.id.desc()).limit(1))).scalar_one_or_none()
 
 
-async def entries_for(db, user_id, start, end, kind=None, limit=200):
+async def entries_for(db, user_id, start, end, kind=None, limit=200, *, course_checkins=False):
     stmt = select(AICompanionEntry).where(AICompanionEntry.user_id == user_id, AICompanionEntry.occurred_at >= start, AICompanionEntry.occurred_at < end)
     if kind:
         stmt = stmt.where(AICompanionEntry.kind == kind)
+    if course_checkins:
+        stmt = stmt.where(AICompanionEntry.kind == "wellbeing", AICompanionEntry.data["course_checkin"].as_string().is_not(None))
     return list((await db.execute(stmt.order_by(AICompanionEntry.occurred_at.desc(), AICompanionEntry.id.desc()).limit(limit))).scalars().all())
 
 
@@ -263,6 +265,8 @@ async def supply_for(db, user_id, days=30):
     done = list((await db.execute(select(AICompanionEvent).where(AICompanionEvent.plan_id == row.id, AICompanionEvent.status == "done", AICompanionEvent.occurred_at >= row.created_at))).scalars().all())
     items = []
     for index, item in enumerate(plan.items):
+        if item.stages[0].unit == "event":
+            continue
         result = {"name": item.name, "variant_id": item.variant_id, "available": False}
         if not item.package_amount:
             items.append({**result, "reason": "Уточните содержимое упаковки в плане."})
@@ -328,10 +332,15 @@ def action_fingerprint(action):
     exclude = {"consent_version": True, "adult_confirmed": True} if action.kind.startswith("dialogue_") or action.kind == "onboard" else {}
     if action.meal_estimate_request is None:
         exclude["meal_estimate_request"] = True
+    for name in ("course_program", "plan_reminders"):
+        if getattr(action, name) is None:
+            exclude[name] = True
     if action.entry:
         entry = {}
         if action.entry.stress_change is None:
             entry["stress_change"] = True
+        if action.entry.course_checkin is None:
+            entry["course_checkin"] = True
         if action.entry.workout:
             entry["workout"] = {k: True for k in ("finished_at", "effort", "reported_duration_seconds") if getattr(action.entry.workout, k) is None}
         exclude["entry"] = entry
@@ -420,7 +429,7 @@ async def apply_action(db: AsyncSession, user_id: int, action: Action, *, allow_
 
 
 async def apply_payload(db, user_id, profile, action, source_message_id=None):
-    if action.kind in {"onboard", "onboarding_details", "profile", "settings", "plan", "plan_status", "nutrition", "workout_plan"}:
+    if action.kind in {"onboard", "onboarding_details", "profile", "settings", "plan", "plan_status", "nutrition", "workout_plan", "course_program"}:
         require_version(profile.version, action.expected_version)
     if action.kind == "onboard":
         if action.onboarding is None:
@@ -509,12 +518,22 @@ async def apply_payload(db, user_id, profile, action, source_message_id=None):
             raise HTTPException(422, "Нет настроек")
         await cancel_reminders(db, user_id)
         profile.settings = settings_data(action.settings, profile)
+    elif action.kind == "course_program":
+        if action.course_program is None:
+            raise HTTPException(422, "Нет данных программы")
+        zone = timezone_info(Settings.model_validate(profile.settings).timezone)
+        today = now_utc().astimezone(zone).date()
+        if action.course_program.week_start and action.course_program.week_start > today:
+            raise HTTPException(422, "Дата начала программы ещё не наступила")
+        profile.course_program = action.course_program.model_dump(mode="json")
     elif action.kind == "plan":
         if action.plan is None:
             raise HTTPException(422, "Нет плана")
         previous = await current_plan(db, user_id)
         plan = await prepare_plan(db, action.plan, previous)
         events = schedule_events(plan)
+        if action.plan_reminders is not None:
+            profile.settings = {**profile.settings, "course_reminders": action.plan_reminders}
         if previous:
             previous.is_current = False
             await db.execute(update(AICompanionEvent).where(AICompanionEvent.plan_id == previous.id, AICompanionEvent.status == "pending", AICompanionEvent.scheduled_at >= now_utc()).values(status="cancelled"))
@@ -565,6 +584,23 @@ async def apply_payload(db, user_id, profile, action, source_message_id=None):
             await validate_photo_attachments(db, user_id, action.entry.food_photo_attachment_ids)
         if row and row.kind == "wellbeing" and "stress_change" not in action.entry.model_fields_set:
             action.entry.stress_change = row.data.get("stress_change")
+        if row and row.data.get("course_checkin") is not None and "course_checkin" not in action.entry.model_fields_set:
+            from .schemas import CourseCheckin
+            action.entry.course_checkin = CourseCheckin.model_validate(row.data["course_checkin"])
+        if action.entry.course_checkin is not None:
+            zone = timezone_info(Settings.model_validate(profile.settings).timezone)
+            day = action.entry.occurred_at.astimezone(zone).date()
+            start = datetime.combine(day, time.min, zone).astimezone(timezone.utc)
+            end = datetime.combine(day + timedelta(days=1), time.min, zone).astimezone(timezone.utc)
+            duplicate = select(AICompanionEntry.id).where(
+                AICompanionEntry.user_id == user_id, AICompanionEntry.kind == "wellbeing",
+                AICompanionEntry.occurred_at >= start, AICompanionEntry.occurred_at < end,
+                AICompanionEntry.data["course_checkin"].as_string().is_not(None),
+            )
+            if row:
+                duplicate = duplicate.where(AICompanionEntry.id != row.id)
+            if await db.scalar(duplicate.limit(1)) is not None:
+                raise HTTPException(409, "Отметка за этот день уже есть. Откройте её для редактирования.")
         if action.entry.workout:
             prior = row.data["workout"] if row else {}
             for field in ("effort", "reported_duration_seconds"):

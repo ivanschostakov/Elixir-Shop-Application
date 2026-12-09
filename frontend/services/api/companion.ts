@@ -3,6 +3,12 @@ import { aiChatEndpoint } from "@/services/api/ai-chat.constants"
 import type { AIAttachmentRead } from "@/services/api/ai-chat.types"
 
 export type Numeric = number | string
+export type CourseAnswer = "yes" | "no" | "skip"
+export type CourseTopic = "wellbeing" | "sleep" | "habits"
+export type CourseRhythm = "morning" | "evening" | "none"
+export type CourseAnswers = { goal: string; obstacle: string; pregnancy: CourseAnswer; breastfeeding: CourseAnswer; restrictions: CourseAnswer; rhythm: CourseRhythm; topics: CourseTopic[] }
+export type CourseProgram = { answers: CourseAnswers; title: string; started_on: string | null; week_start: string | null; reminder_time: string | null; simple: boolean }
+export type CourseCatalogProduct = { id: number; name: string; image_url: string }
 export type Nutrition = { kcal: Numeric; protein: Numeric; fat: Numeric; carbs: Numeric }
 export type ProfileData = {
     goal?: "weight_loss" | "weight_gain" | "custom" | "maintain" | "course"; custom_goal?: string; workout_plan?: WorkoutPlan | null; age?: number | null; sex?: "male" | "female" | null
@@ -27,7 +33,7 @@ export type CompanionSettings = {
 export type MealType = "breakfast" | "lunch" | "dinner" | "extra"
 export type MealHabits = Record<Exclude<MealType, "extra">, { time: string | null; days: number }>
 export type Unit = "mg" | "mcg" | "g" | "ml" | "capsule" | "tablet" | "IU"
-export type Stage = { start_date: string; end_date: string; amount: Numeric; unit: Unit; interval_days: number; weekdays: number[]; times: string[] }
+export type Stage = { start_date: string; end_date: string; amount: Numeric; unit: Unit | "event"; interval_days: number; weekdays: number[]; times: string[] }
 export type CourseItem = {
     name: string; variant_id?: number | null; stages: Stage[]; package_amount?: Numeric | null
     package_unit?: Unit | null; home_amount: Numeric | null; package_source_name?: string | null
@@ -42,6 +48,7 @@ export type EntryData = {
     nutrition?: Nutrition | null; weight_kg?: Numeric | null; wellbeing?: number | null; appetite?: number | null
     energy?: number | null; sleep_hours?: Numeric | null; mood?: number | null; stress?: number | null; sleep_quality?: number | null
     note?: string; estimated?: boolean; assumptions?: string
+    course_checkin?: { habit_done?: boolean | null } | null
     workout?: Workout | null; measurement?: Measurement | null; favorite?: boolean
     meal_type?: MealType | null; meal_key?: string | null; water_ml?: number | null; food_photo_attachment_ids?: number[]
     photo_attachment_ids?: number[]
@@ -49,7 +56,7 @@ export type EntryData = {
 export type Proposal = { kind: "profile" | "plan" | "entry" | "nutrition"; summary: string; profile?: ProfileData | null; plan?: PlanData | null; entry?: EntryData | null; nutrition?: Nutrition | null }
 export type CompanionCard = { id: string; kind: Proposal["kind"]; summary: string; proposal: Proposal; state: "pending" | "confirmed" | "cancelled"; action_token: string | null; profile_version: number }
 export type CompanionEntry = { updated_at?: string; id: number; version: number; kind: EntryData["kind"]; occurred_at: string; data: EntryData; photo_attachments?: AIAttachmentRead[]; unavailable_photo_attachment_ids?: number[] }
-export type CompanionEvent = { id: number; version: number; scheduled_at: string; status: "pending" | "done" | "skipped"; data: { name: string; amount: Numeric; unit: Unit } }
+export type CompanionEvent = { id: number; plan_id?: number; version: number; scheduled_at: string; status: "pending" | "done" | "skipped"; data: { name: string; amount: Numeric; unit: Unit | "event" } }
 export type ProgressTotals = { workouts: { sessions: number; completed: number; in_progress: number; completed_sets: number; reps: number; volume_kg: Numeric; duration_seconds: number }; measurements: { count: number; latest: Measurement; change: Measurement }; wellbeing: { entries: number; average_score: Numeric | null; average_energy?: Numeric | null; energy_measurements?: number } }
 export type Summary = { water_ml?: number; nutrition: Nutrition; meals_logged: number; days_with_meals: number; weight_measurements: number; weight_change_kg: string | null; events: { done: number; skipped: number; pending: number }; coverage_note: string } & Partial<ProgressTotals>
 export type CompanionState = {
@@ -58,7 +65,7 @@ export type CompanionState = {
     mentor?: MentorDashboard | null
     dialogue_protocol?: 1 | 2
     available: boolean; consent_version: string; consent_required?: boolean
-    profile?: { id: number; enabled: boolean; version: number; data: ProfileData; settings: CompanionSettings } | null
+    profile?: { id: number; enabled: boolean; version: number; data: ProfileData; settings: CompanionSettings; course_program?: CourseProgram | null } | null
     plan?: { id: number; version: number; status: string; data: PlanData } | null
     events?: CompanionEvent[]; entries?: CompanionEntry[]; today?: Summary
 }
@@ -72,10 +79,11 @@ export type MentorDashboard = {
 export type CompanionAction = {
     meal_estimate_request?: string
     record_now?: boolean
-    request_key?: string; kind: "enable" | "disable" | "onboard" | "onboarding_details" | "profile" | "settings" | "plan" | "plan_status" | "entry" | "delete_entry" | "event" | "confirm" | "cancel" | "nutrition" | "dialogue_confirm" | "dialogue_cancel" | "dialogue_edit" | "dialogue_undo" | "workout_plan"
+    request_key?: string; kind: "enable" | "disable" | "onboard" | "onboarding_details" | "profile" | "settings" | "plan" | "plan_status" | "entry" | "delete_entry" | "event" | "confirm" | "cancel" | "nutrition" | "dialogue_confirm" | "dialogue_cancel" | "dialogue_edit" | "dialogue_undo" | "workout_plan" | "course_program"
     onboarding?: { goal: "weight_loss" | "weight_gain" | "maintain" | "custom"; custom_goal: string; age: number; sex: "male" | "female"; height_cm: Numeric; current_weight_kg: Numeric; target_weight_kg: Numeric; activity: "low" | "light" | "moderate" | "high" }
     onboarding_details?: { next_step: number; lifestyle?: string; preferences?: string; restrictions?: string; training_experience?: string; training_conditions?: string }
     workout_plan?: WorkoutPlan | null
+    course_program?: CourseProgram; plan_reminders?: boolean
     expected_version?: number; resource_id?: number; profile?: ProfileData; settings?: CompanionSettings; plan?: PlanData
     entry?: EntryData; nutrition?: Nutrition; nutrition_rule_version?: string; status?: string; message_id?: number; action_id?: string; action_token?: string
     consent_version?: string; adult_confirmed?: boolean
@@ -109,11 +117,15 @@ export async function getCompanionAvailability(): Promise<CompanionState> {
     }
 }
 export const getCompanion = () => apiGet<CompanionState>(endpoint, undefined, proof)
+export const summarizeCourseGoal = (goal: string, language: "ru" | "en" | "kz") =>
+    apiPost<{ title: string }, { goal: string; language: typeof language }>(`${endpoint}/course-goal`, { goal, language }, proof)
+export const getCourseCatalog = () => apiGet<{ products: CourseCatalogProduct[] }>(`${endpoint}/course-catalog`, undefined, proof)
 export const syncCompanionTimezone = () => apiPost<{ ok: boolean }, Record<string, never>>(`${endpoint}/timezone`, {}, proof)
 export const actCompanion = (payload: CompanionAction) => apiPost<{ state: CompanionState }, CompanionAction>(`${endpoint}/actions`, { ...payload, request_key: payload.request_key ?? requestKey() }, proof)
 export const eraseCompanion = () => apiDelete(`${endpoint}?confirm=true`, proof)
 export const getCompanionSummary = (from: string, to: string) => apiGet<Summary>(`${endpoint}/summary`, { from_date: from, to_date: to }, proof)
-export const getCompanionEntries = (from: string, to: string, kind?: EntryData["kind"]) => apiGet<{ entries: CompanionEntry[] }>(`${endpoint}/entries`, { from_date: from, to_date: to, ...(kind ? { kind } : {}) }, proof)
+export const getCompanionEntries = (from: string, to: string, kind?: EntryData["kind"], courseCheckins = false) =>
+    apiGet<{ entries: CompanionEntry[] }>(`${endpoint}/entries`, { from_date: from, to_date: to, ...(kind ? { kind } : {}), ...(courseCheckins ? { course_checkins: true } : {}) }, proof)
 export const getCompanionProgressPhotos = (from: string, to: string) => apiGet<{ entries: CompanionEntry[]; limit: number; may_have_more: boolean }>(`${endpoint}/progress-photos`, { from_date: from, to_date: to }, proof)
 export const getCompanionFavoriteMeals = () => apiGet<{ entries: CompanionEntry[]; limit: number; may_have_more: boolean }>(`${endpoint}/favorite-meals`, undefined, proof)
 export const getCompanionEvents = (from: string, to: string) => apiGet<{ events: CompanionEvent[] }>(`${endpoint}/events`, { from_date: from, to_date: to }, proof)

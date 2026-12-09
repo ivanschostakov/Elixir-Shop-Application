@@ -24,7 +24,7 @@ export function MentorNotificationSetting({ controller: c }: { controller: Retur
     const profile = c.state?.profile
     if (!profile) return null
     const settings = profile.settings
-    const configured = hasReminderSchedule(settings)
+    const configured = hasReminderSchedule(settings) || !!profile.course_program?.reminder_time
     const enabled = configured && !settings.notifications_paused
     const change = async (value: boolean) => {
         if (locked.current || c.busy || value === enabled) return

@@ -19,6 +19,7 @@ class AICompanionProfile(Base, IdPkMixin, TimestampMixin):
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     data: Mapped[dict[str, Any]] = mapped_column(Json, default=dict, nullable=False)
     settings: Mapped[dict[str, Any]] = mapped_column(Json, default=dict, nullable=False)
+    course_program: Mapped[dict[str, Any] | None] = mapped_column(Json)
     target_history: Mapped[list] = mapped_column(Json, default=list, nullable=False)
 
 

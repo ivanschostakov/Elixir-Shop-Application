@@ -239,8 +239,8 @@ function ChatScreenContent({ mentor }: { mentor?: EmbeddedMentor } = {}) {
     }, [chatModeRequestedByRoute, mentorChat])
 
     useEffect(() => {
-        if (routeParams.companion !== "1") return
-        Keyboard.dismiss(); setMentorInitialTab("chat"); setMentorVisited(true); setMentorOpen(true)
+        if (routeParams.companion !== "1" && routeParams.companion !== "course") return
+        Keyboard.dismiss(); setMentorInitialTab(routeParams.companion === "course" ? "course" : "chat"); setMentorVisited(true); setMentorOpen(true)
     }, [routeParams.companion])
 
     useEffect(() => {
