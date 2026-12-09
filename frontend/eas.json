@@ -15,6 +15,16 @@
       "environment": "production",
       "distribution": "internal"
     },
+    "apk": {
+      "extends": "internal",
+      "autoIncrement": true,
+      "env": {
+        "SHARP_IGNORE_GLOBAL_LIBVIPS": "1"
+      },
+      "android": {
+        "buildType": "apk"
+      }
+    },
     "testing": {
       "environment": "production",
       "env": {
