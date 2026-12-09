@@ -1,16 +1,23 @@
 """Local holds cover the gap until the same reservation reaches MoySklad."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import logging
 import httpx
 from sqlalchemy import select, or_
 from fastapi import HTTPException
 from src.database.models import Variant, Order
+from src.integrations.moysklad.client.rate_limit import AUTH_PAUSE_SECONDS, MoySkladAccessBlocked
+from src.integrations.moysklad.client.utils import moysklad_retry_after_seconds
 from src.integrations.moysklad.settlement_checkout import entity_id
 from .payment_attempt import PaymentDocuments, settlement_pending
 from .checkout_lifecycle import WINDOW
 
 log = logging.getLogger(__name__)
+
+
+class _ReservationReviewRequired(HTTPException):
+    def __init__(self, detail):
+        super().__init__(409, detail)
 
 
 async def _locked_variants(db, quantities):
@@ -110,22 +117,24 @@ async def release_local_reservation(db, order):
     hold = (order.checkout_snapshot or {}).get("stock_reservation") or {}
     if hold.get("status") not in {"held", "exported"} or order.is_paid or order.is_shipped: return
     if hold.get("remote_export_attempted") and not order.moysklad_customerorder_id:
-        raise HTTPException(409, "Результат экспорта требует сверки МойСклада перед снятием резерва")
+        raise _ReservationReviewRequired("Результат экспорта требует сверки МойСклада перед снятием резерва")
     exported = hold["status"] == "exported" or bool(order.moysklad_customerorder_id)
     if exported:
         from src.integrations.moysklad.client import get_moysklad_client
         client = get_moysklad_client()
         remote = await client.get_customer_order(order.moysklad_customerorder_id, expand=True)
-        if not remote or remote.get("shippedSum", 0) > 0 or remote.get("payedSum", 0) > 0:
-            raise HTTPException(409, "Отгрузка требует ручной сверки резерва")
+        if not remote:
+            raise _ReservationReviewRequired("Заказ не найден в МойСкладе. Сверьте резерв вручную.")
+        if remote.get("shippedSum", 0) > 0 or remote.get("payedSum", 0) > 0:
+            raise _ReservationReviewRequired("В МойСкладе зафиксирована оплата или отгрузка. Сверьте резерв вручную.")
         for ref in remote.get("invoicesOut") or []:
             from src.integrations.moysklad.settlement_checkout import entity_id
             invoice = await client.get_invoiceout(entity_id(ref))
             if not invoice or invoice.get("payedSum", 0) > 0:
-                raise HTTPException(409, "Оплата требует ручной сверки резерва")
+                raise _ReservationReviewRequired("Оплата требует ручной сверки резерва")
         positions = remote.get("positions", {}).get("rows", [])
         if len(positions) != remote.get("positions", {}).get("meta", {}).get("size", len(positions)):
-            raise HTTPException(409, "Невозможно полностью сверить резерв")
+            raise _ReservationReviewRequired("Невозможно полностью сверить резерв")
         for position in positions:
             if position.get("reserve", 0):
                 await client._update_entity(f"customerorder/{order.moysklad_customerorder_id}/positions",
@@ -146,12 +155,18 @@ async def release_local_reservation(db, order):
 
 async def expire_local_reservations():
     from src.database import SessionLocal
+    from src.app.services.admin.alerts import raise_admin_alert
+
+    now = datetime.now(timezone.utc)
+    stock = Order.checkout_snapshot["stock_reservation"]
     async with SessionLocal() as db:
         ids = list((await db.execute(select(Order.id).where(Order.is_paid.is_(False),
             Order.is_shipped.is_(False), Order.payment_status.not_in(["paid", "refunded"]),
             or_(Order.checkout_snapshot["sbp_retries"].astext.is_(None), Order.is_canceled.is_(True)),
-            Order.checkout_snapshot["stock_reservation"]["status"].astext.in_(["held", "exported"]),
-            or_(Order.is_canceled.is_(True), Order.checkout_snapshot["stock_reservation"]["expires_at"].astext <= datetime.now(timezone.utc).isoformat()),
+            stock["status"].astext.in_(["held", "exported"]),
+            stock["release_review_reason"].astext.is_(None),
+            or_(stock["release_retry_at"].astext.is_(None), stock["release_retry_at"].astext <= now.isoformat()),
+            or_(Order.is_canceled.is_(True), stock["expires_at"].astext <= now.isoformat()),
             or_(Order.payment_invoice_id.is_(None), Order.payment_status.in_(["canceled", "error"])),
             # A lost provider reply is not proof that no payable invoice exists.
             or_(Order.payment_provider.is_distinct_from("intellectmoney"), Order.payment_invoice_id.is_not(None),
@@ -166,10 +181,11 @@ async def expire_local_reservations():
             if order is None or ((order.checkout_snapshot or {}).get("sbp_retries") and not order.is_canceled):
                 continue
             hold = (order.checkout_snapshot or {}).get("stock_reservation") or {}
-            if hold.get("status") not in {"held", "exported"}:
+            if hold.get("status") not in {"held", "exported"} or hold.get("release_review_reason"):
                 continue
             now = datetime.now(timezone.utc)
-            hold = order.checkout_snapshot["stock_reservation"]
+            if hold.get("release_retry_at", "") > now.isoformat():
+                continue
             if order.is_canceled or datetime.fromisoformat(hold["expires_at"]) <= now:
                 if (order.payment_provider == "intellectmoney" and not order.payment_invoice_id
                         and order.payment_status in {"created", "error"}):
@@ -187,6 +203,25 @@ async def expire_local_reservations():
                     order.payment_status = "canceled"
                     from .payment_effects import queue_payment_effects
                     await queue_payment_effects(db, order)
+                    await db.commit()
+                except _ReservationReviewRequired as exc:
+                    order.checkout_snapshot = {**order.checkout_snapshot, "stock_reservation": {
+                        **hold, "release_review_reason": exc.detail}}
+                    await raise_admin_alert(db, severity="error", source="moysklad", code="stock_reservation_review",
+                        title_ru="Сверить резерв в МойСкладе", title_en="Review MoySklad stock reservation",
+                        message=exc.detail, fingerprint=f"stock-reservation-review:{order_id}", entity_type="order",
+                        entity_id=order_id, path=f"/sales/orders/{order_id}")
+                    await db.commit()
+                except httpx.HTTPStatusError as exc:
+                    auth_rejected = exc.response.status_code == 401 or isinstance(exc, MoySkladAccessBlocked)
+                    if not auth_rejected and exc.response.status_code != 429:
+                        await db.rollback()
+                        log.exception("Stock reservation release deferred order_id=%s", order_id)
+                        continue
+                    delay = (AUTH_PAUSE_SECONDS if auth_rejected else
+                             moysklad_retry_after_seconds(exc.response, default=30))
+                    order.checkout_snapshot = {**order.checkout_snapshot, "stock_reservation": {
+                        **hold, "release_retry_at": (datetime.now(timezone.utc) + timedelta(seconds=delay)).isoformat()}}
                     await db.commit()
                 except Exception:
                     await db.rollback()

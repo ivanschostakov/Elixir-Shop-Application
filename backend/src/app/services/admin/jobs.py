@@ -20,6 +20,7 @@ from src.app.services.cache import get_cache_service
 from src.app.services.orders.invoice_preparation import InvoicePreparationPending, RobotGracePending
 from src.app.services.orders import checkout_lifecycle as lifecycle
 from src.app.services.orders import checkout_deadline, manager_payment_reconciliation, manual_review
+from src.app.services.orders.manager_delivery import ManagerDeliveryConflict
 from src.app.services.admin.exports import generate_admin_export
 from src.app.services.admin.campaigns import execute_push_campaign, mark_push_campaign_failed
 from src.app.services.admin.alerts import raise_admin_alert, resolve_admin_alert
@@ -33,7 +34,7 @@ from src.database.models.orders.history import ORDER_STATUS_CODE_VALUES, get_ord
 from src.integrations.amocrm import get_amocrm_client
 from src.integrations.moysklad import sync_moysklad_product_catalog
 from src.integrations.moysklad.order_sync import sync_order_to_moysklad
-from src.integrations.moysklad.client.rate_limit import MoySkladRateLimited
+from src.integrations.moysklad.client.rate_limit import MoySkladAccessBlocked, MoySkladRateLimited
 from src.integrations.moysklad.client.utils import moysklad_retry_after_seconds
 
 log = logging.getLogger(__name__)
@@ -77,6 +78,8 @@ def retry_delay_seconds(attempts: int) -> int:
 
 
 def is_retryable_error(error: Exception) -> bool:
+    if isinstance(error, MoySkladAccessBlocked) or isinstance(error.__cause__, MoySkladAccessBlocked):
+        return True  # The transport blocks all network traffic until access is restored.
     if isinstance(error, httpx.HTTPStatusError):
         return error.response.status_code == 429 or error.response.status_code >= 500
     if not isinstance(error, HTTPException):
@@ -94,6 +97,8 @@ def retry_delay_for_error(error: Exception, attempts: int) -> int:
         return max(delay, error.delay)
     if isinstance(error, HTTPException) and isinstance(error.__cause__, httpx.HTTPStatusError):
         error = error.__cause__
+    if isinstance(error, MoySkladAccessBlocked):
+        return 300
     if isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 429:
         delay = math.ceil(moysklad_retry_after_seconds(error.response, default=max(delay, 60)))
     return delay
@@ -582,9 +587,14 @@ async def execute_integration_run(run_id: int) -> None:
             run.error = _error_text(error)
             run.heartbeat_at = datetime.now(timezone.utc)
             watch = run.provider == "app" and run.operation in SQL_CHECKOUT_OPERATIONS
-            deliver_only = watch or lifecycle.awaiting_manager(run)
-            if deliver_only or (is_retryable_error(error) and lifecycle.can_attempt(run, run.heartbeat_at)):
+            deliver_only = (watch and run.operation == checkout_deadline.WATCH) or lifecycle.awaiting_manager(run)
+            until_recovered = deliver_only and not isinstance(error, ManagerDeliveryConflict)
+            if until_recovered or (is_retryable_error(error) and lifecycle.can_attempt(run, run.heartbeat_at)):
                 retry_delay = min(30, 5 * run.attempts) if deliver_only else retry_delay_for_error(error, run.attempts)
+                cause = error.__cause__ or error
+                if deliver_only and (isinstance(cause, MoySkladAccessBlocked) or (
+                        isinstance(cause, httpx.HTTPStatusError) and cause.response.status_code == 429)):
+                    retry_delay = max(retry_delay, retry_delay_for_error(error, run.attempts))
                 run.status = "retrying"
                 run.next_attempt_at = run.heartbeat_at + timedelta(seconds=retry_delay)
                 if deliver_only:

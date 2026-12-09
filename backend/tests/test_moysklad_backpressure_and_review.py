@@ -22,7 +22,7 @@ from src.app.services.orders import payment_attempt, payments, settlement_paymen
 from src.app.services.referrals import registration
 from src.database.models import AdminAlert
 from src.integrations.moysklad.client import MoySkladClient
-from src.integrations.moysklad.client.rate_limit import MoySkladRateLimited, PacedMoySkladClient
+from src.integrations.moysklad.client.rate_limit import MoySkladAccessBlocked, MoySkladRateLimited, PacedMoySkladClient
 from src.integrations.moysklad.identity import CounterpartyReviewRequired
 from src.integrations.moysklad.order_sync.service import _mark_remote_export
 
@@ -50,12 +50,41 @@ async def test_writes_not_replayed_and_other_routes_respect_pause(method):
         assert calls == [method]
 
 
-async def test_get_retries_only_once_then_defers():
+async def test_get_does_not_retry_and_zero_provider_delay_gets_a_pause():
     remote = AsyncMock(side_effect=lambda request: httpx.Response(429, headers={"Retry-After": "0"}))
     async with PacedMoySkladClient(credential="stub", transport=httpx.MockTransport(remote)) as client:
-        with pytest.raises(MoySkladRateLimited):
-            await client.get("https://example.test/currency")
-    assert remote.await_count == 2
+        for _ in range(2):
+            with pytest.raises(MoySkladRateLimited) as err:
+                await client.get("https://example.test/currency")
+            assert int(err.value.response.headers["Retry-After"]) >= 59
+    remote.assert_awaited_once()
+
+
+async def test_only_1061_latches_access_block():
+    remote = AsyncMock(side_effect=[httpx.Response(403, json={"errors": [{"code": 123}]}),
+        httpx.Response(403, json={"errors": [{"code": "1061"}]}), httpx.Response(200)])
+    async with PacedMoySkladClient(credential="stub", base_url="https://example.test",
+                                   transport=httpx.MockTransport(remote)) as client:
+        assert (await client.get("/restricted")).status_code == 403
+        for _ in range(2):
+            with pytest.raises(MoySkladAccessBlocked, match="403/1061"):
+                await client.get("/blocked")
+        assert remote.await_count == 2
+
+
+async def test_configured_redis_failure_never_sends_uncoordinated_requests(monkeypatch):
+    from redis.exceptions import ConnectionError
+
+    remote = AsyncMock()
+    async with PacedMoySkladClient(credential="stub", redis_url="redis://example.invalid",
+                                   transport=httpx.MockTransport(remote)) as client:
+        check = AsyncMock(side_effect=ConnectionError("unavailable"))
+        monkeypatch.setattr(client._redis, "eval", check)
+        for _ in range(2):
+            with pytest.raises(MoySkladRateLimited):
+                await client.get("https://example.test/currency")
+        check.assert_awaited_once()
+        remote.assert_not_awaited()
 
 
 async def test_parallel_requests_are_spaced_without_redis():
@@ -91,8 +120,51 @@ async def test_shared_redis_pacing_cooldown_and_recovery():
             await api.get("/deferred")
         await other.get("/independent")
         assert [path for path, _ in calls[2:]] == ["/busy", "/independent"]
-        await asyncio.sleep(0.8)
+        await asyncio.sleep(1.05)
         assert (await api.get("/resumed")).status_code == 200
+
+
+async def test_shared_1061_blocks_new_processes_until_manually_cleared():
+    sock = os.environ.get("MOYSKLAD_TEST_REDIS_SOCKET")
+    if not sock:
+        pytest.skip("Set MOYSKLAD_TEST_REDIS_SOCKET to a private local Redis test socket")
+    remote = AsyncMock(side_effect=[httpx.Response(403, json={"errors": [{"code": 1061}]}),
+                                     httpx.Response(200), httpx.Response(200)])
+    credential = str(uuid4())
+
+    def process(token):
+        return PacedMoySkladClient(credential=token, redis_url=f"unix://{sock}", base_url="https://example.test",
+                                   transport=httpx.MockTransport(remote))
+
+    async with process(credential) as worker:
+        with pytest.raises(MoySkladAccessBlocked):
+            await worker.get("/blocked-by-provider")
+        block_key = worker._key + ":blocked"
+    async with process(credential) as api, process(str(uuid4())) as other, Redis(unix_socket_path=sock) as redis:
+        assert await redis.pttl(block_key) == -1
+        with pytest.raises(MoySkladAccessBlocked):
+            await api.post("/blocked-locally")
+        assert (await other.get("/independent")).status_code == 200
+        assert await redis.delete(block_key) == 1
+        assert (await api.get("/restored")).status_code == 200
+    assert [call.args[0].url.path for call in remote.await_args_list] == [
+        "/blocked-by-provider", "/independent", "/restored"]
+
+
+async def test_shared_401_pauses_without_latching_access_block():
+    sock = os.environ.get("MOYSKLAD_TEST_REDIS_SOCKET")
+    if not sock:
+        pytest.skip("Set MOYSKLAD_TEST_REDIS_SOCKET to a private local Redis test socket")
+    remote = AsyncMock(return_value=httpx.Response(401))
+    key = str(uuid4())
+    opts = dict(credential=key, redis_url=f"unix://{sock}", base_url="https://example.test",
+                transport=httpx.MockTransport(remote))
+    async with PacedMoySkladClient(**opts) as worker, PacedMoySkladClient(**opts) as api:
+        assert (await worker.get("/denied")).status_code == 401
+        with pytest.raises(MoySkladRateLimited) as err:
+            await api.get("/deferred")
+        assert int(err.value.response.headers["Retry-After"]) >= 299
+    remote.assert_awaited_once()
 
 
 async def test_payment_cooldown_is_shared_scoped_and_expires(monkeypatch):

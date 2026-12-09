@@ -218,11 +218,11 @@ async def test_conflicting_sbp_invoice_blocks_the_gateway(monkeypatch):
     gateway.assert_not_awaited()
 
 
-@pytest.mark.parametrize("headers,repeat", [
-    ({"X-Lognex-Retry-After": "750"}, True),
-    ({"Retry-After": "60", "X-Lognex-Retry-After": "750"}, False),
+@pytest.mark.parametrize("headers,delay", [
+    ({"X-Lognex-Retry-After": "750"}, 1),
+    ({"Retry-After": "60", "X-Lognex-Retry-After": "750"}, 60),
 ])
-async def test_moysklad_order_lookup_respects_rate_limit_without_creating_documents(monkeypatch, headers, repeat):
+async def test_moysklad_order_lookup_respects_rate_limit_without_creating_documents(monkeypatch, headers, delay):
     client = MoySkladClient(token="test")
     row = {"id": str(OID), "externalCode": "app_order:22"}
     from time import monotonic
@@ -234,13 +234,10 @@ async def test_moysklad_order_lookup_respects_rate_limit_without_creating_docume
     async with PacedMoySkladClient(credential="test", base_url="https://example.test",
             transport=httpx.MockTransport(remote)) as http:
         monkeypatch.setattr(client, "client", AsyncMock(return_value=http))
-        if repeat:
-            assert await client._find_entity_by_external_code("customerorder", "app_order:22") == row
-            assert len(calls) == 2 and calls[1] - calls[0] >= 0.74
-        else:
-            with pytest.raises(httpx.HTTPStatusError):
-                await client._find_entity_by_external_code("customerorder", "app_order:22")
-            assert len(calls) == 1
+        with pytest.raises(httpx.HTTPStatusError) as err:
+            await client._find_entity_by_external_code("customerorder", "app_order:22")
+        assert err.value.response.headers["Retry-After"] == str(delay)
+        assert len(calls) == 1
 
 
 async def test_rate_limit_on_invoice_validation_keeps_payment_in_preparation(monkeypatch):

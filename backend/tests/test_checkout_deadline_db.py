@@ -1,8 +1,10 @@
 """Elapsed server time, not worker attempts, owns the QR/manager decision."""
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
+import httpx
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -10,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from src.app.services.admin import jobs
 from src.app.services.orders import automatic_checkout as auto, checkout_deadline as deadline, checkout_lifecycle, manager_delivery
+from src.app.services.orders import manual_review, stock_reservations
 from src.database import SessionLocal
 from src.database.crud import get_order_by_id
 from src.database.models import AdminAlert, IntegrationRun, Order
@@ -31,6 +34,7 @@ def cutoff(oid):
 def manager(monkeypatch):
     ack = AsyncMock()
     monkeypatch.setattr(manager_delivery, "_ack_existing", ack)
+    monkeypatch.setattr(manager_delivery, "_read_existing", AsyncMock())
     async def verify(order):
         return bool(order.moysklad_customerorder_id)
     monkeypatch.setattr(manager_delivery, "_verify_order_only", verify)
@@ -75,6 +79,75 @@ def test_manager_delivery_waits_for_amgroup_routing(client, monkeypatch):
     lead["_embedded"] = {"tags": [{"name": manager_delivery.TAGS["order_reconciliation"]}]}
     client.portal.call(manager_delivery._ack_existing, order, "order_reconciliation")
     update.assert_not_awaited()
+
+
+@pytest.mark.parametrize("lead", [None, {"id": 123, "status_id": 142}])
+def test_closed_crm_deal_finishes_handoff_without_contacting_moysklad(client, checkout, monkeypatch, lead):
+    oid, _ = checkout.submit()
+    verify = AsyncMock()
+    read = AsyncMock(return_value=lead)
+    monkeypatch.setattr(manager_delivery, "_verify_order_only", verify)
+    monkeypatch.setattr(manager_delivery.crm.amocrm_client, "get_lead", read, raising=False)
+    with Session(sync_engine) as db:
+        order = db.get(Order, oid)
+        order.amocrm_lead_id = 123
+        order.payment_provider, order.payment_status, order.payment_invoice_id = "intellectmoney", "error", None
+        job = IntegrationRun(provider="app", operation=manual_review.PAYMENT, target_type="order",
+            target_id=str(oid), idempotency_key=f"test:closed-crm:{oid}", status="queued", max_attempts=24,
+            next_attempt_at=datetime.now(timezone.utc))
+        db.add(job)
+        db.commit()
+        rid = job.id
+    for _ in range(2):
+        client.portal.call(jobs.execute_integration_run, rid)
+    read.assert_awaited_once_with(123)
+    verify.assert_not_awaited()
+    saved = _get_order(oid)
+    assert not saved.is_paid and not saved.is_canceled and saved.payment_invoice_id is None
+    assert not manager_delivery.accepted(saved)
+    with Session(sync_engine) as db:
+        job = db.get(IntegrationRun, rid)
+        assert job.status == "error" and job.attempts == 1 and job.next_attempt_at is None
+        assert "CRM deal no longer open" in job.error
+        assert db.scalar(select(AdminAlert.id).where(AdminAlert.fingerprint == jobs._failure_fingerprint(job)))
+
+
+@pytest.mark.parametrize("remote", [None, {"payedSum": 400}, {"shippedSum": 400}, 401])
+def test_expired_remote_reservation_stops_or_defers_without_a_write(client, checkout, monkeypatch, remote):
+    oid, _ = checkout.submit()
+    order_ms_id = uuid4()
+    read, write = AsyncMock(return_value=remote), AsyncMock()
+    if remote == 401:
+        request = httpx.Request("GET", "https://example.test/order")
+        read.side_effect = httpx.HTTPStatusError("unauthorized", request=request,
+                                              response=httpx.Response(401, request=request))
+    monkeypatch.setattr("src.integrations.moysklad.client.get_moysklad_client",
+                        lambda: SimpleNamespace(get_customer_order=read, _update_entity=write))
+    with Session(sync_engine) as db:
+        order = db.get(Order, oid)
+        order.payment_method, order.payment_status = "sbp", "error"
+        order.moysklad_customerorder_id = order_ms_id
+        hold = {**order.checkout_snapshot["stock_reservation"], "status": "exported",
+                "expires_at": (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()}
+        order.checkout_snapshot = {**order.checkout_snapshot, "stock_reservation": hold}
+        db.commit()
+    for _ in range(2):
+        client.portal.call(stock_reservations.expire_local_reservations)
+    read.assert_any_await(order_ms_id, expand=True)
+    assert sum(call.args == (order_ms_id,) for call in read.await_args_list) == 1
+    write.assert_not_awaited()
+    saved = _get_order(oid)
+    assert not saved.is_paid and not saved.is_canceled and saved.payment_status == "error"
+    stock = saved.checkout_snapshot["stock_reservation"]
+    assert stock["status"] == "exported"
+    with Session(sync_engine) as db:
+        alert = db.scalar(select(AdminAlert).where(AdminAlert.fingerprint == f"stock-reservation-review:{oid}"))
+        if remote == 401:
+            assert datetime.fromisoformat(stock["release_retry_at"]) > datetime.now(timezone.utc)
+            assert alert is None
+        else:
+            assert stock.get("release_review_reason")
+            assert alert.occurrence_count == 1 and alert.resolved_at is None
 
 
 @pytest.mark.parametrize("primary_status", ["queued", "retrying", "running", "error"])

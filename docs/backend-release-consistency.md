@@ -15,6 +15,19 @@ Recreate the API and workers from the same release, verify API readiness at
 `/api/v1/health/ready`, and verify each worker stays running without restarts.
 Persistent media, logs, database data and secrets must remain outside the image.
 
+## MoySklad access block
+
+The API and workers using the same MoySklad credential and Redis share pacing,
+the `429` cooldown and the `403/1061` access block. The block has no TTL or
+automatic probe. A configured but unavailable Redis defers MoySklad traffic.
+An HTTP `401` puts the same credential on a temporary five-minute cooldown.
+
+Check the affected `moysklad:rate:{credential-digest}:blocked` key in the same
+Redis database as the service. It holds `1061`; the digest is printed in the
+`MoySklad API access blocked` log entry (not the credential). Do not delete the
+key until MoySklad support confirms the account was unblocked. Then delete only
+that exact `:blocked` key, not the shared cooldown or other services' keys.
+
 ## CDEK shipping prices
 
 Before starting the API, set `CDEK_PRICING_ACCOUNT` and

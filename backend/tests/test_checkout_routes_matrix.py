@@ -431,6 +431,7 @@ def test_bonus_marker_after_qr_routes_same_order_to_manager_without_leaking_conf
 
     ack = AsyncMock()
     monkeypatch.setattr(manager_delivery, "_ack_existing", ack)
+    monkeypatch.setattr(manager_delivery, "_read_existing", AsyncMock())
     client.portal.call(jobs.execute_integration_run, manager_job)
     accepted = payment_status()
     assert accepted["manager_handoff_confirmed"] is True

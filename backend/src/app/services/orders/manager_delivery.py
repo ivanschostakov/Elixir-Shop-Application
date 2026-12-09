@@ -31,6 +31,13 @@ class _UnlinkedDeal(Exception):
     """The deal exists but the MS export hasn't attached its document yet."""
 
 
+class ManagerDeliveryConflict(HTTPException):
+    """Repeating this handoff cannot resolve the CRM state or document identity."""
+
+    def __init__(self, detail):
+        super().__init__(409, detail)
+
+
 def receipt(order):
     return (getattr(order, "checkout_snapshot", None) or {}).get(KEY) or {}
 
@@ -95,41 +102,53 @@ async def _verify_order_only(order):
     return True
 
 
-async def _ack_existing(order, reason):
+async def _read_existing(order):
+    lead_id = int(order.amocrm_lead_id)
+    try:
+        lead = await crm.amocrm_client.get_lead(lead_id)
+    except HTTPException as exc:
+        status = exc.detail.get("status_code") if isinstance(exc.detail, dict) else None
+        if exc.status_code != 404 and status != 404:
+            raise
+        lead = None
+    if not lead or str(lead.get("id")) != str(lead_id) or lead.get("is_deleted"):
+        raise ManagerDeliveryConflict("CRM deal no longer open for manager delivery")
+    stage = lead.get("status_id")
+    if stage not in NEW_ORDER_STATUS_IDS | {STATUS_IDS["waiting_response"], STATUS_IDS["pending_payment"]}:
+        if (uses_amgroup(order) and stage == AMGROUP_NEW_ORDER_STATUS_ID
+                and lead.get("pipeline_id") == crm.amocrm_client.PIPELINE_ID):
+            raise HTTPException(503, "Waiting for amoCRM sales-channel routing after amgroup export")
+        raise ManagerDeliveryConflict("CRM deal no longer open for manager delivery")
+    fields = {f["field_id"]: f.get("values") or [] for f in lead.get("custom_fields_values") or []}
+    linked = [str(v.get("value")) for v in fields.get(CF["ms_order_id"], []) if v.get("value")]
+    if linked and linked != [str(order.moysklad_customerorder_id)]:
+        raise ManagerDeliveryConflict("Manager deal linked to a different MoySklad order")
+    if not linked and uses_amgroup(order):
+        raise HTTPException(503, "Waiting for the amgroup deal document link")
+    return lead, fields, linked
+
+
+async def _ack_existing(order, reason, *, existing=None):
     lead_id = int(order.amocrm_lead_id)
     tag = TAGS[reason]
     change_method = reason in {"selected_manager", "qr_timeout"}
-    async def read():
-        lead = await crm.amocrm_client.get_lead(lead_id)
-        if not lead or str(lead.get("id")) != str(lead_id) or lead.get("is_deleted"):
-            raise HTTPException(409, "CRM deal no longer open for manager delivery")
-        stage = lead.get("status_id")
-        if stage not in NEW_ORDER_STATUS_IDS | {STATUS_IDS["waiting_response"], STATUS_IDS["pending_payment"]}:
-            if (uses_amgroup(order) and stage == AMGROUP_NEW_ORDER_STATUS_ID
-                    and lead.get("pipeline_id") == crm.amocrm_client.PIPELINE_ID):
-                raise HTTPException(503, "Waiting for amoCRM sales-channel routing after amgroup export")
-            raise HTTPException(409, "CRM deal no longer open for manager delivery")
-        fields = {f["field_id"]: f.get("values") or [] for f in lead.get("custom_fields_values") or []}
-        linked = [str(v.get("value")) for v in fields.get(CF["ms_order_id"], []) if v.get("value")]
-        if linked and linked != [str(order.moysklad_customerorder_id)]:
-            raise HTTPException(409, "Manager deal linked to a different MoySklad order")
+    async def acknowledged(data):
+        lead, fields, linked = data
         if not linked:
-            if uses_amgroup(order):
-                raise HTTPException(503, "Waiting for the amgroup deal document link")
-            if reason in {"selected_manager", "qr_timeout"}:
+            if change_method:
                 raise _UnlinkedDeal()
             found = await crm.amocrm_client.find_lead_by_order_number(order.order_number)
             if not found or str(found.get("id")) != str(lead_id):
-                raise HTTPException(409, "Manager deal identity not confirmed")
+                raise ManagerDeliveryConflict("Manager deal identity not confirmed")
         tags = {t.get("name") for t in (lead.get("_embedded") or {}).get("tags", [])}
         enums = [v.get("enum_id") for v in fields.get(CF["checkout_payment_method"], [])]
         return tag in tags and (not change_method or enums == [CHECKOUT_PAYMENT_ENUMS["later"]])
-    if await read():
+    if await acknowledged(existing or await _read_existing(order)):
         return
     fields = {CF["checkout_payment_method"]: AmoValue(enum_id=CHECKOUT_PAYMENT_ENUMS["later"]),
               CF["payment"]: "Оплата позже"} if change_method else {}
     await crm.amocrm_client.update_lead_order_fields(lead_id, fields, add_tag=tag)
-    if not await read():
+    if not await acknowledged(await _read_existing(order)):
         raise settlement_pending()
 
 
@@ -154,6 +173,7 @@ async def ensure_delivery(db, order, *, original_method, reconcile_payment=False
             raise HTTPException(503, "Waiting for amgroup to link the MoySklad order")
         await crm.ensure_order_has_amocrm_lead(db, order, user=order.user, single_send=True)
         await db.commit()
+    existing = await _read_existing(order)
     try:
         verified = await asyncio.wait_for(_verify_order_only(order), timeout=2)
     except (HTTPException, httpx.HTTPError, ValueError, TimeoutError) as exc:
@@ -163,10 +183,10 @@ async def ensure_delivery(db, order, *, original_method, reconcile_payment=False
               else "qr_timeout" if original_method == "sbp" else "selected_manager")
     lead_id, ms_id = order.amocrm_lead_id, order.moysklad_customerorder_id
     try:
-        await _ack_existing(order, reason)
+        await _ack_existing(order, reason, existing=existing)
     except _UnlinkedDeal:
         reason, verified = "order_reconciliation", False
-        await _ack_existing(order, reason)
+        await _ack_existing(order, reason, existing=existing)
     await _lock(db, order)
     if (receipt(order) != r or order.amocrm_lead_id != lead_id or order.moysklad_customerorder_id != ms_id
             or not reconcile_payment and (order.payment_invoice_id or order.payment_provider == "intellectmoney")):

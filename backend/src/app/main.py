@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from math import ceil
-from src.integrations.moysklad.client.rate_limit import MoySkladRateLimited
+from src.integrations.moysklad.client.rate_limit import MoySkladAccessBlocked, MoySkladRateLimited
 from src.integrations.moysklad.client.utils import moysklad_retry_after_seconds
 from starlette.middleware.cors import CORSMiddleware
 from src.app.services.ai.private_attachments import PublicMediaFiles, migrate_legacy_ai_files
@@ -59,6 +59,13 @@ async def accounting_busy(_: Request, exc: MoySkladRateLimited):
     delay = ceil(moysklad_retry_after_seconds(exc.response, default=1))
     return JSONResponse(status_code=503, headers={"Retry-After": str(delay)}, content={
         "detail": "МойСклад занят. Повторите запрос чуть позже.",
+    })
+
+
+@app.exception_handler(MoySkladAccessBlocked)
+async def accounting_blocked(_: Request, exc: MoySkladAccessBlocked):
+    return JSONResponse(status_code=503, content={
+        "detail": "МойСклад временно недоступен.",
     })
 
 

@@ -286,6 +286,7 @@ def test_sbp_replacements_keep_one_order_and_require_a_closed_invoice(client, ch
     _update_order(oid, amocrm_lead_id=1234)
     ack = AsyncMock()
     monkeypatch.setattr(manager_delivery, "_ack_existing", ack)
+    monkeypatch.setattr(manager_delivery, "_read_existing", AsyncMock())
     monkeypatch.setattr(manager_delivery, "_verify_order_only", AsyncMock(return_value=True))
     with Session(sync_engine) as db:
         job_id = db.scalar(select(IntegrationRun.id).where(
