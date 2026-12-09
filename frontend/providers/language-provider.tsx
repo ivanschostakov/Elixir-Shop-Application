@@ -20,15 +20,6 @@ function getWebStorage() {
     return window.localStorage
 }
 
-function getDeviceLanguage(): Language {
-    const locale = Intl.DateTimeFormat().resolvedOptions().locale.toLowerCase()
-    if (locale.startsWith("kk") || locale.startsWith("kz")) {
-        return "kz"
-    }
-
-    return locale.startsWith("en") ? "en" : "ru"
-}
-
 async function readStoredLanguage(): Promise<Language | null> {
     if (Platform.OS === "web") {
         const storedLanguage = getWebStorage()?.getItem(LANGUAGE_STORAGE_KEY) ?? null
@@ -57,7 +48,7 @@ async function persistLanguage(language: Language) {
 }
 
 export function LanguageProvider({ children }: LanguageProviderProps) {
-    const [language, setLanguageState] = useState<Language>(getDeviceLanguage)
+    const [language, setLanguageState] = useState<Language>("ru")
 
     // Date and message helpers also need the current language during this render.
     setTranslationLanguage(language)
