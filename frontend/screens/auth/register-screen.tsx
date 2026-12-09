@@ -17,14 +17,17 @@ type RegistrationStep = "details" | "verification"
 export default function RegisterScreen() {
     const { register, resendRegistrationCode, verifyRegistration } = useAuth()
     const { t } = useLanguage()
+    const phoneRequired = Platform.OS === "ios"
+    const phoneLabel = t(phoneRequired ? "auth.register.phone" : "auth.register.phoneOptional")
     const authSharedStyles = useThemeStyles(createAuthSharedStyles)
     const { handleFieldLayout, scrollRef, scrollToField } = useAuthFormScroll(
-        ["name", "surname", "email", "password", "confirmPassword"] as const,
+        ["name", "surname", "email", "phone", "password", "confirmPassword"] as const,
     )
     const [step, setStep] = useState<RegistrationStep>("details")
     const [name, setName] = useState("")
     const [surname, setSurname] = useState("")
     const [email, setEmail] = useState("")
+    const [phone, setPhone] = useState("")
     const [password, setPassword] = useState("")
     const [confirmPassword, setConfirmPassword] = useState("")
     const [pendingEmail, setPendingEmail] = useState("")
@@ -54,6 +57,18 @@ export default function RegisterScreen() {
             return
         }
 
+        const phoneNumber = phone.replace(/[\s()-]/g, "")
+        if (phoneRequired && !phoneNumber) {
+            setError(t("auth.error.phoneRequired"))
+            scrollToField("phone")
+            return
+        }
+        if (phoneNumber && !/^\+?[1-9][0-9]{9,14}$/.test(phoneNumber)) {
+            setError(t("auth.error.invalidPhone"))
+            scrollToField("phone")
+            return
+        }
+
         if (password.length < 8) {
             setError(t("auth.error.passwordLength"))
             return
@@ -72,6 +87,7 @@ export default function RegisterScreen() {
                 name: name.trim(),
                 surname: surname.trim(),
                 email: email.trim(),
+                ...(phoneNumber ? { phone_number: phoneNumber } : {}),
                 password,
                 select_program_after_registration: true,
             })
@@ -192,6 +208,22 @@ export default function RegisterScreen() {
                     style={authSharedStyles.input}
                     textContentType="emailAddress"
                     value={email}
+                />
+            </View>
+
+            <View onLayout={handleFieldLayout("phone")} style={authSharedStyles.formGroup}>
+                <Text style={authSharedStyles.fieldLabel}>{phoneLabel}</Text>
+                <TextInput
+                    accessibilityLabel={phoneLabel}
+                    autoComplete="tel"
+                    keyboardType="phone-pad"
+                    maxLength={24}
+                    onChangeText={setPhone}
+                    onFocus={() => scrollToField("phone")}
+                    placeholder={t("auth.register.phonePlaceholder")}
+                    style={authSharedStyles.input}
+                    textContentType="telephoneNumber"
+                    value={phone}
                 />
             </View>
 

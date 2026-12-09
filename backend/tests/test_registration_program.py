@@ -127,6 +127,7 @@ def test_new_registration_provisions_bonus_only_after_verification(client, monke
     monkeypatch.setattr(ms, "resolve_or_sync_counterparty", create)
     monkeypatch.setattr(registration, "get_moysklad_client", lambda: ms)
     payload = {"email": f"choice-{uuid4().hex[:12]}@example.com", "password": "test-password", "name": "Test", "surname": "Choice",
+        "phone_number": f"+7999{uuid4().int % 10**7:07d}",
         **fields}
     response = client.post("/api/v1/auth/register", json=payload,
         headers={"X-App-Platform": signup_platform} if signup_platform else {})
@@ -155,6 +156,7 @@ def test_new_registration_provisions_bonus_only_after_verification(client, monke
         assert response.json()["program_selection_required"] is False
         assert response.json()["promo_code"] is None
         assert create.await_args.kwargs["initial_attributes"] == attrs
+        assert create.await_args.kwargs["phone"] == payload["phone_number"]
         with Session(sync_engine) as db:
             profile = db.query(ReferralProfile).filter_by(user_id=uid).one()
             assert profile.reward_program == "bonus"

@@ -1,4 +1,5 @@
 from fastapi import HTTPException, Request
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
@@ -8,6 +9,7 @@ from src.app.modules.auth.schemas.responses import AuthTokensWithUserResponse, A
 from src.app.services.email_verification import EmailVerificationConfigError, EmailVerificationDeliveryError
 from src.app.services.security import hash_password
 from src.database.crud.auth.user import create_user, get_user_by_email
+from src.database.models import User
 from src.database.schemas.auth.user import UserCreate
 from src.normalize import optional_str
 from .common import logger
@@ -21,12 +23,33 @@ from src.app.services.referrals.registration import queue_registration_bonus
 from src.app.services.benefits.app_welcome import grant_on_email_confirmation
 
 
+PHONE_ALREADY_IN_USE = "Этот телефон уже привязан к другому аккаунту."
+
+
+async def _phone_belongs_to_another_user(db: AsyncSession, phone: str, user_id: int | None) -> bool:
+    digits = phone.removeprefix("+")
+    aliases = {digits}
+    if len(digits) == 11 and digits.startswith("7"):
+        aliases.update(("8" + digits[1:], digits[1:]))
+    query = select(User.id).where(func.regexp_replace(User.phone_number, "[^0-9]", "", "g").in_(aliases))
+    if user_id is not None:
+        query = query.where(User.id != user_id)
+    return await db.scalar(query.limit(1)) is not None
+
+
 async def register_user(request: Request, payload: UserRegisterPayload, db: AsyncSession) -> UserRegistrationStartedResponse:
     await _apply_auth_rate_limit(request, scope="auth:register", principal=payload.email)
-    password_hash = hash_password(payload.password)
     existing_user = await get_user_by_email(db, payload.email)
 
-    if existing_user is not None and existing_user.is_active and existing_user.is_verified: raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="User with this email already exists")
+    if existing_user is not None and (
+        (existing_user.is_active and existing_user.is_verified) or existing_user.telegram_phone_confirmed_at is not None
+    ):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="User with this email already exists")
+    existing_id = existing_user.id if existing_user is not None else None
+    phone = payload.phone_number
+    if phone and await _phone_belongs_to_another_user(db, phone, existing_id):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=PHONE_ALREADY_IN_USE)
+    password_hash = hash_password(payload.password)
 
     try:
         if existing_user is not None:
@@ -34,10 +57,12 @@ async def register_user(request: Request, payload: UserRegisterPayload, db: Asyn
             existing_user.password_hash = password_hash
             existing_user.name = payload.name
             existing_user.surname = payload.surname
+            if phone is not None:
+                existing_user.phone_number = phone
             existing_user.is_active = True
             existing_user.is_verified = False
             user = existing_user
-        else: user = await create_user(db, UserCreate(username=str(payload.email), email=payload.email, password_hash=password_hash, name=payload.name, surname=payload.surname, phone_number=None, is_verified=False,), commit=False,)
+        else: user = await create_user(db, UserCreate(username=str(payload.email), email=payload.email, password_hash=password_hash, name=payload.name, surname=payload.surname, phone_number=phone, is_verified=False,), commit=False,)
         # Legacy native clients may send the old choice fields without a platform header.
         if mobile_shop_request(request.headers) or payload.reward_program or payload.select_program_after_registration:
             await queue_registration_bonus(db, user=user)
@@ -46,6 +71,8 @@ async def register_user(request: Request, payload: UserRegisterPayload, db: Asyn
         await db.refresh(user)
     except IntegrityError as error:
         await db.rollback()
+        if phone and await _phone_belongs_to_another_user(db, phone, existing_id):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=PHONE_ALREADY_IN_USE) from error
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="User with this email already exists") from error
     except (EmailVerificationConfigError, EmailVerificationDeliveryError) as error:
         await db.rollback()

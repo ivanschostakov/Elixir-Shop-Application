@@ -66,9 +66,80 @@ def test_short_password_compatibility_is_for_sign_in_only():
     with pytest.raises(ValidationError):
         UserLoginPayload(login="customer", password="")
     with pytest.raises(ValidationError):
-        UserRegisterPayload(email="test@example.com", name="Test", surname="User", password="old-42")
+        UserRegisterPayload(email="test@example.com", name="Test", surname="User", password="old-42", phone_number="+79990000000")
     with pytest.raises(ValidationError):
         UserPasswordResetNewPassword(email="test@example.com", password="old-42")
+
+
+@pytest.mark.parametrize("phone_number", ["", "123", "+7 999 abc 12-34"])
+def test_email_registration_api_rejects_an_invalid_provided_phone(client, phone_number):
+    response = client.post("/api/v1/auth/register", json={
+        "email": "new@example.com", "password": "test-password", "name": "New", "surname": "Customer",
+        "phone_number": phone_number,
+    })
+    assert response.status_code == 422, response.text
+    assert any(item["loc"][-1] == "phone_number" for item in response.json()["detail"])
+
+
+@pytest.mark.parametrize("platform", ["android", "ios"])
+def test_legacy_app_registration_still_accepts_requests_without_phone(client, platform):
+    from test_orders_api import _delete_user
+
+    payload = {"email": f"legacy-{uuid4().hex}@example.com", "password": "test-password",
+               "name": "Test", "surname": "Customer"}
+    response = client.post("/api/v1/auth/register", json=payload, headers={"X-App-Platform": platform})
+    assert response.status_code == 201, response.text
+    try:
+        verified = client.post("/api/v1/auth/register/verify", json={"email": payload["email"], "code": "123456"})
+        assert verified.status_code == 200, verified.text
+        assert verified.json()["user"]["phone_number"] is None
+    finally:
+        _delete_user(response.json()["user_id"])
+
+@pytest.mark.parametrize("raw,canonical", [
+    ("8 (999) 123-45-67", "+79991234567"), ("9991234567", "+79991234567"),
+    ("+7 (7172) 12-34-56", "+77172123456"), ("+374 41 234 567", "+37441234567"),
+])
+def test_email_registration_normalizes_dialing_format(raw, canonical):
+    payload = UserRegisterPayload(email="test@example.com", name="Test", surname="User", password="test-password",
+                                  phone_number=raw)
+    assert payload.phone_number == canonical
+
+
+def test_email_registration_preserves_phone_rejects_duplicates_and_still_verifies_email(client):
+    from sqlalchemy.orm import Session
+    from src.database.models import User
+    from test_orders_api import _delete_user, sync_engine
+
+    suffix = f"{uuid4().int % 10**7:07d}"
+    canonical = f"+7999{suffix}"
+    payload = {"email": f"phone-{uuid4().hex}@example.com", "password": "test-password",
+               "name": "Test", "surname": "Customer", "phone_number": f"8 (999) {suffix}"}
+    created = client.post("/api/v1/auth/register", json=payload)
+    assert created.status_code == 201, created.text
+    uid = created.json()["user_id"]
+    try:
+        with Session(sync_engine) as db:
+            stored = db.get(User, uid)
+            assert stored.phone_number == canonical
+            assert not stored.is_verified and stored.telegram_phone_confirmed_at is None
+            stored.phone_number = f"8 (999) {suffix}"
+            db.commit()
+        duplicate = client.post("/api/v1/auth/register", json={
+            **payload, "email": f"other-{uuid4().hex}@example.com", "phone_number": canonical,
+        })
+        assert duplicate.status_code == 409, duplicate.text
+        assert "телефон" in duplicate.json()["detail"]
+        retry = client.post("/api/v1/auth/register", json={**payload, "phone_number": canonical})
+        assert retry.status_code == 201 and retry.json()["user_id"] == uid
+        legacy_retry = client.post("/api/v1/auth/register", json={**payload, "phone_number": None})
+        assert legacy_retry.status_code == 201 and legacy_retry.json()["user_id"] == uid
+        verified = client.post("/api/v1/auth/register/verify", json={"email": payload["email"], "code": "123456"})
+        assert verified.status_code == 200, verified.text
+        assert verified.json()["user"]["phone_number"] == canonical
+        assert verified.json()["user"]["is_verified"] is True
+    finally:
+        _delete_user(uid)
 
 
 @pytest.mark.anyio

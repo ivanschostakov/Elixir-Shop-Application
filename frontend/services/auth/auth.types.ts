@@ -29,6 +29,7 @@ export type LoginResult =
 
 export type RegistrationPayload = {
     email: string
+    phone_number?: string
     password: string
     name: string
     surname: string
