@@ -12,6 +12,11 @@ from .settlement_checkout import (
 )
 
 
+class OwnedPaymentDocumentConflict(HTTPException):
+    def __init__(self):
+        super().__init__(409, "App invoice identity, balance or amount mismatch; reconciliation required")
+
+
 def _isolated_channel(channel_id=None, *, balance=False):
     from .order_sync.attributes import _STANDARD_CHANNEL_IDS
     channel = coerce_uuid(channel_id if balance else config.MOY_SKLAD_APP_INVOICE_CHANNEL_ID)
@@ -241,7 +246,7 @@ def verify_owned_document(order, row, *, invoice=False):
             or money((row.get("rate") or {}).get("value", 1)) != 1
             or any(money(a.get("value")) != 0 for a in row.get("attributes", [])
                    if a.get("id") in {ORDER_SPENT_ATTRIBUTE, INVOICE_SPENT_ATTRIBUTE})):
-        raise HTTPException(409, "App invoice identity, balance or amount mismatch; reconciliation required")
+        raise OwnedPaymentDocumentConflict()
 
 
 async def verify_owned_order(order, remote, client):

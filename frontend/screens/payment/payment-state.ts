@@ -37,8 +37,10 @@ export function managerHandoffInProgress(order: OrderRead | null, payment: Payme
     const current = !order || payment?.order_id === order.id ? payment : null
     const state = current ?? order
     const { statusCode } = checkoutStatus(order, current)
-    return state?.manager_review === true && !state.is_paid && !order?.is_canceled
-        && (statusCode === "processing" || statusCode === "preparing")
+    return !state?.is_paid && !order?.is_canceled && (
+        (state?.manager_handoff_confirmed === false && state.manager_handoff_reason === "payment_reconciliation")
+        || (state?.manager_review === true && (statusCode === "processing" || statusCode === "preparing"))
+    )
 }
 
 export function confirmedPaidOrderId(userId: number | undefined, order: OrderRead | null, payment: PaymentStatusRead | null) {
@@ -118,6 +120,7 @@ export function managerHandoffConfirmed(order: OrderRead | null, payment: Paymen
     if (payment.payment_status !== "pending" || (payment.payment_method ?? order?.payment_method) !== "later") return false
     const { statusCode, issue } = checkoutStatus(order, payment)
     if (issue || ["processing", "preparing", "checkout_failed", "canceled"].includes(statusCode ?? "")) return false
+    if (payment.manager_handoff_confirmed != null) return payment.manager_handoff_confirmed
     if (payment.manager_handoff_reason) {
         // A reconciliation handoff need not have a stock reservation or a final amount.
         const persisted = order?.manager_handoff_reason === payment.manager_handoff_reason
@@ -159,6 +162,9 @@ export function safeSbpRetryInvoice(payment: PaymentStatusRead | null) {
 }
 
 export function mergePaymentState(previous: PaymentStatusRead | null, next: PaymentStatusRead) {
+    if (previous?.order_id === next.order_id && previous.manager_handoff_confirmed === true
+        && next.manager_handoff_confirmed === false && hasManagerSignal(next) && !next.is_paid
+        && !["paid", "canceled", "refunded"].includes(next.payment_status ?? "")) return previous
     // A lagging bank read cannot reopen collection after this order entered manager review.
     if (previous?.order_id === next.order_id && hasManagerSignal(previous) && next.payment_method !== "later"
         && !hasManagerSignal(next) && !next.is_paid && next.status_code !== "canceled"

@@ -1055,6 +1055,8 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
     }, [phase, qrLinkTarget, qrSourceUri, isQrVisualReady])
 
     const managerChecking = payment?.manager_handoff_reason === "payment_reconciliation" || payment?.manager_handoff_reason === "order_reconciliation"
+    const managerPaymentAccepted = payment?.manager_handoff_reason === "payment_reconciliation"
+        && payment.manager_handoff_confirmed === true
     useEffect(() => {
         const shouldPlayCelebrate = phase === "success" || (phase === "pending" && !managerChecking)
         if (!shouldPlayCelebrate) {
@@ -1208,7 +1210,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
         }
 
         if (phase === "pending") {
-            if (managerChecking) return (
+            if (managerChecking && !managerPaymentAccepted) return (
                 <View style={paymentScreenStyles.visualCard}>
                     <View style={paymentScreenStyles.failureVisualBody}>
                         <Text style={paymentScreenStyles.sectionTitle}>{t("payment.managerCheckingTitle")}</Text>
@@ -1234,8 +1236,12 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
                             <Text style={paymentScreenStyles.successBadge}>
                                 {resolvedOrderStatusLabel ?? t("payment.pending")}
                             </Text>
-                            <Text style={paymentScreenStyles.successTitle}>{t("payment.pendingLaterTitle")}</Text>
-                            <Text style={paymentScreenStyles.successMessage}>{t(managerMessage(payment))}</Text>
+                            <Text style={paymentScreenStyles.successTitle}>
+                                {t(managerPaymentAccepted ? "payment.managerPaymentTransferredTitle" : "payment.pendingLaterTitle")}
+                            </Text>
+                            <Text style={paymentScreenStyles.successMessage}>
+                                {t(managerPaymentAccepted ? "payment.managerPaymentTransferredMessage" : managerMessage(payment))}
+                            </Text>
                         </View>
                     </View>
                 </View>

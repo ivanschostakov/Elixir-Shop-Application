@@ -201,7 +201,7 @@ test("a late readiness response after leaving checkout cannot start payment", as
     assert.equal(await api.createPaymentWhenReady(payload, { ...options, checkFirst: true, isActive: () => active }), null)
 })
 
-const { laterCheckoutState, mergePaymentState, resolvePaymentPhase, safeSbpRetryInvoice, visibleOrderReference, visibleOrderTotal } = loadTs("screens/payment/payment-state.ts")
+const { laterCheckoutState, managerHandoffInProgress, mergePaymentState, resolvePaymentPhase, safeSbpRetryInvoice, visibleOrderReference, visibleOrderTotal } = loadTs("screens/payment/payment-state.ts")
 
 test("a pending or unverified SBP attempt never authorizes a replacement", () => {
     const failed = { order_id: 42, payment_method: "sbp", invoice_id: "1234", payment_status: "error",
@@ -353,4 +353,18 @@ test("bank reconciliation needs an acknowledgment, not a successful GET or a cac
     assert.equal(resolvePaymentPhase(mergePaymentState(review, stale), "sbp"), "waiting")
     assert.equal(resolvePaymentPhase(mergePaymentState(review, { ...stale, payment_method: null }), "sbp"), "waiting")
     assert.equal(resolvePaymentPhase(mergePaymentState(review, { ...stale, is_paid: true }), "sbp"), "success")
+})
+
+test("the manager payment receipt, not the review flag, unlocks the accepted screen", () => {
+    const transfer = { order_id: 42, payment_method: "later", payment_status: "pending",
+        manager_handoff_reason: "payment_reconciliation", manager_review: true,
+        status_code: "waiting_response", manager_handoff_confirmed: false }
+    assert.equal(resolvePaymentPhase(transfer, "sbp"), "waiting")
+    assert.equal(managerHandoffInProgress(null, transfer), true)
+    const accepted = { ...transfer, manager_handoff_confirmed: true }
+    assert.equal(resolvePaymentPhase(accepted, "sbp"), "pending")
+    assert.equal(managerHandoffInProgress(null, accepted), false)
+    assert.equal(mergePaymentState(accepted, transfer), accepted)
+    assert.equal(safeSbpRetryInvoice(accepted), null)
+    assert.equal(resolvePaymentPhase({ ...accepted, payment_status: "paid", is_paid: true }, "sbp"), "success")
 })

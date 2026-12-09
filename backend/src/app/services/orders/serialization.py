@@ -56,10 +56,13 @@ def _serialize_order(request: Request, order: Order, *, products_by_id: dict[int
         issue = public_issue(run, order)
         if issue: issue = {**issue, "retrying": False}
     delivered = manager_delivery.receipt(order) if manager_delivery.accepted(order) else {}
+    manager_confirmed = True if delivered else None
     if identity_review(order) and reviewable(order):
         delivered = {"reason": "order_reconciliation", "verified": False}
+        manager_confirmed = None
     elif not delivered and sbp_retries.tracking(order).get("manager_alerted") and reviewable(order):
         delivered = {"reason": "payment_reconciliation", "verified": False}
+        manager_confirmed = False
     if delivered:
         code = get_order_status_code(order)
         if code in {"created", "processing", "checkout_failed"}:
@@ -67,6 +70,7 @@ def _serialize_order(request: Request, order: Order, *, products_by_id: dict[int
         issue = None
     return OrderRead(
         manager_handoff_reason=delivered.get("reason"),
+        manager_handoff_confirmed=manager_confirmed,
         id=order.id,
         order_code=order.order_code,
         order_number=customer_order_number(order),

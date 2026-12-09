@@ -52,7 +52,9 @@ def response(order, *, payment=False):
     from .payments import _payment_status_payload
 
     return {**_payment_status_payload(order), "payment_method": "later", "payment_status": "pending",
-            "status_code": "waiting_response", "invoice_id": None, "qr_url": None, "qr_image": None,
+            "status_code": "processing" if payment else "waiting_response",
+            **({"checkout_progress": "processing", "manager_handoff_confirmed": False} if payment else {}),
+            "invoice_id": None, "qr_url": None, "qr_image": None,
             "expires_at": None, "can_retry": False, "amount_rubles": None, "ms_reservation_confirmed": False,
             "awaiting_settlement": False, "manager_review": True,
             "manager_handoff_reason": "payment_reconciliation" if payment else "order_reconciliation"}

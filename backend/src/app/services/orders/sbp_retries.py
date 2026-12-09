@@ -86,7 +86,7 @@ def _closed(order):
             or order.payment_status in {"paid", "refunded", "canceled"})
 
 
-async def _queue_handoff(db, order, *, deadline=None):
+async def _queue_handoff(db, order, *, deadline=None, document_conflict=False):
     if _closed(order):
         return
     job = "reserve_deadline" if deadline else "payment_failed"
@@ -96,10 +96,10 @@ async def _queue_handoff(db, order, *, deadline=None):
         status="queued", max_attempts=24, next_attempt_at=deadline or datetime.now(timezone.utc),
     ).on_conflict_do_nothing(index_elements=[IntegrationRun.idempotency_key]))
     if deadline is None:
-        await record_manager_review(db, order)
+        await record_manager_review(db, order, document_conflict=document_conflict)
 
 
-async def record_manager_review(db, order):
+async def record_manager_review(db, order, *, document_conflict=False):
     if tracking(order).get("manager_alerted"):
         return
     attempts = ", ".join(row["invoice_id"] for row in tracking(order).get("history", []))
@@ -107,7 +107,10 @@ async def record_manager_review(db, order):
         severity="error", source="intellectmoney", code=HANDOFF,
         title_ru="Оплата СБП требует сверки", title_en="SBP payment needs review",
         message=(f"Последний счёт: {order.payment_invoice_id or 'требует поиска'}. "
-                 f"Предыдущие: {attempts or 'нет'}. Не выставляйте новый счёт, пока не проверите старые."),
+                 f"Предыдущие: {attempts or 'нет'}. "
+                 + ("Проверка заказа МойСклада выявила расхождение в реквизитах, сумме или бонусах. "
+                    if document_conflict else "")
+                 + "Не выставляйте новый счёт, пока не проверите старые."),
         fingerprint=f"sbp-retry-handoff:{order.id}", entity_type="order", entity_id=str(order.id),
         path=f"/sales/orders/{order.id}",
     ).on_conflict_do_nothing(index_elements=[AdminAlert.fingerprint]))
@@ -153,8 +156,8 @@ async def record_failure(db, order, *, invoice_id, canceled):
         await _queue_handoff(db, order)
 
 
-async def request_review(db, order):
-    await _queue_handoff(db, order)
+async def request_review(db, order, *, document_conflict=False):
+    await _queue_handoff(db, order, document_conflict=document_conflict)
 
 
 async def review_archived_event(db, order, invoice_id):

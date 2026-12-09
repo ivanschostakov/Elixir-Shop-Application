@@ -4,6 +4,7 @@ export type OrderHistoryBucket = "active" | "completed"
 export type ManagerHandoff = {
     manager_review?: boolean
     manager_handoff_reason?: "selected_manager" | "qr_timeout" | "payment_reconciliation" | "order_reconciliation" | null
+    manager_handoff_confirmed?: boolean | null
 }
 export type OrderStatusCode =
     | "processing"

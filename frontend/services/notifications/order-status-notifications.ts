@@ -282,6 +282,7 @@ function resolvePushTarget(data: PushNotificationData): Href | null {
         }
         case "mentor_notice":
             if (!asPositiveInt(data.profile) || typeof data.key !== "string" || data.key.length > 200) return null
+            if (data.kind === "course_program") return { pathname: ROUTES.chat, params: { mode: "ai", companion: "course" } }
             return { pathname: "/mentor-notice", params: { profile: String(data.profile), notice: data.key, action: String(data.action ?? "") } } as Href
         case "ai_reply":
             return { pathname: ROUTES.chat, params: { mode: "ai" } }

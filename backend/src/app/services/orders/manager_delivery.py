@@ -62,7 +62,8 @@ def response(order):
             "invoice_id": None, "qr_url": None, "qr_image": None, "can_retry": False,
             "amount_rubles": float(order.grand_total) if cash_known else None,
             "ms_reservation_confirmed": r["verified"], "awaiting_settlement": False,
-            "manager_review": r["reason"] != "selected_manager", "manager_handoff_reason": r["reason"]}
+            "manager_review": r["reason"] != "selected_manager", "manager_handoff_reason": r["reason"],
+            "manager_handoff_confirmed": True}
 
 
 async def _lock(db, order):

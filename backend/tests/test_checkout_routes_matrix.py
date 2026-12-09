@@ -391,6 +391,63 @@ def test_debt_is_zero_spend_for_sbp(client, submit, monkeypatch):
     assert c.accounting.invoice is None
 
 
+def test_bonus_marker_after_qr_routes_same_order_to_manager_without_leaking_conflict(client, submit, monkeypatch):
+    from src.app.services.orders import manager_delivery
+    from src.database.models import AdminAlert
+    from src.integrations.moysklad.settlement_checkout import ORDER_SPENT_ATTRIBUTE
+
+    monkeypatch.setattr(config, "MOY_SKLAD_AMGROUP_CHECKOUT_ENABLED", True)
+    c = submit(False, SPEND, False, "sbp", direct_balance=True)
+    client.portal.call(jobs.execute_integration_run, job(c.oid).id)
+    assert job(c.oid).status == "success", job(c.oid).error
+    assert replay(client, c)["qr_url"] == c.remote.qr_url
+    with Session(sync_engine) as db:
+        db.get(Order, c.oid).amocrm_lead_id = 73124
+        db.commit()
+    before = _get_order(c.oid)
+    original_applications = application_ids(c)
+    c.accounting.order["attributes"].append({"id": ORDER_SPENT_ATTRIBUTE, "value": 38})
+
+    def payment_status():
+        status = client.get("/api/v1/payments/status", headers=c.headers, params={"order_id": c.oid})
+        assert status.status_code == 200, status.text
+        return status.json()
+
+    for _ in range(2):
+        pending = payment_status()
+        assert pending["order_id"] == c.oid and not pending["is_paid"]
+        assert pending["manager_review"] and pending["manager_handoff_confirmed"] is False
+        assert pending["checkout_progress"] == "processing"
+        assert not (pending["can_retry"] or pending["qr_url"] or pending["qr_image"] or pending["invoice_id"])
+    assert client.get(f"{URL}/{c.oid}", headers=c.headers).json()["manager_handoff_confirmed"] is False
+    with Session(sync_engine) as db:
+        immediate = db.scalars(select(IntegrationRun).where(
+            IntegrationRun.idempotency_key == f"app:sbp-retry-handoff:{c.oid}:payment_failed",
+        )).one()
+        assert immediate.status == "queued" and immediate.next_attempt_at <= datetime.now(timezone.utc)
+        alert = db.scalars(select(AdminAlert).where(AdminAlert.fingerprint == f"sbp-retry-handoff:{c.oid}")).one()
+        assert "Проверка заказа МойСклада" in alert.message
+        manager_job = immediate.id
+
+    ack = AsyncMock()
+    monkeypatch.setattr(manager_delivery, "_ack_existing", ack)
+    client.portal.call(jobs.execute_integration_run, manager_job)
+    accepted = payment_status()
+    assert accepted["manager_handoff_confirmed"] is True
+    assert accepted["manager_handoff_reason"] == "payment_reconciliation"
+    assert not accepted["is_paid"] and not accepted["can_retry"] and not accepted["invoice_id"]
+    assert client.get(f"{URL}/{c.oid}", headers=c.headers).json()["manager_handoff_confirmed"] is True
+    ack.assert_awaited_once()
+    saved = _get_order(c.oid)
+    assert saved.payment_invoice_id == before.payment_invoice_id and saved.grand_total == before.grand_total
+    assert saved.moysklad_customerorder_id == before.moysklad_customerorder_id
+    assert saved.checkout_snapshot["settlement_payment"]["status"] == "reserved"
+    assert application_ids(c) == original_applications
+    assert c.accounting.writes == {("POST", "/entity/customerorder"): 1}
+    c.remote.invoice.assert_awaited_once()
+    c.remote.sbp.assert_awaited_once()
+
+
 def test_checkout_fully_covered_by_balance_keeps_balance_only_path(monkeypatch):
     from src.integrations.moysklad.app_invoice import freeze_balance_checkout
 

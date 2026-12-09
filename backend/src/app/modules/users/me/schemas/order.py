@@ -56,6 +56,7 @@ class PaymentStatusRead(BaseModel):
     awaiting_settlement: bool = False
     manager_review: bool = False
     manager_handoff_reason: Literal["selected_manager", "qr_timeout", "payment_reconciliation", "order_reconciliation"] | None = None
+    manager_handoff_confirmed: bool | None = None
     ms_reservation_confirmed: bool = False
     invoice_ready: bool | None = None
     export_retry_available: bool = False

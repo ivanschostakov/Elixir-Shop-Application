@@ -251,6 +251,8 @@ async def checkout_response(db, order, request, *, submit=False, automatic=False
             result = await payments.get_payment_status_for_order(db, request=request, order=order)
         except checkout_deadline.DeadlineExpired:
             return await _reload_deadline_response(db, order.id)
+        if result.get("manager_handoff_reason") == "payment_reconciliation":
+            return result
         if run and not result.get("is_paid") and checkout_deadline.CLOCK in run.input_json:
             try:
                 if result.get("qr_url") or result.get("qr_image"):

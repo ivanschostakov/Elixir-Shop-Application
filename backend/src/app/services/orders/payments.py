@@ -36,7 +36,7 @@ from .settlement_payment import (
     verify_manager_handoff, verify_no_unapproved_balance, verify_standard_sbp_invoice,
 )
 from .stock_reservations import has_exported_reservation, require_exported_reservation, verify_remote_reservation
-from src.integrations.moysklad.app_invoice import direct_balance_checkout, direct_zero_checkout, invoice_less_checkout, owned_channel
+from src.integrations.moysklad.app_invoice import OwnedPaymentDocumentConflict, direct_balance_checkout, direct_zero_checkout, invoice_less_checkout, owned_channel
 from src.integrations.moysklad.amgroup import uses_amgroup
 from .balance_checkout import record_bank_result, reserve_balance, verify_balance_order
 from .zero_checkout import finalize_zero_application, verify_zero_order
@@ -463,10 +463,16 @@ async def _checked_sbp_payment_payload(
                    or order.payment_status not in {"created", "pending"}
                    or payment_step not in PENDING_PAYMENT_STEPS):
         return {**_payment_status_payload(order, payment_step=payment_step), "can_retry": False}, False
-    if balance:
-        await verify_balance_order(session, order, reserved=True)
-    elif direct:
-        await verify_zero_order(session, order)
+    try:
+        if balance:
+            await verify_balance_order(session, order, reserved=True)
+        elif direct:
+            await verify_zero_order(session, order)
+    except OwnedPaymentDocumentConflict:
+        # The invoice exists. Preserve it for reconciliation and stop exposing the QR.
+        await sbp_retries.request_review(session, order, document_conflict=True)
+        await session.commit()
+        return manual_review.response(order, payment=True), False
     saved_qr_image = await _resolve_payment_qr_image(request, order, qr_image=qr_image, qr_url=qr_url)
     if payment_step in PENDING_PAYMENT_STEPS and (saved_qr_image or qr_url):
         await _pin_pending_qr(session, order, invoice_id=checked_invoice_id, payment_step=payment_step,
