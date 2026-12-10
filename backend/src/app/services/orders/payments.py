@@ -275,7 +275,7 @@ async def reconcile_sbp_payment(session: AsyncSession, order: Order, *, payment_
 
     updated_order = await update_order(session, order, OrderUpdate(**patch), commit=False)
     if (bank_attempt or retries) and payment_status in {"hold", "partial"} and not order.is_canceled:
-        await sbp_retries.request_review(session, updated_order)
+        await sbp_retries.request_review(session, updated_order, reason=payment_status)
     from .payment_effects import queue_payment_effects, try_payment_effects
     run_id = await queue_payment_effects(session, updated_order)
     if payment_status == "paid" and invoice_id:
@@ -324,16 +324,22 @@ async def _verify_provider_purchase(order, invoice_id):
     shop = result.get("Eshop") or {}
     amount = invoice.get("InvoicePayerAmount") or invoice.get("TotalAmount") or {}
     direct = invoice_less_checkout(order)
+    received_amount = None
     try:
-        valid = (str(invoice.get("InvoiceId")) == str(invoice_id)
+        correct_invoice = (str(invoice.get("InvoiceId")) == str(invoice_id)
             and sbp_retries.matches_provider_reference(order, invoice.get("OrderId"), allow_legacy_numeric=not direct)
             and str(shop.get("EshopId")) == str(intellectmoney.shop_id)
-            and str(amount.get("Currency")).upper() in {"RUB", "RUR"}
-            and Decimal(str(amount.get("Amount"))) == Decimal(order.grand_total))
+            and str(amount.get("Currency")).upper() in {"RUB", "RUR"})
+        if correct_invoice:
+            value = Decimal(str(amount.get("Amount")))
+            if value.is_finite():
+                received_amount = value
     except (InvalidOperation, TypeError, ValueError):
-        valid = False
-    if not valid:
-        raise PaymentRejected("provider_invoice_mismatch", "Реквизиты платежа не совпадают с заказом. Нужна сверка.")
+        pass
+    if received_amount != Decimal(order.grand_total):
+        error = PaymentRejected("provider_invoice_mismatch", "Реквизиты платежа не совпадают с заказом. Нужна сверка.")
+        error.provider_amount = received_amount
+        raise error
     return invoice
 
 
@@ -849,6 +855,8 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
             return manual_review.response(order, payment=True)
         return {**_payment_status_payload(order), "can_retry": False}
 
+    except PaymentRejected:
+        raise
     except Exception as exc:
         log.exception("Failed to initialize SBP payment for order %s", order.order_number)
         if automatic or direct:

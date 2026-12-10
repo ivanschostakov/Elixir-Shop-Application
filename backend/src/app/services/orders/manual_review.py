@@ -2,6 +2,7 @@
 from re import findall
 from sqlalchemy import select
 
+from src.app.services.order_review_copy import identity_copy
 from src.database.models import AdminAlert
 from src.database.models.orders.history import STATUS_LABELS_BY_CODE
 from src.integrations.moysklad.identity import CounterpartyReviewRequired
@@ -40,10 +41,11 @@ async def flag_identity(db, order, error):
         return
     order.checkout_snapshot = {**(order.checkout_snapshot or {}), IDENTITY: True}
     order.status = STATUS_LABELS_BY_CODE["waiting_response"][0]
+    title, message = identity_copy(error.field, len(error.candidates))
+    if error.candidates:
+        message += " Карточки МойСклада: " + ", ".join(error.candidates)
     await raise_admin_alert(db, severity="error", source="moysklad", code=IDENTITY,
-        title_ru="Сверить покупателя в МойСкладе", title_en="Review MoySklad customer",
-        message="Подтвердите контрагента и сумму заказа перед оплатой. Карточки МойСклад: "
-                + (", ".join(error.candidates) or "однозначная карточка не подтверждена"),
+        title_ru=title, title_en="Review MoySklad customer", message=message,
         fingerprint=f"order:identity-review:{order.id}", entity_type="order", entity_id=order.id,
         path=f"/sales/orders/{order.id}")
 

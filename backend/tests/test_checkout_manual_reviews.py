@@ -50,6 +50,8 @@ def test_identity_review_keeps_order_without_reserving_or_charging(client, check
     page = client.portal.call(reviews)
     assert page.total == 1 and page.items[0].order_id == oid
     assert set(page.items[0].counterparty_ids) == set(candidates)
+    assert page.items[0].title_ru == "Найдено несколько карточек по телефону"
+    assert str(candidates[0]) not in page.items[0].message
     checkout.export.assert_not_awaited()
     checkout.invoice.assert_not_awaited()
 
@@ -128,7 +130,8 @@ def test_sbp_review_watch_distinguishes_pending_from_unsafe_payment(client, chec
     if scenario == "expired_unconfirmed":
         expiry = datetime.now(timezone.utc) - timedelta(seconds=1)
     amount = {"Currency": "RUB", "Amount": str(order.grand_total)}
-    purchase = {"InvoiceId": invoice_id, "OrderId": order.order_number, "InvoiceRefundsData": [],
+    reference = sbp_retries.provider_reference(order)
+    purchase = {"InvoiceId": invoice_id, "OrderId": reference, "InvoiceRefundsData": [],
                 "State": "Canceled" if scenario.startswith("closed") else "Created",
                 "TotalAmount": amount, "LeftToPayAmount": amount, "ExpireDate": expiry.isoformat()}
     if scenario == "partial":
@@ -157,7 +160,7 @@ def test_sbp_review_watch_distinguishes_pending_from_unsafe_payment(client, chec
             run = db.get(IntegrationRun, initial_run.id)
             run.input_json = {key: value for key, value in run.input_json.items() if key != "qr_ready_at"}
         if scenario == "closed_retry":
-            sbp_retries._update(saved, attempt=0, history=[], reference=order.order_number, expiry=expiry.isoformat())
+            sbp_retries._update(saved, attempt=0, history=[], reference=reference, expiry=expiry.isoformat())
         if scenario == "closed_balance_needs_review":
             saved.checkout_snapshot = {**saved.checkout_snapshot, "settlement_payment": {
                 "version": 1, "status": "released", "counterparty_id": str(uuid4()),
@@ -212,7 +215,7 @@ def test_sbp_review_watch_distinguishes_pending_from_unsafe_payment(client, chec
         if scenario == "closed_balance_needs_review":
             assert current["amount_rubles"] is None
         saved = _get_order(oid)
-        assert sbp_retries.archived_event(saved, invoice_id, order.order_number)
+        assert sbp_retries.archived_event(saved, invoice_id, reference)
         assert manager_delivery.receipt(saved)["original_method"] == "sbp"
         assert saved.moysklad_customerorder_id == order.moysklad_customerorder_id
         assert saved.grand_total == order.grand_total
@@ -224,6 +227,16 @@ def test_sbp_review_watch_distinguishes_pending_from_unsafe_payment(client, chec
         ack.assert_awaited_once()
     else:
         assert alert and current["manager_handoff_reason"] == "payment_reconciliation" and not current["qr_url"]
+        titles = {
+            "partial": "Клиент оплатил только часть заказа",
+            "mismatch": "Сумма счёта СБП отличается от суммы заказа",
+            "unavailable": "IntellectMoney не подтвердил, прошла ли оплата",
+            "open_without_qr": "Счёт открыт, но QR не удалось подтвердить",
+            "expired_unconfirmed": "Срок оплаты прошёл, но банк не подтвердил закрытие счёта",
+        }
+        assert alert.title_ru == titles[scenario]
+        if scenario == "partial":
+            assert "Поступило 1,00 ₽" in alert.message
         assert _get_order(oid).payment_invoice_id == invoice_id
         assert ack.await_args.args[1] == "payment_reconciliation"
         ack.assert_awaited_once()

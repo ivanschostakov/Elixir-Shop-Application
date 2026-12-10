@@ -86,13 +86,13 @@ def test_waiting_does_not_poll_gateway_or_open_payment(case):
 
 
 @pytest.mark.parametrize("problem, text", [
-    ("price", "отличается"),
+    ("price", "разница 0,01 ₽"),
     ("bonus", "списание бонусов"),
-    ("multiple", "однозначно связанный счёт"),
+    ("multiple", "несколько счетов"),
     ("wrong_invoice", "не принадлежит"),
-    ("wrong_link", "не проведён или не совпадает"),
-    ("unposted", "не проведён или не совпадает"),
-    ("partial_payment", "частичная оплата"),
+    ("wrong_link", "с другим счётом"),
+    ("unposted", "ещё не проведён"),
+    ("partial_payment", "получено: 1 000,00 ₽"),
     ("non_ruble", "Валюта"),
     ("bank_paid", "двойную оплату"),
     ("bank_refund_unknown", "проверьте возврат"),

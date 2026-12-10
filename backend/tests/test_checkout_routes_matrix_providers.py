@@ -176,7 +176,8 @@ def install_providers(patch, accounting):
 
     qr_url = "https://bank.invalid/matrix"
     gateway = payments.intellectmoney
-    invoice = AsyncMock(return_value={"Result": {"InvoiceId": "matrix-gateway"}})
+    invoice_id = str(uuid4())
+    invoice = AsyncMock(return_value={"Result": {"InvoiceId": invoice_id}})
     state = {"Result": {"PaymentStep": "Created", "Form3DS": json.dumps({"SbpQrCodeUrl": qr_url})}}
     sbp = AsyncMock(return_value=state)
     patch.setattr(gateway, "create_invoice", invoice)
@@ -192,4 +193,4 @@ def install_providers(patch, accounting):
     patch.setattr(gateway, "get_purchase_info", purchase_info)
     return SimpleNamespace(ms=ms, lead=lead, create_lead=create_lead, patch_fields=patch_fields, note=note,
                            get_lead=get_lead, crm_events=crm_events, invoice=invoice, sbp=sbp, bank_state=bank_state,
-                           purchase_info=purchase_info, qr_url=qr_url)
+                           purchase_info=purchase_info, qr_url=qr_url, invoice_id=invoice_id)

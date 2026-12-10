@@ -85,6 +85,7 @@ def scenario(checkout, monkeypatch, draft):
     monkeypatch.setattr("src.app.services.orders.payment_attempt.get_cache_service", lambda: Obj(client=None))
     order.items, order.basket_subtotal = draft.items, draft.basket_subtotal
     order.payment_provider, order.order_number, order.amocrm_lead_id = None, "EP-TEST", 31
+    order.status = "Создан"
     order.recipient = draft.recipient
     db.get = AsyncMock(return_value=state.buyer)
     app = Obj(status="pending", external_reference=None, source_external_id=str(buyer), discount_amount=0,
@@ -191,8 +192,8 @@ async def test_lost_response_never_resubmits(scenario, outcome):
     with pytest.raises(HTTPException):
         await s.pay()
     if outcome == "unknown_id":
-        with pytest.raises(HTTPException):
-            await s.pay()
+        pending = await s.pay()
+        assert pending["manager_review"] and not pending["qr_url"] and not pending["invoice_id"]
         s.gw.sbp_payment.assert_not_awaited()
     else:
         assert s.order.payment_invoice_id == "IM-1"

@@ -9,10 +9,11 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from src.database.crud import get_order_by_id
+from src.app.services.order_review_copy import sbp_copy
 from src.database.models import AdminAlert, IntegrationRun
 from src.database.models.orders.history import STATUS_LABELS_BY_CODE, get_order_status_code
 from src.integrations.intellectmoney import IntellectMoneyError
@@ -128,7 +129,7 @@ def _closed(order):
             or order.payment_status in {"paid", "refunded", "canceled"})
 
 
-async def _queue_handoff(db, order, *, deadline=None, document_conflict=False, expiring_invoice=None):
+async def _queue_handoff(db, order, *, deadline=None, document_conflict=False, reason=None, expiring_invoice=None):
     if _closed(order):
         return
     job = "reserve_deadline" if deadline else "payment_failed"
@@ -141,24 +142,28 @@ async def _queue_handoff(db, order, *, deadline=None, document_conflict=False, e
         status="queued", max_attempts=24, next_attempt_at=deadline or datetime.now(timezone.utc),
     ).on_conflict_do_nothing(index_elements=[IntegrationRun.idempotency_key]))
     if deadline is None:
-        await record_manager_review(db, order, document_conflict=document_conflict)
+        await record_manager_review(db, order, document_conflict=document_conflict, reason=reason)
 
 
-async def record_manager_review(db, order, *, document_conflict=False):
+async def record_manager_review(db, order, *, document_conflict=False, reason=None, actual=None):
     if document_conflict:
         _update(order, document_conflict=True)
-    if tracking(order).get("manager_alerted"):
+    state = tracking(order)
+    reason = "document" if state.get("document_conflict") else reason or "unknown"
+    attempts = [str(row["invoice_id"]) for row in state.get("history", [])]
+    title, message = sbp_copy(reason, order.payment_invoice_id, attempts, expected=order.grand_total, actual=actual)
+    fingerprint = f"sbp-retry-handoff:{order.id}"
+    if state.get("manager_alerted"):
+        if reason != "unknown":
+            await db.execute(update(AdminAlert).where(
+                AdminAlert.fingerprint == fingerprint, AdminAlert.resolved_at.is_(None),
+                AdminAlert.title_ru.in_(("Оплата СБП требует сверки", sbp_copy("unknown")[0])),
+            ).values(title_ru=title, message=message))
         return
-    attempts = ", ".join(row["invoice_id"] for row in tracking(order).get("history", []))
     await db.execute(insert(AdminAlert).values(
         severity="error", source="intellectmoney", code=HANDOFF,
-        title_ru="Оплата СБП требует сверки", title_en="SBP payment needs review",
-        message=(f"Последний счёт: {order.payment_invoice_id or 'требует поиска'}. "
-                 f"Предыдущие: {attempts or 'нет'}. "
-                 + ("Проверка заказа МойСклада выявила расхождение в реквизитах, сумме или бонусах. "
-                    if document_conflict else "")
-                 + "Не выставляйте новый счёт, пока не проверите старые."),
-        fingerprint=f"sbp-retry-handoff:{order.id}", entity_type="order", entity_id=str(order.id),
+        title_ru=title, title_en="SBP payment needs review", message=message,
+        fingerprint=fingerprint, entity_type="order", entity_id=str(order.id),
         path=f"/sales/orders/{order.id}",
     ).on_conflict_do_nothing(index_elements=[AdminAlert.fingerprint]))
     _update(order, handoff=True, manager_alerted=True)
@@ -205,8 +210,8 @@ async def record_failure(db, order, *, invoice_id, canceled):
         await _queue_handoff(db, order)
 
 
-async def request_review(db, order, *, document_conflict=False):
-    await _queue_handoff(db, order, document_conflict=document_conflict)
+async def request_review(db, order, *, document_conflict=False, reason=None):
+    await _queue_handoff(db, order, document_conflict=document_conflict, reason=reason)
 
 
 async def review_archived_event(db, order, invoice_id):
@@ -216,8 +221,10 @@ async def review_archived_event(db, order, invoice_id):
         await _queue_handoff(db, order)
     await raise_admin_alert(
         db, severity="error", source="integration", code="sbp_archived_status",
-        title_ru="Поступило обновление старого счёта СБП", title_en="An older SBP invoice received a payment update",
-        message=f"Заказ {order.order_number}. Сверьте старый счёт {invoice_id} с текущим платежом.",
+        title_ru="Банк прислал новое сообщение по старому счёту", title_en="An older SBP invoice received a payment update",
+        message=(f"Проверьте старый счёт №{invoice_id}."
+                 + (f" Текущий счёт №{order.payment_invoice_id}." if order.payment_invoice_id else "")
+                 + " Уточните, по какому счёту поступили деньги. Новый счёт не выставляйте."),
         fingerprint=f"sbp-archived-status:{order.id}:{invoice_id}", entity_type="order", entity_id=order.id,
         path=f"/sales/orders/{order.id}",
     )
@@ -232,6 +239,18 @@ def _fully_unpaid(invoice, expected_amount):
                 and Decimal(str(left["Amount"])) == expected_amount)
     except (KeyError, AttributeError, TypeError, InvalidOperation):
         return False
+
+
+def _partial_payment(invoice, expected):
+    try:
+        left = invoice["LeftToPayAmount"]
+        amount = Decimal(str(left["Amount"]))
+        if (invoice.get("InvoiceRefundsData") == [] and str(left.get("Currency")).upper() in {"RUB", "RUR"}
+                and amount.is_finite() and 0 < amount < expected):
+            return expected - amount
+    except (KeyError, AttributeError, TypeError, InvalidOperation):
+        pass
+    return None
 
 
 def _closed_without_payment(invoice, state, invoice_id, expected_amount):
@@ -466,15 +485,27 @@ async def handoff(db, order, *, opening_attempt=None, expiring_invoice=None):
             return {"skipped": "attempt_resolved"}
         if manager_delivery.accepted(order):
             return {"manager_review": True}
+        reason = order.payment_status if order.payment_status in {"partial", "hold"} else None
+        actual = None
         if invoice:
             try:
                 provider_invoice = await asyncio.wait_for(payments._verify_provider_purchase(order, invoice), timeout=4)
-                if provider_invoice.get("State") == "Paid":
-                    await payments.reconcile_sbp_payment(db, order, payment_status_code=5, invoice_id=invoice)
-                    return {"paid": True}
+            except PaymentRejected as exc:
+                actual = getattr(exc, "provider_amount", None)
+                reason = "amount_mismatch" if actual is not None else "invoice_identity"
             except (HTTPException, IntellectMoneyError, TimeoutError):
                 log.info("Manager must verify SBP invoice for order_id=%s", order.id)
+                reason = reason or "provider_unavailable"
             else:
+                if provider_invoice.get("State") == "Paid":
+                    try:
+                        await payments.reconcile_sbp_payment(db, order, payment_status_code=5, invoice_id=invoice)
+                        return {"paid": True}
+                    except PaymentRejected:
+                        reason = "document"
+                partial = _partial_payment(provider_invoice, order.grand_total)
+                if partial is not None and not reason:
+                    reason, actual = "partial", partial
                 if (not manager_delivery.receipt(order) and not state.get("document_conflict")
                         and _fully_unpaid(provider_invoice, order.grand_total)):
                     bank_state = provider_invoice.get("State")
@@ -485,6 +516,8 @@ async def handoff(db, order, *, opening_attempt=None, expiring_invoice=None):
                         await _queue_handoff(db, order, deadline=expiry + CLOSE_CONFIRM_WINDOW, expiring_invoice=invoice)
                         await db.commit()
                         return {"waiting_for_payment": True}
+                    if bank_state == "Created" and not reason:
+                        reason = "expiry_unconfirmed" if expiry and expiry <= datetime.now(timezone.utc) else "qr_unconfirmed"
                     if bank_state in {"Canceled", "Cancelled"} and order.payment_status not in {"hold", "partial"}:
                         if _retry_window_open(order, state):
                             order.payment_status, order.payment_error = "error", "Ошибка оплаты"
@@ -497,6 +530,7 @@ async def handoff(db, order, *, opening_attempt=None, expiring_invoice=None):
                             if exc.reason_code != "balance_reservation_mismatch":
                                 raise
                             await record_manager_review(db, order, document_conflict=True)
-        await record_manager_review(db, order)
+        await record_manager_review(db, order, reason=reason or ("invoice_unconfirmed" if not invoice else "unknown"),
+                                    actual=actual)
         await db.commit()
         return await manager_delivery.ensure_delivery(db, order, original_method="sbp", reconcile_payment=True)

@@ -251,7 +251,7 @@ def test_checkout_routes_matrix(client, submit, referral, spend, welcome, method
     assert c.remote.lead["fields"][CF["ms_order_id"]] == str(c.accounting.oid)
     if method == "sbp":
         assert status["qr_url"] == c.remote.qr_url
-        assert order.payment_invoice_id == status["invoice_id"] == "matrix-gateway"
+        assert order.payment_invoice_id == status["invoice_id"] == c.remote.invoice_id
         assert order.payment_provider == "intellectmoney"
         c.remote.invoice.assert_awaited_once()
         assert c.remote.invoice.await_args.kwargs["amount_rub"] == c.cash
@@ -362,7 +362,7 @@ def test_intellectmoney_qr_without_moysklad_invoice(client, submit, monkeypatch,
     assert completed.input_json["qr_ready_at"] < completed.input_json["sbp_deadline_v1"]["deadline_at"]
     status = replay(client, c)
     assert status["qr_url"] == c.remote.qr_url
-    assert status["invoice_id"] == "matrix-gateway"
+    assert status["invoice_id"] == c.remote.invoice_id
     assert Decimal(str(status["amount_rubles"])) == c.cash
     assert_export_readback(c)
     assert c.accounting.writes == {("POST", "/entity/customerorder"): 1}
@@ -427,7 +427,8 @@ def test_bonus_marker_after_qr_routes_same_order_to_manager_without_leaking_conf
         )).one()
         assert immediate.status == "queued" and immediate.next_attempt_at <= datetime.now(timezone.utc)
         alert = db.scalars(select(AdminAlert).where(AdminAlert.fingerprint == f"sbp-retry-handoff:{c.oid}")).one()
-        assert "Проверка заказа МойСклада" in alert.message
+        assert alert.title_ru == "Счёт СБП и документы МойСклада не сошлись"
+        assert "списание бонусов" in alert.message
         manager_job = immediate.id
 
     ack = AsyncMock()
@@ -504,7 +505,8 @@ def test_sbp_balance_reservation_until_cancellation_or_accounting(client, submit
     spend_status = 4 if outcome == "canceled" else 5
     if outcome == "review":
         c.accounting.report["balance"] = 0
-    callback = {"EshopId": "matrix-shop", "OrderId": order.order_number, "PaymentId": order.payment_invoice_id,
+    callback = {"EshopId": "matrix-shop", "OrderId": c.remote.invoice.await_args.kwargs["order_id"],
+                "PaymentId": order.payment_invoice_id,
                 "RecipientAmount": str(c.cash), "RecipientCurrency": "RUB", "PaymentStatus": str(spend_status)}
     for _ in range(2):
         response = client.post("/api/v1/webhooks/intellectmoney", data=callback)
@@ -560,7 +562,8 @@ def test_amgroup_bank_result_is_visible_before_crm(client, submit, monkeypatch, 
 
     order = _get_order(c.oid)
     result = client.post("/api/v1/webhooks/intellectmoney", data={
-        "EshopId": "matrix-shop", "OrderId": order.order_number, "PaymentId": order.payment_invoice_id,
+        "EshopId": "matrix-shop", "OrderId": c.remote.invoice.await_args.kwargs["order_id"],
+        "PaymentId": order.payment_invoice_id,
         "RecipientAmount": str(c.cash), "RecipientCurrency": "RUB", "PaymentStatus": str(code),
     })
     assert result.status_code == 200 and result.text == "OK", result.text

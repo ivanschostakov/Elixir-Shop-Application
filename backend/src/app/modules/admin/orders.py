@@ -35,6 +35,7 @@ from src.app.services.admin import (
 )
 from src.app.services.admin.order_search import order_payment_status_clause, order_search_clause
 from src.app.services.admin.order_transitions import ALLOWED_TRANSITIONS, transition_is_allowed, transition_status_id
+from src.app.services.order_review_copy import display_review
 from src.app.modules.admin.schemas.core.orders import AdminOrderReview, OrderReviewKind
 from src.app.services.orders import manager_payment_reconciliation, manual_review
 from src.database import get_db
@@ -112,7 +113,10 @@ async def list_order_reviews(
         and_(AdminAlert.code == "integration_run_failed",
              AdminAlert.message.startswith(f"app.{manager_payment_reconciliation.OPERATION}:")),
     )
-    crm = and_(AdminAlert.code == "integration_run_failed", AdminAlert.message.startswith("app.sync_amgroup_lead:"))
+    crm = and_(AdminAlert.code == "integration_run_failed", or_(
+        AdminAlert.message.startswith("amocrm.sync_amgroup_lead:"),
+        AdminAlert.message.startswith("app.sync_amgroup_lead:"),
+    ))
     checkout = and_(AdminAlert.code == "integration_run_failed", or_(
         AdminAlert.message.startswith("app.complete_mobile_checkout:"),
         AdminAlert.message.startswith("app.watch_sbp_checkout_deadline:"),
@@ -144,10 +148,13 @@ async def list_order_reviews(
     items = []
     for alert, order, user, review_kind in rows:
         candidates = []
+        candidate_count = 0
         if review_kind == "identity":
             candidates = [cid for raw in re.findall(r"[0-9a-fA-F-]{36}", alert.message) if (cid := coerce_uuid(raw))]
+            candidate_count = len(set(candidates))
             if user and user.moysklad_counterparty_id:
                 candidates.insert(0, user.moysklad_counterparty_id)
+        title, message = display_review(alert, candidate_count)
         items.append(AdminOrderReview(
             id=alert.id, kind=review_kind, order_id=order.id if order else None,
             order_code=order.order_code if order else None,
@@ -158,8 +165,8 @@ async def list_order_reviews(
             counterparty_ids=list(dict.fromkeys(candidates)),
             amocrm_url=amocrm_record_url(AMOCRM_BASE_URL, "leads", order.amocrm_lead_id) if order else None,
             payment_invoice_id=order.payment_invoice_id if order else None, is_paid=bool(order and order.is_paid),
-            title_ru=alert.title_ru, title_en=alert.title_en,
-            message=alert.message, last_occurred_at=alert.last_occurred_at,
+            title_ru=title, title_en=alert.title_en,
+            message=message, last_occurred_at=alert.last_occurred_at,
         ))
     return AdminPage(items=items, total=total or 0, limit=limit, offset=offset)
 

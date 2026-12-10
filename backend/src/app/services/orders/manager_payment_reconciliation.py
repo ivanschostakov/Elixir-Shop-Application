@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 import config
 from src.app.services.admin.alerts import raise_admin_alert, resolve_admin_alert
+from src.app.services.order_review_copy import manager_payment_copy, rubles
 from src.database.models import AdminAuditLog, IntegrationRun, Order, OrderBenefitApplication
 from src.database.models.orders.history import STATUS_LABELS_BY_CODE, get_order_status_code
 from src.integrations.moysklad.app_invoice import direct_balance_checkout
@@ -137,6 +138,10 @@ async def _moysklad_payment(client, order, terms):
     invoices = remote.get("invoicesOut") or []
     iid = entity_id(invoices[0]) if len(invoices) == 1 else None
     if not iid or order.moysklad_invoiceout_id not in (None, iid):
+        if not invoices:
+            raise _Review("У заказа нет связанного счёта в МойСкладе. Проверьте связанные документы.")
+        if len(invoices) > 1:
+            raise _Review("У заказа несколько счетов в МойСкладе. Проверьте, к какому привязан платёж.")
         raise _Review("У заказа не найден один однозначно связанный счёт МойСклада.")
     invoice = await client.get_invoiceout(iid) or {}
     if not _valid_doc(invoice, iid, agent, org) or entity_id(invoice.get("customerOrder")) != oid:
@@ -154,7 +159,9 @@ async def _moysklad_payment(client, order, terms):
     if issues:
         raise _Review(" ".join(issues))
     if not paid == gross == money(invoice.get("sum")) == money(invoice.get("payedSum")):
-        raise _Review("Суммы заказа, счёта и оплаты не совпадают. Возможна частичная оплата.")
+        raise _Review(f"Суммы заказа, счёта и оплаты не совпадают. Заказ: {rubles(gross / 100)}, "
+                      f"счёт: {rubles(money(invoice.get('sum')) / 100)}, получено: {rubles(paid / 100)}. "
+                      "Проверьте, сколько денег поступило, прежде чем просить доплату.")
 
     links = invoice.get("payments") or []
     pid = entity_id(links[0]) if len(links) == 1 else None
@@ -163,7 +170,15 @@ async def _moysklad_payment(client, order, terms):
         raise _Review("Не удалось подтвердить единственный входящий платёж по этому счёту.")
     payment = await client._get_entity_by_id("paymentin", pid) or {}
     operations = payment.get("operations") or []
-    if (not _valid_doc(payment, pid, agent, org) or (payment.get("state") or {}).get("name") != "Оплата"
+    valid_payment = _valid_doc(payment, pid, agent, org)
+    if ((entity_id(payment) == pid and payment.get("applicable") is False)
+            or (valid_payment and (payment.get("state") or {}).get("name") != "Оплата")):
+        raise _Review("Входящий платёж в МойСкладе ещё не проведён. "
+                      "Проверьте поступление денег. Не просите клиента платить снова.")
+    if valid_payment and len(operations) == 1 and entity_id(operations[0]) not in (None, iid):
+        raise _Review("Платёж связан с другим счётом в МойСкладе. "
+                      "Откройте платёж и проверьте, к какому заказу относятся деньги.")
+    if (not valid_payment
             or money(payment.get("sum")) != paid or len(operations) != 1
             or entity_id(operations[0]) != iid or money(operations[0].get("linkedSum")) != paid):
         raise _Review("Входящий платёж не проведён или не совпадает со счётом и суммой заказа.")
@@ -220,9 +235,9 @@ async def _balance_to_release(db, order, terms):
 
 
 async def _review(db, order, detail):
+    title, message = manager_payment_copy(detail)
     await raise_admin_alert(db, severity="error", source="moysklad", code=REVIEW,
-        title_ru="Сверить оплату через менеджера", title_en="Review payment collected by a manager",
-        message=f"{detail} Не выставляйте повторный счёт до сверки.",
+        title_ru=title[:240], title_en="Review payment collected by a manager", message=message,
         fingerprint=f"{KEY_PREFIX}review:{order.id}", entity_type="order", entity_id=order.id,
         path=f"/sales/orders/{order.id}")
     await db.commit()
