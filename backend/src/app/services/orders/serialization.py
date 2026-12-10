@@ -11,6 +11,7 @@ from .serialization_utils import build_order_item_image_url, get_products_by_id,
 from .stock_reservations import has_exported_reservation
 from .checkout_readiness import customer_order_status
 from .company_order_view import VIEW_KEY, company_payment_issue, company_view, requires_company_payment_review
+from .manager_payment_reconciliation import WAITING_RECEIPT, waiting_receipt_issue
 from . import manager_delivery, sbp_retries
 from .manual_review import identity_review, is_open as reviewable
 from .robot_handoff import confirmed_handoff
@@ -69,10 +70,11 @@ def _serialize_order(request: Request, order: Order, *, products_by_id: dict[int
         if code in {"created", "processing", "checkout_failed"}:
             code = "created" if delivered["verified"] and delivered["reason"] != "payment_reconciliation" else "waiting_response"
         issue = None
-    company_review = requires_company_payment_review(order)
+    received_issue = waiting_receipt_issue(order)
+    company_review = received_issue is not None or requires_company_payment_review(order)
     if company_review:
         code = "waiting_response"
-        issue = company_payment_issue()
+        issue = received_issue or company_payment_issue()
     view = company_view(order)
     return OrderRead(
         manager_handoff_reason=delivered.get("reason"),
@@ -99,7 +101,7 @@ def _serialize_order(request: Request, order: Order, *, products_by_id: dict[int
         delivery_string=(view or {}).get("delivery_address") or order.delivery_string,
         selected_delivery_service=order.selected_delivery_service,
         selected_delivery_payload=order.selected_delivery_payload,
-        checkout_snapshot={key: value for key, value in (order.checkout_snapshot or {}).items() if key != VIEW_KEY},
+        checkout_snapshot={key: value for key, value in (order.checkout_snapshot or {}).items() if key not in {VIEW_KEY, WAITING_RECEIPT}},
         ms_reservation_confirmed=delivered["verified"] if delivered else has_exported_reservation(order),
         payment_method="later" if delivered else order.payment_method,
         payment_provider=order.payment_provider,

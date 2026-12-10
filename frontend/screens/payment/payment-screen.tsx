@@ -337,6 +337,9 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
     const resolvedRecipient = order?.recipient ?? getDraftRecipient(orderDraft) ?? getSelfRecipient(user)
     const companyOrder = order?.company_order
     const orderPayment = payment?.order_id === order?.id ? payment : null
+    const receiptUnderReview = !orderPayment?.is_paid && !order?.is_paid && !order?.is_canceled
+        && (order?.checkout_issue?.code === "manager_payment_waiting_qr_close"
+            || orderPayment?.checkout_issue?.code === "manager_payment_waiting_qr_close")
     const revisedAmount = !orderPayment?.is_paid && !order?.is_paid && !order?.is_canceled
         && (order?.checkout_issue?.code === "company_order_revision"
             || orderPayment?.checkout_issue?.code === "company_order_revision")
@@ -378,7 +381,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
         }
         return formatMoney(Number(deliveryTotal), currency)
     }, [companyOrder?.delivery_rubles, order?.currency, order?.delivery_total, orderDraft?.currency, orderDraft?.delivery_total])
-    const { image: qrSourceUri, link: qrLinkTarget } = paymentQr(revisedAmount ? null : payment)
+    const { image: qrSourceUri, link: qrLinkTarget } = paymentQr(revisedAmount || receiptUnderReview ? null : payment)
     const qrImageSource = useMemo(() => qrSourceUri ? { uri: qrSourceUri } : null, [qrSourceUri])
     const shouldRenderQrImage = Boolean(qrImageSource && !isQrImageFailed)
     const localQr = useMemo(() => phase === "sbp" && !shouldRenderQrImage
@@ -1126,6 +1129,14 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
     )
 
     const renderVisualCard = () => {
+        if (receiptUnderReview) return (
+            <View style={paymentScreenStyles.visualCard} accessibilityLiveRegion="polite">
+                <View style={paymentScreenStyles.failureVisualBody}>
+                    <Text accessibilityRole="header" style={paymentScreenStyles.sectionTitle}>{t("payment.managerReceiptTitle")}</Text>
+                    <Text style={paymentScreenStyles.stateText}>{t("payment.managerPaymentReview")}</Text>
+                </View>
+            </View>
+        )
         if (revisedAmount) return (
             <View style={paymentScreenStyles.visualCard} accessibilityLiveRegion="polite">
                 <View style={paymentScreenStyles.failureVisualBody}>

@@ -205,6 +205,27 @@ def test_does_not_replay_original_prices_to_amgroup_after_a_paid_order_changed(w
     update_price.assert_not_awaited()
 
 
+def test_amgroup_updates_exact_cash_due_without_overwriting_native_budget(widget, monkeypatch):
+    order = widget.order
+    order.amocrm_lead_id = LEAD_ID
+    order.moysklad_invoiceout_id = uuid4()
+    order.grand_total = Decimal("3749.10")
+    order.checkout_snapshot["settlement_payment"] = {
+        "version": 1, "status": "confirmed", "invoice_id": str(order.moysklad_invoiceout_id),
+        "gross_rubles": "4522.10", "cash_rubles": "3749.10", "displayed_spent_rubles": 773,
+    }
+    widget.fields[CF["ms_order_id"]] = {"value": str(order.moysklad_customerorder_id)}
+    widget.lead.update(price=4522, status_id=STATUS_IDS["pending_payment"])
+    update_price = AsyncMock()
+    monkeypatch.setattr(crm.amocrm_client, "update_lead_price", update_price)
+    assert asyncio.run(amgroup_checkout.sync_amgroup_lead(widget.db, order)) == {"lead_id": LEAD_ID}
+    assert widget.fields[CF["cash_due"]] == {"value": 3749.10}
+    assert widget.fields[CF["balance_spent"]] == {"value": 773}
+    assert widget.lead["price"] == 4522
+    assert widget.update.await_args.kwargs.get("price") is None
+    update_price.assert_not_awaited()
+
+
 def test_routing_webhook_does_not_take_checkout_lock(widget, monkeypatch):
     widget.order.amocrm_lead_id = LEAD_ID
     monkeypatch.setattr(webhook_router, "get_order_by_amocrm_lead_id", AsyncMock(return_value=widget.order))

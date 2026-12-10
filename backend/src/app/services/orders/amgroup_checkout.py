@@ -1,6 +1,5 @@
 """Link and update the deal created by amgroup, outside payment processing."""
 from datetime import datetime, timezone
-from decimal import Decimal, ROUND_HALF_UP
 
 import httpx
 from fastapi import HTTPException
@@ -161,7 +160,6 @@ async def sync_amgroup_lead(db, order):
     if invoice_id:
         fields.update({CF["ms_invoice_id"]: str(invoice_id),
                        CF["ms_invoice_url"]: f"https://online.moysklad.ru/app/#invoiceout/edit?id={invoice_id}"})
-    price = None
     if settlement and settlement.get("status") == "confirmed":
         receipt = (order.checkout_snapshot or {}).get("external_payment_reconciliation") or {}
         direct_manager_receipt = (order.is_paid and order.payment_provider == "manager"
@@ -176,20 +174,15 @@ async def sync_amgroup_lead(db, order):
             CF["cash_due"]: float(order.grand_total),
             CF["balance_spent"]: int(settlement["displayed_spent_rubles"]),
         })
-        price = int(order.grand_total.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
     elif not terms_changed and (balance := direct_balance_checkout(order)) and settlement.get("status") in {
             "reserved", "bank_paid", "ready_for_accounting", "accounted", "review"}:
         fields.update({CF["cash_due"]: float(money(balance["cash_rubles"])),
                        CF["balance_spent"]: settlement["displayed_spent_rubles"]})
-        price = int(order.grand_total.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
     changed = _changed_fields(fields, current)
-    price_changed = price is not None and lead.get("price") != price
     if changed:
-        await crm.amocrm_client.update_lead_order_fields(lead_id, changed, price=price if price_changed else None)
-    elif price_changed:
-        await crm.amocrm_client.update_lead_price(lead_id, price)
-    if changed or price_changed:
+        # The widget owns the native lead budget. App settlement only publishes exact cash due.
+        await crm.amocrm_client.update_lead_order_fields(lead_id, changed)
         lead = await crm.amocrm_client.get_lead(lead_id)
         if not lead or lead.get("id") != lead_id or lead.get("is_deleted") or lead.get("pipeline_id") != crm.amocrm_client.PIPELINE_ID:
             raise HTTPException(409, "The amgroup deal changed during update")

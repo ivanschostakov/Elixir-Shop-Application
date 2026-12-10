@@ -64,7 +64,7 @@ async def test_publishes_once_and_recovers_exact_persisted_decimals(case):
     del case.fields[CF["ms_invoice_id"]], case.fields[CF["cash_due"]]
     await case.sync()
     patch = case.amo.update_lead_order_fields
-    assert patch.await_count == 1 and patch.await_args.kwargs["price"] == 2474
+    assert patch.await_count == 1 and patch.await_args.kwargs["price"] == 2484
     assert CF["cash_due"] == 756131 and case.fields[CF["cash_due"]] == 2474.10
     assert case.fields[CF["order_budget"]] == 2484.10
     assert case.fields[CF["ms_invoice_id"]] == str(case.order.moysklad_invoiceout_id)
@@ -72,6 +72,14 @@ async def test_publishes_once_and_recovers_exact_persisted_decimals(case):
     await case.sync()
     assert case.amo.get_lead.await_count == 3 and patch.await_count == 1
     case.amo.add_lead_note.assert_awaited_once()
+
+
+async def test_quoted_widget_deal_does_not_overwrite_native_budget(case):
+    case.order.checkout_snapshot["crm_order_owner"] = "amgroup"
+    del case.fields[CF["cash_due"]]
+    await case.sync()
+    assert case.amo.update_lead_order_fields.await_args.kwargs["price"] is None
+    assert case.fields[CF["cash_due"]] == 2474.10
 
 
 @pytest.mark.parametrize("name,value", [

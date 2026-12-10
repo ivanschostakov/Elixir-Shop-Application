@@ -157,10 +157,13 @@ def _payment_status_payload(order: Order, *, payment_step: str | None = None, qr
     return payload
 
 
-def company_payment_review_response(order):
-    if requires_company_payment_review(order):
+def payment_reconciliation_response(order):
+    from .manager_payment_reconciliation import waiting_receipt_issue
+
+    issue = waiting_receipt_issue(order)
+    if issue or requires_company_payment_review(order):
         return {**manual_review.response(order), "manager_handoff_confirmed": False,
-                "checkout_issue": company_payment_issue()}
+                "checkout_issue": issue or company_payment_issue()}
     return None
 
 
@@ -513,7 +516,7 @@ async def create_payment_for_order(
     payment_method: str | None = None,
     accept_pending_amount: bool = False,
 ) -> dict[str, Any]:
-    if review := company_payment_review_response(order):
+    if review := payment_reconciliation_response(order):
         return review
     if (payment_method or order.payment_method) == "later":
         # Read-only acknowledgement must not wait behind the invoice worker's lock.
@@ -640,7 +643,7 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
     if order.is_paid or order.payment_status == "paid":
         order = await _ensure_persisted_paid_state(session, order)
         return _payment_status_payload(order)
-    if review := company_payment_review_response(order):
+    if review := payment_reconciliation_response(order):
         return review
     if manual_review.identity_review(order):
         return manual_review.response(order)
@@ -943,7 +946,7 @@ async def issue_replacement_sbp(session, request, order, expires_at):
 async def get_payment_status_for_order(session: AsyncSession, *, request: Request, order: Order,
                                        accept_pending_amount: bool = False, check_invoice: bool = False) -> dict[str, Any]:
     from . import manager_delivery
-    if review := company_payment_review_response(order):
+    if review := payment_reconciliation_response(order):
         return review
     if manual_review.identity_review(order) and manual_review.is_open(order):
         return manual_review.response(order)

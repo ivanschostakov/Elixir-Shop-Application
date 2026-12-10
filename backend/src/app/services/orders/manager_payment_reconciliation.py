@@ -30,6 +30,7 @@ from .payment_rejection import PaymentRejected
 OPERATION = "reconcile_manager_payment"
 REVIEW = "manager_payment_reconciliation"
 RECEIPT = "external_payment_reconciliation"
+WAITING_RECEIPT = "manager_payment_waiting_qr_close"
 KEY_PREFIX = "app:manager-payment:"
 MAX_AGE = timedelta(days=30)
 UNPAID = ("created", "pending", "error", "hold", "partial")
@@ -48,6 +49,13 @@ class _Evidence:
     shipped: bool
     delivered: bool
     spent: Decimal = Decimal("0.00")
+
+
+@dataclass(frozen=True)
+class VerifiedDashboardCancellation:
+    """Operator verified the canceled invoice and its only canceled operation in the provider dashboard."""
+    invoice_id: str
+    canceled_operation_id: str
 
 
 def eligible(order, now):
@@ -264,7 +272,7 @@ async def _moysklad_payment(client, order, terms, *, allow_mixed=False, expected
                      shipped and state == "Груз доставлен / Успех", spent)
 
 
-async def _original_bank_invoice(order):
+async def _original_bank_invoice(order, *, dashboard_cancellation=None):
     from . import payments
 
     if not payments.intellectmoney.shop_id:
@@ -274,6 +282,16 @@ async def _original_bank_invoice(order):
     except PaymentRejected as exc:
         raise _Review("Не удалось подтвердить принадлежность старого счёта СБП.") from exc
     left = invoice.get("LeftToPayAmount") or {}
+    if dashboard_cancellation is not None:
+        if (dashboard_cancellation.invoice_id == str(order.payment_invoice_id)
+                and dashboard_cancellation.canceled_operation_id.isascii()
+                and dashboard_cancellation.canceled_operation_id.isdecimal()
+                and invoice.get("State") == "Refund" and invoice.get("InvoiceRefundsData") == []
+                and (invoice.get("PayerAmount") or {}).get("Amount") is None
+                and left.get("Currency") in {"RUB", "RUR"} and money(left.get("Amount")) == 0
+                and order.payment_status not in {"hold", "partial"}):
+            return invoice
+        raise _Review("Ручное подтверждение отмены не совпадает с данными исходного счёта СБП.")
     if (order.payment_status in {"hold", "partial"}
             or invoice.get("State") not in {"Created", "Canceled", "Cancelled"}
             or invoice.get("InvoiceRefundsData") != [] or left.get("Currency") not in {"RUB", "RUR"}
@@ -291,6 +309,16 @@ def _mixed_enabled(order):
     return (config.ORDER_SYNC_MIXED_MANAGER_ENABLED
             and order.checkout_snapshot.get("client_platform") in {"ios", "android"}
             and order.checkout_snapshot.get("crm_order_owner") == "amgroup")
+
+
+def waiting_receipt_issue(order):
+    held = (getattr(order, "checkout_snapshot", None) or {}).get(WAITING_RECEIPT)
+    if (held and not order.is_paid and not order.is_canceled and order.payment_status in UNPAID
+            and order.payment_invoice_id and held.get("bank_invoice") == str(order.payment_invoice_id)):
+        return {"code": WAITING_RECEIPT,
+                "message": "Оплата через менеджера найдена. Проверяем старый QR. Повторно платить не нужно.",
+                "retrying": False, "retry_until": None}
+    return None
 
 
 async def inspect_manager_payment(client, order, *, expected_payment_id=None):
@@ -353,13 +381,15 @@ async def flag_crm_conflict(db, order):
     await _review(db, order, "amoCRM прислала отмену или возврат по уже подтверждённой оплате. Сверьте входящий платёж.")
 
 
-async def reconcile(db, order_id, *, expected_payment_id=None):
+async def reconcile(db, order_id, *, expected_payment_id=None, dashboard_cancellation=None):
     order = await db.get(Order, order_id)
     accepts = eligible_from_payment if expected_payment_id else eligible
     if order is not None and uses_incoming_signal(order) != (expected_payment_id is not None):
         return {"skipped": "wrong_payment_trigger"}
     if not accepts(order, datetime.now(timezone.utc)):
         return {"skipped": "ineligible_or_already_paid"}
+    if dashboard_cancellation is not None and not order.payment_invoice_id:
+        return {"skipped": "no_original_qr_for_verified_cancellation"}
     stamp = order.updated_at
     await db.commit()
     waiting_for_qr_close = False
@@ -369,10 +399,9 @@ async def reconcile(db, order_id, *, expected_payment_id=None):
                                            expected_payment_id=expected_payment_id)
         if evidence is None:
             return {"waiting_for_payment": True}
-        bank = await _original_bank_invoice(order) if order.payment_invoice_id else None
-        if bank is not None and (expected_payment_id or evidence.spent) and not _old_qr_closed(order, bank):
-            waiting_for_qr_close = expected_payment_id is not None
-            raise _Review("Оплата в МойСкладе подтверждена, но старый QR ещё не закрыт. Не принимайте повторную оплату.")
+        bank = await _original_bank_invoice(order, dashboard_cancellation=dashboard_cancellation) if order.payment_invoice_id else None
+        waiting_for_qr_close = bool(bank is not None and (expected_payment_id or evidence.spent)
+                                    and not (dashboard_cancellation or _old_qr_closed(order, bank)))
         problem = None
     except _Review as exc:
         problem = str(exc)
@@ -390,8 +419,7 @@ async def reconcile(db, order_id, *, expected_payment_id=None):
     if order.updated_at != stamp:
         return {"waiting_for_payment": True}
     if problem:
-        result = await _review(db, order, problem)
-        return {**result, "waiting_for_qr_close": True} if waiting_for_qr_close else result
+        return await _review(db, order, problem)
     await db.execute(select(func.pg_advisory_xact_lock(
         func.hashtextextended(f"manager-payment:{evidence.payment_id}", 0),
     )))
@@ -410,7 +438,15 @@ async def reconcile(db, order_id, *, expected_payment_id=None):
     except (ValueError, TypeError, KeyError):
         return await _review(db, order, "Состояние местного резерва бонусов требует ручной сверки.")
 
-    _accept(db, order, evidence, bank, reserve)
+    if waiting_for_qr_close:
+        order.checkout_snapshot = {**order.checkout_snapshot, WAITING_RECEIPT: {
+            "bank_invoice": str(order.payment_invoice_id), "payment_id": str(evidence.payment_id),
+            "cash_rubles": str(evidence.amount), "spent_rubles": str(evidence.spent),
+        }}
+        result = await _review(db, order, "Оплата в МойСкладе подтверждена, но старый QR ещё не закрыт. Не принимайте повторную оплату.")
+        return {**result, "waiting_for_qr_close": True, "waiting_for_payment": True}
+
+    _accept(db, order, evidence, bank, reserve, dashboard_cancellation=dashboard_cancellation)
     if expected_payment_id:
         from .amgroup_checkout import queue_amgroup_sync
 
@@ -421,8 +457,9 @@ async def reconcile(db, order_id, *, expected_payment_id=None):
     return {"order_id": order.id, "paid": True}
 
 
-def _accept(db, order, evidence, bank, reserve):
+def _accept(db, order, evidence, bank, reserve, *, dashboard_cancellation=None):
     snap = dict(order.checkout_snapshot)
+    snap.pop(WAITING_RECEIPT, None)
     old_invoice = str(order.payment_invoice_id) if order.payment_invoice_id else None
     ms_invoice = str(evidence.invoice_id) if evidence.invoice_id else None
     old_status = order.payment_status
@@ -435,6 +472,8 @@ def _accept(db, order, evidence, bank, reserve):
         "local_balance_released_rubles": str(reserve.discount_amount) if reserve and not evidence.spent else "0.00",
         "balance_confirmed_rubles": str(evidence.spent),
     }
+    if dashboard_cancellation:
+        record["bank_canceled_operation"] = dashboard_cancellation.canceled_operation_id
     for key in ("direct_balance_checkout", "direct_zero_checkout"):
         if key in snap:
             record[f"original_{key}"] = snap.pop(key)
@@ -473,4 +512,5 @@ def _accept(db, order, evidence, bank, reserve):
         before_json={"payment_status": old_status, "grand_total": old_amount, "bank_invoice": old_invoice},
         after_json={"payment_status": "paid", "grand_total": str(evidence.amount)},
         context_json={"invoice_id": ms_invoice, "payment_id": str(evidence.payment_id),
-                      "balance_released": record["local_balance_released_rubles"]}))
+                      "balance_released": record["local_balance_released_rubles"],
+                      **({"bank_canceled_operation": dashboard_cancellation.canceled_operation_id} if dashboard_cancellation else {})}))

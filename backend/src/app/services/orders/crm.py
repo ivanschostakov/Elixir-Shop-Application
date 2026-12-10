@@ -231,7 +231,8 @@ async def sync_settlement_amount_to_crm(session: AsyncSession, order: Order) -> 
     cached = settlement.get("crm_calculation")
     if not quoted and cached == marker:
         return
-    price = int(order.grand_total.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    widget_owned = uses_amgroup(order)
+    price = None if widget_owned else int(money(settlement["gross_rubles"]).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
     if quoted:
         lead_id = int(order.amocrm_lead_id)
         oid, iid = order.moysklad_customerorder_id, order.moysklad_invoiceout_id
@@ -337,7 +338,7 @@ async def sync_settlement_amount_to_crm(session: AsyncSession, order: Order) -> 
             return
         # The note is informational. A lost note response must not duplicate the note.
         await persist("crm_calculation", marker)
-    elif (order.checkout_snapshot or {}).get("order_export_version"):
+    elif widget_owned or (order.checkout_snapshot or {}).get("order_export_version"):
         await amocrm_client.update_lead_order_fields(int(order.amocrm_lead_id), {
             CF["order_budget"]: float(settlement["gross_rubles"]),
             CF["cash_due"]: float(settlement["cash_rubles"]),

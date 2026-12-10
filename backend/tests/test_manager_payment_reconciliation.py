@@ -196,8 +196,16 @@ def test_mixed_payment_shadow_and_open_qr_only_report(case, monkeypatch):
     assert not case.order.is_paid and benefit.status == "sbp_reserved"
     case.db.commit.assert_not_awaited()
     monkeypatch.setattr(reconcile.config, "ORDER_SYNC_MIXED_MANAGER_ENABLED", True)
-    assert apply(case) == {"manager_review": True}
+    assert apply(case) == {"manager_review": True, "waiting_for_qr_close": True, "waiting_for_payment": True}
     assert not case.order.is_paid and benefit.status == "sbp_reserved"
+    assert reconcile.waiting_receipt_issue(case.order)["code"] == reconcile.WAITING_RECEIPT
+    assert case.order.checkout_snapshot[reconcile.WAITING_RECEIPT]["cash_rubles"] == "3749.10"
+
+    case.bank["State"] = "Canceled"
+    assert apply(case)["paid"]
+    assert reconcile.waiting_receipt_issue(case.order) is None
+    assert reconcile.WAITING_RECEIPT not in case.order.checkout_snapshot
+    assert benefit.status == "applied"
 
 
 def test_mixed_receipt_is_applied_once_without_releasing_or_respending(case, monkeypatch):
@@ -213,6 +221,22 @@ def test_mixed_receipt_is_applied_once_without_releasing_or_respending(case, mon
     assert benefit.status == "applied" and benefit.external_reference == str(case.oid)
     assert apply(case) == {"skipped": "ineligible_or_already_paid"}
     case.client.get_paymentin.assert_awaited_once()
+
+
+@pytest.mark.parametrize("valid_dashboard", [False, True])
+def test_canceled_dashboard_invoice_reporting_refund_requires_exact_operator_evidence(case, monkeypatch, valid_dashboard):
+    benefit = mixed(case, monkeypatch)
+    monkeypatch.setattr(reconcile.config, "ORDER_SYNC_MIXED_MANAGER_ENABLED", True)
+    case.bank.update(State="Refund", LeftToPayAmount={"Amount": 0, "Currency": "RUB"},
+                     InvoiceRefundsData=[], PayerAmount={})
+    proof = (reconcile.VerifiedDashboardCancellation(case.order.payment_invoice_id, "2204999254")
+             if valid_dashboard else None)
+    result = asyncio.run(reconcile.reconcile(case.db, case.order.id, dashboard_cancellation=proof))
+    if valid_dashboard:
+        assert result["paid"] and benefit.status == "applied"
+        assert case.order.checkout_snapshot[reconcile.RECEIPT]["bank_canceled_operation"] == "2204999254"
+    else:
+        assert result == {"manager_review": True} and benefit.status == "sbp_reserved"
 
 
 @pytest.mark.parametrize("missing", ["order", "invoice"])

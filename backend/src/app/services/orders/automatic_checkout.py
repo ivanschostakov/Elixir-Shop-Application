@@ -142,7 +142,7 @@ async def checkout_response(db, order, request, *, submit=False, automatic=False
     if run:
         # Never combine a completed run with an order loaded before the worker committed.
         order = await get_order_by_id(db, order.id)
-    if review := payments.company_payment_review_response(order):
+    if review := payments.payment_reconciliation_response(order):
         return review
     if manual_review.identity_review(order) and manual_review.is_open(order):
         return manual_review.response(order)

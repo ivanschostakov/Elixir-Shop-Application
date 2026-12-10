@@ -24,11 +24,15 @@ IntellectMoney invoice. It does not replay the event or update the order.
   `--payment` follows its invoice/order reference, requires a unique linked
   native app order, and tests the exact receipt. CRM stage changes are
   reported for comparison and are not a new payment trigger.
-- `ORDER_SYNC_MIXED_MANAGER_ENABLED`: off by default. Recognizes mixed
+- `ORDER_SYNC_MIXED_MANAGER_ENABLED`: on by default for verified native app orders. Recognizes mixed
   manager payments only when the exact local cash and authorized spend
   match both documents and the actual linked payment. The local reservation
   is marked applied, not released for reuse. It will not apply a mixed receipt
   while the previous QR can still accept payment.
+  An IntellectMoney `Refund` state is never accepted automatically. An
+  operator can supply a verified dashboard cancellation for the exact
+  invoice after confirming its only operation was canceled and no funds
+  were taken. The reconciliation keeps that operation ID in the audit log.
 - `ORDER_SYNC_MS_WEBHOOK_SECRET` and `ORDER_SYNC_MS_ACCOUNT_ID`: unset by
   default. The shadow receiver at `POST /webhooks/moysklad` expects the
   vendor's `requestId` query parameter and an `X-Order-Sync-Secret` header
