@@ -336,7 +336,7 @@ async def inspect_manager_payment(client, order, *, expected_payment_id=None):
     }
 
 
-async def _balance_to_release(db, order, terms):
+async def _balance_to_release(db, order, terms, *, verified_closed_mixed_payment=False):
     rows = (await db.scalars(select(OrderBenefitApplication).where(
         OrderBenefitApplication.order_id == order.id, OrderBenefitApplication.source_kind == SOURCE_KIND,
     ).with_for_update())).all()
@@ -346,10 +346,16 @@ async def _balance_to_release(db, order, terms):
     ):
         return None
     row = rows[0] if len(rows) == 1 else None
-    if (not terms or not row or row.status != "sbp_reserved" or row.external_reference
+    active_reservation = row and row.status == "sbp_reserved" and settle.get("status") == "reserved"
+    # A cancel webhook may release the local lock after MoySklad has already
+    # accounted for the mixed payment. This does not credit the remote balance.
+    released_by_this_qr = (verified_closed_mixed_payment and row and row.status == "sbp_released"
+                           and settle.get("status") == "released" and order.payment_invoice_id
+                           and row.calculation_snapshot.get("bank_invoice_id") == str(order.payment_invoice_id))
+    if (not terms or not row or not (active_reservation or released_by_this_qr) or row.external_reference
             or row.source_external_id != terms["buyer_id"] or row.calculation_snapshot.get("sbp_terms") != terms
             or row.calculation_snapshot.get("verified_customerorder_id") != str(order.moysklad_customerorder_id)
-            or row.discount_amount != money(terms["spend_rubles"]) or settle.get("status") != "reserved"
+            or row.discount_amount != money(terms["spend_rubles"])
             or row.benefit_units != display_spent_rubles(terms["spend_rubles"])
             or money(settle.get("balance_rubles")) != row.discount_amount
             or money(settle.get("cash_rubles")) != order.grand_total):
@@ -422,7 +428,9 @@ async def reconcile(db, order_id, *, expected_payment_id=None, dashboard_cancell
     if await db.scalar(select(Order.id).where(Order.id != order.id, or_(*duplicate_checks)).limit(1)):
         return await _review(db, order, "Платёж, счёт или заказ МойСклада уже привязан к другому заказу приложения.")
     try:
-        reserve = await _balance_to_release(db, order, terms)
+        reserve = await _balance_to_release(db, order, terms, verified_closed_mixed_payment=bool(
+            evidence.spent and bank is not None and not waiting_for_qr_close,
+        ))
         if evidence.spent and (reserve is None or reserve.discount_amount != evidence.spent):
             raise _Review("Подтверждённое списание не совпадает с резервом этого заказа.")
     except (ValueError, TypeError, KeyError):

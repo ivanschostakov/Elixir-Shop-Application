@@ -239,6 +239,22 @@ def test_canceled_dashboard_invoice_reporting_refund_requires_exact_operator_evi
         assert result == {"manager_review": True} and benefit.status == "sbp_reserved"
 
 
+@pytest.mark.parametrize("matches", [False, True])
+def test_recovers_verified_mixed_payment_after_cancel_webhook_releases_local_lock(case, monkeypatch, matches):
+    benefit = mixed(case, monkeypatch)
+    monkeypatch.setattr(reconcile.config, "ORDER_SYNC_MIXED_MANAGER_ENABLED", True)
+    case.bank["State"] = "Canceled"
+    benefit.status = "sbp_released"
+    benefit.calculation_snapshot["bank_invoice_id"] = case.order.payment_invoice_id if matches else "other-invoice"
+    case.order.checkout_snapshot["settlement_payment"]["status"] = "released"
+    result = apply(case)
+    if matches:
+        assert result["paid"] and benefit.status == "applied"
+        assert case.order.checkout_snapshot[reconcile.RECEIPT]["local_balance_released_rubles"] == "0.00"
+    else:
+        assert result == {"manager_review": True} and benefit.status == "sbp_released"
+
+
 @pytest.mark.parametrize("missing", ["order", "invoice"])
 def test_mixed_refuses_one_sided_balance_marker(case, monkeypatch, missing):
     mixed(case, monkeypatch)
