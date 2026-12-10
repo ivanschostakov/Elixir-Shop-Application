@@ -15,6 +15,7 @@ from src.app.services.orders.crm import _format_order_for_amocrm
 from src.app.services.orders import creation
 from src.integrations.moysklad import order_sync
 from src.integrations.moysklad.client import MoySkladClient
+from src.integrations.moysklad.order_sync.description import _build_customerorder_description
 from src.integrations.moysklad.schemas import MoySkladCustomerOrderSyncResult, MoySkladCounterpartySyncResult, MoySkladInvoiceOutSyncResult
 
 
@@ -69,6 +70,29 @@ def test_app_welcome_is_marked_separately_in_both_exports(amount):
         if Decimal(amount):
             assert "-399.99 ₽ (скидка на товары, не списание с баланса МС)" in body
         assert f"{total:.2f}" in body
+
+
+@pytest.mark.parametrize("profile_snapshot,same_buyer,show_recipient", [
+    (True, False, False),  # A profile change after checkout does not change the selection.
+    (False, False, True),
+    (False, True, True),  # The customer explicitly selected a saved recipient.
+    (None, True, False),
+    (None, False, True),
+])
+def test_recipient_line_follows_checkout_selection(profile_snapshot, same_buyer, show_recipient):
+    order = make_order(["800"], [1], "1000", "200")
+    order.comment = "Позвонить перед доставкой"
+    user = SimpleNamespace(name="Иван", surname="Иванов", phone_number="8 (999) 000-00-01", email="buyer@example.test")
+    recipient = SimpleNamespace(name="Иван" if same_buyer else "Пётр", surname="Иванов" if same_buyer else "Петров",
+                                phone="+79990000001" if same_buyer else "+79990000002", email="recipient@example.test",
+                                is_profile_snapshot=profile_snapshot)
+    order.recipient = recipient
+
+    base = order_sync._build_order_description(order)
+    extra = f"\nПолучатель: {recipient.surname} {recipient.name}, {recipient.phone}" if show_recipient else ""
+    assert _build_customerorder_description(order, user) == base + extra
+    assert "recipient@example.test" not in base + extra
+    assert "Позвонить перед доставкой" in base
 
 
 def test_inconsistent_totals_do_not_produce_moysklad_positions():
@@ -205,6 +229,8 @@ def test_first_retry_deadline_is_persisted_so_queue_recovery_does_not_skip_delay
 
 def test_customerorder_id_is_committed_before_invoice_failure_and_reused(monkeypatch):
     order = make_order(["4890"], [2], "8902.52", "415.92")
+    order.recipient = SimpleNamespace(name="Test", surname="Recipient", email="recipient@example.test",
+                                      phone="+79990000002", is_profile_snapshot=False)
     order.checkout_snapshot["order_export_version"] = 1
     order.amocrm_lead_id = 123
     links = AsyncMock()
@@ -226,9 +252,11 @@ def test_customerorder_id_is_committed_before_invoice_failure_and_reused(monkeyp
             if not exists: self.customer_creates += 1
             assert sum(p["price"] * p["quantity"] for p in kwargs["positions"]) == 890252
             assert kwargs["positions"][-1]["price"] == 41592
+            assert kwargs["description"].splitlines().count("Получатель: Recipient Test, +79990000002") == 1
             return MoySkladCustomerOrderSyncResult(customerorder_id=ENTITY_ID, external_code="app_order:22", created=not exists, name="01-P58DS8")
         async def resolve_or_sync_invoiceout(self, **kwargs):
             assert committed[0] == (ENTITY_ID, None, "01-P58DS8")
+            assert "Получатель:" not in kwargs["description"]
             if self.fail_invoice: raise TimeoutError("invoice failed")
             assert [a["meta"]["href"].rsplit("/", 1)[-1] for a in kwargs["attributes"]] == [
                 "5e19b6f1-9237-11f1-0a80-165d0006d805", "c30a00ec-9238-11f1-0a80-1e970007bc2a"]

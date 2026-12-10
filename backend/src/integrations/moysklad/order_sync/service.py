@@ -22,7 +22,7 @@ from .common import log
 from .contacts import _counterparty_email, _counterparty_phone, _full_name
 from .organization import _resolve_organization_id
 from .positions import _build_customerorder_positions, _load_assortment_refs
-from .description import _build_order_description
+from .description import _build_customerorder_description, _build_order_description
 from .address import _shipment_address, _shipment_address_full
 from .attributes import _invoiceout_external_code, _invoiceout_name, _is_intellectmoney_payment, _moysklad_attr_values, _moysklad_custom_attr_refs, _resolve_customerorder_refs
 
@@ -226,7 +226,7 @@ async def sync_order_to_moysklad(session: AsyncSession, *, order: Order, user: U
         if order.is_canceled or (order.checkout_snapshot.get("stock_reservation") or {}).get("status") == "released":
             raise ValueError("Reservation canceled before export")
     try:
-        customerorder_result = await moysklad_client.resolve_or_sync_customerorder(existing_customerorder_id=order.moysklad_customerorder_id, external_code=customerorder_external_code, sync_id=customerorder_sync_id, organization_id=organization_id, counterparty_id=counterparty_result.counterparty_id, positions=positions, moment=order.created_at, description=_build_order_description(order), shipment_address=_shipment_address(order), shipment_address_full=full_address, attributes=attributes, store=refs["store"], state=refs["state"], sales_channel=refs["sales_channel"], **({"send_mode": send_mode} if send_mode != "legacy" else {}))
+        customerorder_result = await moysklad_client.resolve_or_sync_customerorder(existing_customerorder_id=order.moysklad_customerorder_id, external_code=customerorder_external_code, sync_id=customerorder_sync_id, organization_id=organization_id, counterparty_id=counterparty_result.counterparty_id, positions=positions, moment=order.created_at, description=_build_customerorder_description(order, user), shipment_address=_shipment_address(order), shipment_address_full=full_address, attributes=attributes, store=refs["store"], state=refs["state"], sales_channel=refs["sales_channel"], **({"send_mode": send_mode} if send_mode != "legacy" else {}))
     except httpx.HTTPStatusError as exc:
         # These replies reject the write. A timeout, 409 or 5xx is ambiguous: only look it up.
         if send_mode == "first" and _rejected_post(exc, "customerorder"):

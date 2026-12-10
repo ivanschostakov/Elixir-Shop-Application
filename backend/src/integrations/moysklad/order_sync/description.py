@@ -1,5 +1,5 @@
 from decimal import Decimal
-from src.database.models import Order
+from src.database.models import Order, User
 from src.normalize import extract_dict, optional_str
 from src.integrations.moysklad.settlement_checkout import order_settlement, money as settlement_money
 from .address import _decimal_or_zero
@@ -40,3 +40,16 @@ def _build_order_description(order: Order) -> str:
     if explanation := discount_explanation(order): lines.append(explanation)
     if comment: lines.append(comment)
     return "\n".join(lines)
+
+
+def _build_customerorder_description(order: Order, user: User) -> str:
+    from src.app.services.orders.recipients import is_profile_recipient
+
+    description = _build_order_description(order)
+    recipient = order.recipient
+    if recipient is None or is_profile_recipient(recipient, user):
+        return description
+    name = " ".join(f"{recipient.surname} {recipient.name}".split())
+    phone = " ".join((recipient.phone or "").split())
+    details = ", ".join(part for part in (name, phone) if part)
+    return f"{description}\nПолучатель: {details}" if details else description
