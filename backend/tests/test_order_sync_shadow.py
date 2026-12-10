@@ -1,3 +1,6 @@
+from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -20,6 +23,13 @@ from src.database.models import WebhookDelivery
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+def test_order_sync_audit_starts_in_a_fresh_process():
+    result = subprocess.run([sys.executable, "-m", "src.workers.order_sync_audit", "--help"],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert "--composition" in result.stdout
 
 
 @pytest.mark.anyio
@@ -57,6 +67,32 @@ async def test_moysklad_inbox_stores_only_normalized_references(monkeypatch):
     assert first.params["payload_json_m0"] == {
         "account_id": str(account), "event": {"type": "paymentin", "id": str(pid), "action": "CREATE"},
     }
+
+
+@pytest.mark.anyio
+async def test_order_inbox_queues_only_linked_app_orders(monkeypatch):
+    account, known, unrelated = uuid4(), uuid4(), uuid4()
+    secret = "test-secret-" * 4
+    monkeypatch.setattr(config, "ORDER_SYNC_MS_ACCOUNT_ID", str(account))
+    monkeypatch.setattr(config, "ORDER_SYNC_MS_WEBHOOK_SECRET", secret)
+    monkeypatch.setattr(router, "enforce_rate_limit", AsyncMock())
+    db = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [known])),
+                         execute=AsyncMock(), commit=AsyncMock())
+    app = FastAPI()
+    app.include_router(router.webhooks_router)
+    app.dependency_overrides[get_db] = lambda: db
+    records = [{"accountId": str(account), "action": "UPDATE", "meta": {"type": "customerorder",
+        "href": f"https://api.moysklad.ru/api/remap/1.2/entity/customerorder/{identifier}"}}
+        for identifier in (known, unrelated)]
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        url = "/webhooks/moysklad?requestId=order-batch"
+        assert (await client.post(url, headers={"x-order-sync-secret": secret}, json={"events": records})).status_code == 204
+
+    db.scalars.assert_awaited_once()
+    statement = db.execute.await_args.args[0].compile()
+    assert statement.params["payload_json_m0"]["event"]["id"] == str(known)
+    assert "payload_json_m1" not in statement.params
 
 
 @pytest.mark.anyio

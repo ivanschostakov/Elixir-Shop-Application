@@ -95,5 +95,5 @@ async def test_order_outside_canary_is_not_fetched(accounting_graph):
     db = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [])))
     result = await events.refresh_company_order(db, client,
         {"id": str(ids["customerorder"]), "type": "customerorder", "action": "UPDATE"}, codes={"EP-OTHER"})
-    assert result == {"outcome": "no_unique_canary_order"}
+    assert result == {"outcome": "no_unique_app_order"}
     client.get_customer_order.assert_not_awaited()

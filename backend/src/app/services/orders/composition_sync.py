@@ -207,12 +207,13 @@ async def _inspect_delivery(payload):
 async def drain_composition_shadow(stop_event):
     if not config.ORDER_SYNC_COMPOSITION_SHADOW_ENABLED:
         return
-    from .company_order_view import canary_codes
+    from .company_order_view import canary_codes, company_order_events_enabled
     from .moysklad_payment_events import _claim, _complete
 
     event = WebhookDelivery.payload_json
     account = coerce_uuid(config.ORDER_SYNC_MS_ACCOUNT_ID)
-    handles_ms_events = bool(config.ORDER_SYNC_MS_WEBHOOK_SECRET and account and not canary_codes())
+    handles_ms_events = bool(config.ORDER_SYNC_MS_WEBHOOK_SECRET and account and not canary_codes()
+                             and not company_order_events_enabled())
     while not stop_event.is_set():
         try:
             scope = WebhookDelivery.provider == AMO_PROVIDER

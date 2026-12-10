@@ -1,4 +1,4 @@
-"""Refresh allowlisted customer orders from MoySklad events and bounded catch-up."""
+"""Refresh linked app orders from MoySklad events and bounded pilot catch-up."""
 import asyncio
 import logging
 from datetime import datetime, timezone
@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
-import config
 from src.app.modules.webhooks.moysklad import PROVIDER
 from src.database import SessionLocal
 from src.database.models import Order, WebhookDelivery
@@ -14,7 +13,10 @@ from src.integrations.moysklad.client import get_moysklad_client
 from src.normalize import coerce_uuid
 
 from .company_fulfillment import KINDS, read_fulfillment, resolve_order_reference
-from .company_order_view import MAX_CANARIES, VIEW_KEY, _verified_identity, canary_codes, save_company_view
+from .company_order_view import (
+    MAX_CANARIES, VIEW_KEY, _verified_identity, canary_codes, company_order_events_enabled,
+    company_order_webhook_account, save_company_view,
+)
 from .moysklad_payment_events import _claim, _complete
 
 
@@ -39,9 +41,12 @@ async def enqueue_recheck(db, *, codes, bucket):
 async def refresh_company_order(db, client, event, *, codes):
     identity = coerce_uuid(event.get("id"))
     kind, action = event.get("type"), event.get("action")
-    if not codes or not identity or kind not in KINDS | {"customerorder"} or action not in {"CREATE", "UPDATE", "DELETE"}:
+    if ((codes is not None and not codes) or not identity or kind not in KINDS | {"customerorder"}
+            or action not in {"CREATE", "UPDATE", "DELETE"}):
         return {"outcome": "unsupported_event"}
-    base = select(Order).where(Order.order_code.in_(codes))
+    base = select(Order).where(Order.moysklad_customerorder_id.is_not(None))
+    if codes is not None:
+        base = base.where(Order.order_code.in_(codes))
     if kind in KINDS and action == "DELETE":
         clause = Order.checkout_snapshot[VIEW_KEY]["fulfillment"]["document_refs"].has_key(str(identity))  # noqa: W601
         orders = (await db.scalars(base.where(clause).limit(2))).all()
@@ -54,7 +59,7 @@ async def refresh_company_order(db, client, event, *, codes):
             return {"outcome": "unverified_order_reference"}
         orders = (await db.scalars(base.where(Order.moysklad_customerorder_id == parent).limit(2))).all()
     if len(orders) != 1:
-        return {"outcome": "no_unique_canary_order"}
+        return {"outcome": "no_unique_app_order"}
     order = orders[0]
     await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"company-order-view:{order.id}"))))
     await db.refresh(order)
@@ -73,12 +78,13 @@ async def refresh_company_order(db, client, event, *, codes):
 
 async def drain_company_orders(stop_event):
     codes = canary_codes()
-    if not codes:
+    event_rollout = company_order_events_enabled()
+    if not codes and not event_rollout:
         return
-    account = coerce_uuid(config.ORDER_SYNC_MS_ACCOUNT_ID)
+    account = company_order_webhook_account()
     event = WebhookDelivery.payload_json
     scope = WebhookDelivery.provider == RECHECK_PROVIDER
-    if account and len(config.ORDER_SYNC_MS_WEBHOOK_SECRET or "") >= 32:
+    if account:
         scope = or_(scope, (WebhookDelivery.provider == PROVIDER) & (event["account_id"].astext == str(account))
                     & event["event"]["type"].astext.in_(KINDS | {"customerorder"}))
     last_bucket = None
@@ -86,7 +92,7 @@ async def drain_company_orders(stop_event):
     while not stop_event.is_set():
         try:
             bucket = int(datetime.now(timezone.utc).timestamp()) // RECHECK_SECONDS
-            if bucket != last_bucket:
+            if codes and bucket != last_bucket:
                 async with SessionLocal() as db:
                     await enqueue_recheck(db, codes=codes, bucket=bucket)
                 last_bucket = bucket
@@ -94,7 +100,8 @@ async def drain_company_orders(stop_event):
                 row_id, lease, attempts, payload = item
                 try:
                     async with SessionLocal() as db:
-                        result = await asyncio.wait_for(refresh_company_order(db, client, payload["event"], codes=codes), 110)
+                        event_scope = None if event_rollout and payload.get("account_id") == str(account) else codes
+                        result = await asyncio.wait_for(refresh_company_order(db, client, payload["event"], codes=event_scope), 110)
                     await _complete(row_id, lease, attempts, payload, result=result,
                                     error="superseded" if result.get("customer_view") == "superseded" else None)
                 except Exception as exc:

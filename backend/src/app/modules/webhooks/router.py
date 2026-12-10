@@ -14,7 +14,6 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.app.services.orders import apply_amocrm_status_update, reconcile_sbp_payment
 from src.app.services.orders.amgroup_checkout import AMGROUP_ROUTING_STAGES, lock_amgroup_deal
-from src.app.services.orders.composition_sync import queue_amo_composition
 from src.app.services.orders import sbp_retries
 from src.app.services.rate_limit import enforce_rate_limit
 from src.app.services.telegram_updates import process_telegram_update
@@ -49,6 +48,8 @@ def _telegram_webhook_verified(request: Request) -> bool:
 
 @webhooks_router.post("/amocrm")
 async def amocrm_webhook(request: Request, db: AsyncSession = Depends(get_db)):
+    from src.app.services.orders.composition_sync import queue_amo_composition
+
     await enforce_rate_limit(request, scope="webhooks:amocrm", limit=WEBHOOK_RATE_LIMIT_MAX_REQUESTS, window_seconds=WEBHOOK_RATE_LIMIT_WINDOW_SECONDS)
     body = await request.body()
     raw_text = body.decode("utf-8", "replace")

@@ -67,6 +67,13 @@ IntellectMoney invoice. It does not replay the event or update the order.
   complete chain of document IDs, payee, organization and currency before
   displaying posted shipments, goods returns and allocated outgoing payments.
   It does not issue a refund, change payment state, or create a shipment.
+- `ORDER_SYNC_CUSTOMER_VIEW_EVENT_ENABLED`: off by default. After validating
+  the authenticated receiver on the allowlist, this flag applies verified
+  order-view events to other linked orders without polling them individually.
+  The 15-minute fallback still only covers the explicit allowlist. Unlinked
+  `customerorder` events are discarded before reaching the worker: the initial
+  order contents already come from checkout. Do not repoint existing company
+  subscriptions to the shop; use a trusted fan-out or a separate subscription.
 - Configure `MOY_SKLAD_ORDER_RECIPIENT_NAME_ATTRIBUTE_ID` and
   `MOY_SKLAD_ORDER_RECIPIENT_PHONE_ATTRIBUTE_ID` only after the two string
   order attributes have been identified and mapped in the widget. New app

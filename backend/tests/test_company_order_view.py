@@ -62,6 +62,21 @@ def test_view_uses_order_prices_and_keeps_money_received_separate(company_order)
     assert not result.payment_revision_pending
 
 
+def test_company_view_event_rollout_requires_authenticated_receiver(monkeypatch, company_order):
+    order, remote = company_order
+    order.checkout_snapshot[view.VIEW_KEY] = view.build_company_view(order, remote)
+    monkeypatch.setattr(view.config, "ORDER_SYNC_CUSTOMER_VIEW_CANARY_CODES", [])
+    monkeypatch.setattr(view.config, "ORDER_SYNC_CUSTOMER_VIEW_EVENT_ENABLED", True)
+    monkeypatch.setattr(view.config, "ORDER_SYNC_MS_ACCOUNT_ID", str(uuid4()))
+    monkeypatch.setattr(view.config, "ORDER_SYNC_MS_WEBHOOK_SECRET", "")
+    assert view.company_view(order) is None
+
+    monkeypatch.setattr(view.config, "ORDER_SYNC_MS_WEBHOOK_SECRET", "test-secret-" * 4)
+    assert view.company_view(order)["order_number"] == remote["name"]
+    order.moysklad_customerorder_id = None
+    assert view.company_view(order) is None
+
+
 @pytest.mark.parametrize("change", ["agent", "organization", "externalCode", "currency", "link", "archived"])
 def test_rejects_unverified_ms_document(company_order, change):
     order, remote = company_order

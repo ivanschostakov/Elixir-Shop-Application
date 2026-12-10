@@ -6,11 +6,12 @@ from collections.abc import Mapping
 from uuid import UUID
 
 from fastapi import HTTPException, Request
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 import config
 from src.database.crud.webhooks import payload_digest
-from src.database.models import WebhookDelivery
+from src.database.models import Order, WebhookDelivery
 from src.normalize import coerce_uuid
 
 
@@ -47,6 +48,18 @@ def normalize_events(payload, account: UUID):
     return [{"type": kind, "id": entity_id, "action": action} for kind, entity_id, action in sorted(result)]
 
 
+async def _shop_events(db, events):
+    document_ids = {UUID(event["id"]) for event in events if event["type"] == "customerorder"}
+    if not document_ids:
+        return events
+    known = set((await db.scalars(select(Order.moysklad_customerorder_id).where(
+        Order.moysklad_customerorder_id.in_(document_ids),
+    ))).all())
+    # The local export associates newly created orders after the POST returns.
+    # An unrelated creation or update should not create a remote lookup job.
+    return [event for event in events if event["type"] != "customerorder" or UUID(event["id"]) in known]
+
+
 async def accept_shadow_delivery(request: Request, db):
     expected = config.ORDER_SYNC_MS_WEBHOOK_SECRET
     account = coerce_uuid(config.ORDER_SYNC_MS_ACCOUNT_ID)
@@ -69,7 +82,7 @@ async def accept_shadow_delivery(request: Request, db):
         raise HTTPException(400, "Invalid MoySklad webhook JSON") from None
     if isinstance(payload, dict) and "accountId" in payload and coerce_uuid(payload["accountId"]) != account:
         raise HTTPException(403, "Webhook account mismatch")
-    events = normalize_events(payload, account)
+    events = await _shop_events(db, normalize_events(payload, account))
     if not events:
         return
     rows = []

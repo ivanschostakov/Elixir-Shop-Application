@@ -124,8 +124,23 @@ def canary_codes():
     return codes if len(codes) <= MAX_CANARIES else frozenset()
 
 
+def company_order_webhook_account():
+    if len(config.ORDER_SYNC_MS_WEBHOOK_SECRET or "") >= 32:
+        return coerce_uuid(config.ORDER_SYNC_MS_ACCOUNT_ID)
+    return None
+
+
+def company_order_events_enabled():
+    return config.ORDER_SYNC_CUSTOMER_VIEW_EVENT_ENABLED and company_order_webhook_account() is not None
+
+
+def _view_enabled(order):
+    return (getattr(order, "order_code", None) in canary_codes()
+            or (company_order_events_enabled() and getattr(order, "moysklad_customerorder_id", None) is not None))
+
+
 def company_view(order):
-    if getattr(order, "order_code", None) in canary_codes():
+    if _view_enabled(order):
         return (getattr(order, "checkout_snapshot", None) or {}).get(VIEW_KEY)
     return None
 
@@ -141,9 +156,9 @@ def company_payment_issue():
 
 
 async def save_company_view(db, order, remote, *, fulfillment=None, observed_at=None):
-    """Canary only. Never write checkout amounts, items, buyer identity or payment state."""
+    """Never write checkout amounts, items, buyer identity or payment state."""
     view = build_company_view(order, remote)
-    if order.order_code not in canary_codes():
+    if not _view_enabled(order):
         return {"customer_view": "shadow"}
     stamp = order.updated_at
     await db.refresh(order, with_for_update=True)
