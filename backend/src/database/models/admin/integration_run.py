@@ -1,8 +1,9 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Integer, String, Text, func, text
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Integer, String, Text, and_, case, func, or_, text
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.database import Base
@@ -46,3 +47,21 @@ class IntegrationRun(Base, IdPkMixin):
 
     requested_by: Mapped["Admin | None"] = relationship(foreign_keys=[requested_by_user_id])
     retry_of: Mapped["IntegrationRun | None"] = relationship(remote_side="IntegrationRun.id", foreign_keys=[retry_of_id])
+
+    @hybrid_property
+    def reported_status(self) -> str:
+        # 'success' also records that the worker handled the job without needing a retry.
+        skipped = (self.counters_json or {}).get("skipped")
+        if self.status == "success" and (skipped is True or isinstance(skipped, str) and skipped.strip()):
+            return "skipped"
+        return self.status
+
+    @reported_status.inplace.expression
+    @classmethod
+    def _reported_status_expression(cls):
+        skipped = cls.counters_json["skipped"]
+        skipped_run = or_(
+            and_(func.jsonb_typeof(skipped) == "string", func.btrim(skipped.astext, " \t\n\r") != ""),
+            and_(func.jsonb_typeof(skipped) == "boolean", skipped.astext == "true"),
+        )
+        return case((and_(cls.status == "success", skipped_run), "skipped"), else_=cls.status)

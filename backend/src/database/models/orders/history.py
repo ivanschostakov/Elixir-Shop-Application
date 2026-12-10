@@ -69,8 +69,16 @@ def normalize_order_status(value: str | None) -> str:
     return (value or "").strip()
 
 
+def _canceled_clause(order_model: type["Order"]) -> ColumnElement[bool]:
+    return or_(
+        order_model.status.in_(STATUS_LABELS_BY_CODE["canceled"]),
+        and_(order_model.is_canceled.is_(True), not_(order_model.status.in_(STATUS_LABELS_BY_CODE["refund_declined"]))),
+    )
+
+
 def _completed_clause(order_model: type["Order"]) -> ColumnElement[bool]:
     return or_(
+        _canceled_clause(order_model),
         order_model.status.in_(tuple(label for code in COMPLETED_STATUS_CODES for label in STATUS_LABELS_BY_CODE[code])),
         and_(
             order_model.is_active.is_(False),
@@ -95,43 +103,36 @@ def build_status_code_clause(order_model: type["Order"], status_code: OrderStatu
         )
 
     if status_code == "canceled":
-        return or_(
-            order_model.status.in_(STATUS_LABELS_BY_CODE["canceled"]),
-            and_(
-                order_model.is_canceled.is_(True),
-                not_(order_model.status.in_(STATUS_LABELS_BY_CODE["refund_declined"])),
-            ),
-        )
+        return _canceled_clause(order_model)
 
     if status_code == "completed":
         return and_(
             _completed_clause(order_model),
+            not_(_canceled_clause(order_model)),
             not_(
                 order_model.status.in_(
                     tuple(
                         label
-                        for code in ("delivered", "canceled", "refund_declined")
+                        for code in ("delivered", "refund_declined")
                         for label in STATUS_LABELS_BY_CODE[code]
                     )
                 )
             ),
         )
 
-    return order_model.status.in_(STATUS_LABELS_BY_CODE[status_code])
+    return and_(not_(_canceled_clause(order_model)), order_model.status.in_(STATUS_LABELS_BY_CODE[status_code]))
 
 
 def get_order_status_code(order: "Order") -> OrderStatusCode:
     status = normalize_order_status(order.status)
+    if order.is_canceled and status not in STATUS_LABELS_BY_CODE["refund_declined"]:
+        return "canceled"
     if status in (*STATUS_LABELS_BY_CODE["processing"], *STATUS_LABELS_BY_CODE["checkout_failed"]):
-        if order.is_canceled: return "canceled"
         if order.is_paid: return "paid" if order.is_active else "completed"
 
     for status_code in ORDER_STATUS_CODE_VALUES:
         if status in STATUS_LABELS_BY_CODE[status_code]:
             return status_code
-
-    if order.is_canceled:
-        return "canceled"
 
     if not order.is_active and order.is_paid:
         return "completed"

@@ -189,7 +189,7 @@ async def list_integrations(
             configured=configured,
             status=state,
             last_run_at=latest.started_at if latest else None,
-            last_run_status=latest.status if latest else None,
+            last_run_status=latest.reported_status if latest else None,
             last_error=latest.error if latest else None,
         ))
     return result
@@ -209,7 +209,9 @@ async def list_integration_runs(
     filters = []
     if provider:
         filters.append(IntegrationRun.provider == provider)
-    if run_status:
+    if run_status in {"success", "skipped"}:
+        filters.append(IntegrationRun.reported_status == run_status)
+    elif run_status:
         filters.append(IntegrationRun.status == run_status)
     if target_type:
         filters.append(IntegrationRun.target_type == target_type)

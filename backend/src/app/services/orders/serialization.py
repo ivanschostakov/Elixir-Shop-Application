@@ -85,7 +85,7 @@ def _serialize_order(request: Request, order: Order, *, products_by_id: dict[int
         user_id=order.user_id,
         delivery_address_id=order.delivery_address_id,
         recipient_id=order.recipient_id,
-        status=STATUS_LABELS_BY_CODE[code][0] if delivered or company_review or code in {"processing", "checkout_failed"} else "Оформляем заказ" if code == "preparing" else order.status,
+        status=STATUS_LABELS_BY_CODE[code][0] if delivered or company_review or code in {"processing", "checkout_failed", "canceled"} else "Оформляем заказ" if code == "preparing" else order.status,
         checkout_issue=issue,
         company_order=view,
         items_count=order.items_count,

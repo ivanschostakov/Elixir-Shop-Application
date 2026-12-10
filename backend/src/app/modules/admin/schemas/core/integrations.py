@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Any, Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 
 class IntegrationStatusRead(BaseModel):
@@ -19,7 +19,7 @@ class IntegrationRunRead(BaseModel):
     id: int
     provider: str
     operation: str
-    status: str
+    status: str = Field(validation_alias=AliasChoices("reported_status", "status"))
     target_type: str | None
     target_id: str | None
     retry_of_id: int | None

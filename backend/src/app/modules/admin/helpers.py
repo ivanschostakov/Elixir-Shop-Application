@@ -30,7 +30,7 @@ from src.app.services.review_attachments import build_review_attachment_url
 from src.app.services.admin.order_pricing import order_pricing_breakdown
 from src.app.services.orders import manager_delivery
 from src.database.models import Banner, BusinessContentPage, BusinessContentVersion, Order, Product, ProductCategory, ProductQuestion, Review, ReviewModerationEvent
-from src.database.models.orders.history import get_order_status_code
+from src.database.models.orders.history import STATUS_LABELS_BY_CODE, get_order_status_code
 from src.integrations.amocrm.links import amocrm_record_url
 from src.product_media import build_products_media_url
 
@@ -64,12 +64,13 @@ def customer_compact(user) -> CustomerCompact:
 
 def serialize_admin_order(order: Order) -> AdminOrderListItem:
     handoff = manager_delivery.receipt(order) if manager_delivery.accepted(order) else {}
+    status_code = get_order_status_code(order)
     return AdminOrderListItem(
         id=order.id,
         order_code=order.order_code,
         moysklad_customerorder_number=order.moysklad_customerorder_number,
-        status=order.status,
-        status_code=get_order_status_code(order),
+        status=STATUS_LABELS_BY_CODE["canceled"][0] if status_code == "canceled" else order.status,
+        status_code=status_code,
         customer=customer_compact(order.user),
         items_count=order.items_count,
         total_quantity=order.total_quantity,

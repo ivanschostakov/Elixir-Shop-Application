@@ -6,6 +6,7 @@ import { Link, useNavigate, useParams } from "react-router-dom"
 import { apiRequest } from "../../api/client"
 import type { IntegrationRun, OrderDetail, OrderStatusCode } from "../../api/types"
 import { useAuth } from "../../auth/AuthProvider"
+import { IntegrationRunStatus } from "../../components/IntegrationRunStatus"
 import { PageHeader } from "../../components/PageHeader"
 import { QueryState } from "../../components/QueryState"
 import { useLanguage } from "../../i18n/LanguageProvider"
@@ -16,7 +17,7 @@ import { OrderPricingSummary } from "./OrderPricingSummary"
 
 const allStatuses: OrderStatusCode[] = ["created", "invoice_sent", "paid", "waiting_response", "packaged", "sent", "delivered", "completed", "canceled", "refund_declined"]
 const activeRunStatuses = new Set(["queued", "running", "retrying"])
-const runColors: Record<string, string> = { queued: "default", running: "processing", retrying: "warning", success: "success", error: "error" }
+const finishedRunStatuses = new Set(["success", "skipped", "error"])
 
 export function OrderDetailPage() {
   const { orderId } = useParams()
@@ -41,7 +42,7 @@ export function OrderDetailPage() {
   const orderTitle = locale === "ru" ? "Заказ" : "Order"
   const latestRun = runs.data?.[0]
   useEffect(() => {
-    if (latestRun && (latestRun.status === "success" || latestRun.status === "error")) void query.refetch()
+    if (latestRun && finishedRunStatuses.has(latestRun.status)) void query.refetch()
   }, [latestRun?.finished_at, latestRun?.status])
   const runningOperations = new Set((runs.data || []).filter((run) => activeRunStatuses.has(run.status)).map((run) => run.operation))
   const queueTransition = (orderToTransition: OrderDetail) => {
@@ -130,7 +131,7 @@ export function OrderDetailPage() {
                   size="small"
                   locale={{ emptyText: copy.noRuns }}
                   dataSource={(runs.data || []).slice(0, 5)}
-                  renderItem={(run) => <List.Item extra={<Tag color={runColors[run.status] || "default"}>{domainLabel(run.status, locale)}</Tag>}><div className="table-primary"><span>{domainLabel(run.operation, locale)}</span><small>{dateTime(run.started_at, locale)} · {run.attempts}/{run.max_attempts}</small></div></List.Item>}
+                  renderItem={(run) => <List.Item extra={<IntegrationRunStatus run={run} locale={locale} />}><div className="table-primary"><span>{domainLabel(run.operation, locale)}</span><small>{dateTime(run.started_at, locale)} · {run.attempts}/{run.max_attempts}</small></div></List.Item>}
                 />
               </Card>
               <Card title={copy.timeline}>

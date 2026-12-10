@@ -5,6 +5,7 @@ import { Link, useSearchParams } from "react-router-dom"
 import { apiRequest, queryString } from "../api/client"
 import type { IntegrationQueueHealth, IntegrationRun, IntegrationStatus, Page } from "../api/types"
 import { useAuth } from "../auth/AuthProvider"
+import { IntegrationRunStatus } from "../components/IntegrationRunStatus"
 import { PageHeader } from "../components/PageHeader"
 import { QueryState } from "../components/QueryState"
 import { useLanguage } from "../i18n/LanguageProvider"
@@ -17,14 +18,6 @@ const stateMeta = {
   error: { color: "red", icon: <CloseCircleOutlined /> },
   disabled: { color: "default", icon: <PauseCircleOutlined /> },
 } as const
-
-const runColor: Record<string, string> = {
-  queued: "default",
-  running: "processing",
-  retrying: "warning",
-  success: "success",
-  error: "error",
-}
 
 export function IntegrationsPage() {
   const { locale } = useLanguage()
@@ -80,7 +73,7 @@ export function IntegrationsPage() {
           if (row.target_type === "product" && row.target_id && hasPermission("catalog.read")) return <Link to={`/catalog/products?product_id=${row.target_id}`}>{label}</Link>
           return label
         } },
-        { title: copy.status, dataIndex: "status", render: (value: string) => <Tag color={runColor[value] || "default"}>{domainLabel(value, locale)}</Tag> },
+        { title: copy.status, key: "status", render: (_, row) => <IntegrationRunStatus run={row} locale={locale} /> },
         { title: copy.attempts, key: "attempts", render: (_, row) => `${row.attempts}/${row.max_attempts}` },
         { title: copy.started, dataIndex: "started_at", render: (value: string) => dateTime(value, locale) },
         { title: copy.finished, dataIndex: "finished_at", render: (value: string | null, row) => dateTime(value || row.next_attempt_at, locale) },

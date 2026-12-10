@@ -315,6 +315,10 @@ async def _run_order_operation(operation: str, target_id: str | None) -> dict[st
             return await prepare_robot_invoice(db, order)
 
         if operation == "moysklad_order_sync":
+            if not order.moysklad_customerorder_id and (order.is_canceled or order.payment_status == "canceled"):
+                return {"skipped": "closed"}
+            if manual_review.identity_review(order):
+                return {"skipped": "identity_review"}
             if (order.checkout_snapshot or {}).get("manager_delivery") or (
                     checkout_deadline.elapsed(order.checkout_snapshot or {})
                     and await checkout_deadline.manager_owns_documents(db, order)):
