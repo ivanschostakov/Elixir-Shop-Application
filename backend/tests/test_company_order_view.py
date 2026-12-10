@@ -73,6 +73,9 @@ def test_company_view_event_rollout_requires_authenticated_receiver(monkeypatch,
 
     monkeypatch.setattr(view.config, "ORDER_SYNC_MS_WEBHOOK_SECRET", "test-secret-" * 4)
     assert view.company_view(order)["order_number"] == remote["name"]
+    monkeypatch.setattr(view.config, "ORDER_SYNC_MS_WEBHOOK_SECRET", "")
+    monkeypatch.setattr(view.config, "ORDER_SYNC_MS_DIRECT_KEY_SHA256", "b" * 64)
+    assert view.company_view(order)["order_number"] == remote["name"]
     order.moysklad_customerorder_id = None
     assert view.company_view(order) is None
 

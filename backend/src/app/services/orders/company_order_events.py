@@ -10,12 +10,13 @@ from src.app.modules.webhooks.moysklad import PROVIDER
 from src.database import SessionLocal
 from src.database.models import Order, WebhookDelivery
 from src.integrations.moysklad.client import get_moysklad_client
+from src.integrations.moysklad.webhook_settings import webhook_account
 from src.normalize import coerce_uuid
 
 from .company_fulfillment import KINDS, read_fulfillment, resolve_order_reference
 from .company_order_view import (
     MAX_CANARIES, VIEW_KEY, _verified_identity, canary_codes, company_order_events_enabled,
-    company_order_webhook_account, save_company_view,
+    save_company_view,
 )
 from .moysklad_payment_events import _claim, _complete
 
@@ -81,7 +82,7 @@ async def drain_company_orders(stop_event):
     event_rollout = company_order_events_enabled()
     if not codes and not event_rollout:
         return
-    account = company_order_webhook_account()
+    account = webhook_account()
     event = WebhookDelivery.payload_json
     scope = WebhookDelivery.provider == RECHECK_PROVIDER
     if account:

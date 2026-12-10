@@ -22,6 +22,7 @@ from src.integrations.moysklad.client import get_moysklad_client
 from src.integrations.moysklad.idempotency import build_customerorder_external_code
 from src.integrations.moysklad.order_sync.positions import _load_assortment_refs
 from src.integrations.moysklad.settlement_checkout import entity_id
+from src.integrations.moysklad.webhook_settings import webhook_account
 from src.normalize import coerce_uuid
 
 PRODUCTS_CATALOG = 6629
@@ -211,9 +212,8 @@ async def drain_composition_shadow(stop_event):
     from .moysklad_payment_events import _claim, _complete
 
     event = WebhookDelivery.payload_json
-    account = coerce_uuid(config.ORDER_SYNC_MS_ACCOUNT_ID)
-    handles_ms_events = bool(config.ORDER_SYNC_MS_WEBHOOK_SECRET and account and not canary_codes()
-                             and not company_order_events_enabled())
+    account = webhook_account()
+    handles_ms_events = bool(account and not canary_codes() and not company_order_events_enabled())
     while not stop_event.is_set():
         try:
             scope = WebhookDelivery.provider == AMO_PROVIDER

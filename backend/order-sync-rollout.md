@@ -40,6 +40,14 @@ IntellectMoney invoice. It does not replay the event or update the order.
   references in `webhook_deliveries` under `moysklad_order_shadow`. No
   payload URL is followed. Do not put the backend credential in a
   subscription URL or access logs.
+- For a separate MoySklad subscription without a trusted proxy, use the
+  HTTPS path `/api/v1/webhooks/moysklad/direct?key=<random-32-byte-hex>`.
+  Keep this separate, inbox-only key out of chat, shell arguments, reverse
+  proxy access logs and Git; configure only its SHA-256 digest as
+  `ORDER_SYNC_MS_DIRECT_KEY_SHA256` together with `ORDER_SYNC_MS_ACCOUNT_ID`.
+  Uvicorn skips access logs for this route. Accept only order UPDATE and
+  paymentin CREATE/UPDATE on this direct route, and start with payment
+  mode `shadow` and an explicit `ORDER_SYNC_MS_PAYMENT_CANARY_CODES` list.
 - `ORDER_SYNC_MS_PAYMENT_MODE=shadow`: process normalized `paymentin` CREATE
   and UPDATE events at most once per worker tick. Accept either a direct order
   allocation or an invoice allocation, and retain the outcome. This mode

@@ -1,6 +1,8 @@
 """Durable shadow inbox; accepting a webhook does not change an order."""
+import hashlib
 import hmac
 import json
+import logging
 import re
 from collections.abc import Mapping
 from uuid import UUID
@@ -12,10 +14,14 @@ from sqlalchemy.dialects.postgresql import insert
 import config
 from src.database.crud.webhooks import payload_digest
 from src.database.models import Order, WebhookDelivery
+from src.integrations.moysklad.webhook_settings import direct_key_digest
 from src.normalize import coerce_uuid
 
 
 PROVIDER = "moysklad_order_shadow"
+DIRECT_WEBHOOK_PATH = "/moysklad/direct"
+DIRECT_EVENTS = {("customerorder", "UPDATE"), ("paymentin", "CREATE"), ("paymentin", "UPDATE")}
+log = logging.getLogger(__name__)
 MAX_BODY = 128 * 1024
 MAX_EVENTS = 100
 ENTITIES = {"customerorder", "invoiceout", "paymentin", "cashin", "demand", "salesreturn", "paymentout", "cashout"}
@@ -68,6 +74,29 @@ async def accept_shadow_delivery(request: Request, db):
     provided = request.headers.get("x-order-sync-secret", "")
     if not hmac.compare_digest(provided.encode(), expected.encode()):
         raise HTTPException(403, "Webhook verification failed")
+    await store_delivery(request, db, account)
+
+
+def authenticate_direct_delivery(request: Request):
+    digest = direct_key_digest()
+    account = coerce_uuid(config.ORDER_SYNC_MS_ACCOUNT_ID)
+    supplied = request.query_params.getlist("key")
+    if not digest or not account or len(supplied) != 1 or not re.fullmatch(r"[a-f0-9]{64}", supplied[0]):
+        raise HTTPException(404)
+    if not hmac.compare_digest(hashlib.sha256(supplied[0].encode("ascii")).hexdigest(), digest):
+        raise HTTPException(404)
+    return account
+
+
+class DirectWebhookAccessFilter(logging.Filter):
+    def filter(self, record):
+        # Uvicorn puts the complete request target, including its query, in args[2].
+        args = record.args
+        return not (isinstance(args, tuple) and len(args) >= 3
+                    and f"/webhooks{DIRECT_WEBHOOK_PATH}" in str(args[2]))
+
+
+async def store_delivery(request: Request, db, account: UUID, *, direct=False):
     request_id = request.query_params.get("requestId", "")
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", request_id):
         raise HTTPException(400, "Missing or invalid MoySklad request ID")
@@ -82,8 +111,13 @@ async def accept_shadow_delivery(request: Request, db):
         raise HTTPException(400, "Invalid MoySklad webhook JSON") from None
     if isinstance(payload, dict) and "accountId" in payload and coerce_uuid(payload["accountId"]) != account:
         raise HTTPException(403, "Webhook account mismatch")
-    events = await _shop_events(db, normalize_events(payload, account))
+    normalized = normalize_events(payload, account)
+    if direct:
+        normalized = [event for event in normalized if (event["type"], event["action"]) in DIRECT_EVENTS]
+    events = await _shop_events(db, normalized)
     if not events:
+        if direct:
+            log.info("MoySklad direct notification: no relevant events")
         return
     rows = []
     for event in events:
@@ -94,3 +128,5 @@ async def accept_shadow_delivery(request: Request, db):
         })
     await db.execute(insert(WebhookDelivery).values(rows).on_conflict_do_nothing())
     await db.commit()
+    if direct:
+        log.info("MoySklad direct notification: %d linked or payment events accepted", len(events))

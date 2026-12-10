@@ -22,6 +22,7 @@ from src.integrations.moysklad.settlement_checkout import (
     INVOICE_SPENT_ATTRIBUTE, ORDER_SPENT_ATTRIBUTE, SOURCE_KIND, attributes, display_spent_rubles, entity_id, money,
     verify_ruble_currency,
 )
+from src.integrations.moysklad.webhook_settings import webhook_account
 from src.normalize import coerce_uuid
 
 from . import manager_delivery, sbp_retries
@@ -84,8 +85,7 @@ def uses_incoming_signal(order):
 
 
 def _payment_canary_codes():
-    if (config.ORDER_SYNC_MS_PAYMENT_MODE == "apply" and len(config.ORDER_SYNC_MS_WEBHOOK_SECRET or "") >= 32
-            and coerce_uuid(config.ORDER_SYNC_MS_ACCOUNT_ID)):
+    if config.ORDER_SYNC_MS_PAYMENT_MODE == "apply" and webhook_account():
         return config.ORDER_SYNC_MS_PAYMENT_CANARY_CODES
     return ()
 

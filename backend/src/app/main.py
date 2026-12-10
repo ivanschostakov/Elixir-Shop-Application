@@ -15,6 +15,7 @@ from uvicorn import Config, Server
 from config import CORS_ALLOWED_ORIGINS
 from src.app.services.cache import get_cache_service
 from src.app.services.platform_availability import CATALOG_VARY
+from .modules.webhooks.moysklad import DirectWebhookAccessFilter
 from .router import api_router
 from ..integrations.ai import get_professor_client
 from ..integrations.delivery.geo import get_geo_client
@@ -105,6 +106,7 @@ async def healthcheck() -> dict[str, str]: return {"status": "ok"}
 
 
 async def run_app():
+    logging.getLogger("uvicorn.access").addFilter(DirectWebhookAccessFilter())
     server = Server(Config(app, host=HOST, port=PORT, reload=False, log_config=None))
     await server.serve()
     logger.warning("uvicorn server stopped")

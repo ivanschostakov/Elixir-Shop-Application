@@ -30,7 +30,7 @@ from src.integrations.moysklad.amgroup import uses_amgroup
 
 from .service import _amocrm_payload_int, _amocrm_webhook_verified, _coerce_amocrm_int, _first_payload_value, _header_value, _parse_intellectmoney_payload, _request_client_ip
 from .service import AMO_LINK_WINDOW, amocrm_event_time, amocrm_title_code, amocrm_transition_concern, amocrm_website_order
-from .moysklad import accept_shadow_delivery
+from .moysklad import DIRECT_WEBHOOK_PATH, accept_shadow_delivery, authenticate_direct_delivery, store_delivery
 from config import TELEGRAM_WEBHOOK_SECRET_TOKEN, WEBHOOK_RATE_LIMIT_MAX_REQUESTS, WEBHOOK_RATE_LIMIT_WINDOW_SECONDS
 
 webhooks_router = APIRouter(prefix="/webhooks", tags=["webhooks"])
@@ -198,6 +198,14 @@ async def moysklad_webhook(request: Request, db: AsyncSession = Depends(get_db))
     await enforce_rate_limit(request, scope="webhooks:moysklad", limit=WEBHOOK_RATE_LIMIT_MAX_REQUESTS,
                              window_seconds=WEBHOOK_RATE_LIMIT_WINDOW_SECONDS)
     await accept_shadow_delivery(request, db)
+
+
+@webhooks_router.post(DIRECT_WEBHOOK_PATH, status_code=204, include_in_schema=False)
+async def moysklad_direct_webhook(request: Request, db: AsyncSession = Depends(get_db)):
+    account = authenticate_direct_delivery(request)
+    await enforce_rate_limit(request, scope="webhooks:moysklad", limit=WEBHOOK_RATE_LIMIT_MAX_REQUESTS,
+                             window_seconds=WEBHOOK_RATE_LIMIT_WINDOW_SECONDS)
+    await store_delivery(request, db, account, direct=True)
     return Response(status_code=204)
 
 

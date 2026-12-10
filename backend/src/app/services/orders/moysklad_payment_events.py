@@ -11,6 +11,7 @@ from src.database import SessionLocal
 from src.database.models import Order, WebhookDelivery
 from src.integrations.moysklad.client import get_moysklad_client
 from src.integrations.moysklad.settlement_checkout import entity_id
+from src.integrations.moysklad.webhook_settings import webhook_account
 from src.normalize import coerce_uuid
 
 from . import manager_payment_reconciliation as payments
@@ -52,6 +53,9 @@ async def process_incoming_payment(db, client, payment_id, *, apply=False):
     if apply and payments.uses_incoming_signal(order):
         result = await payments.reconcile(db, order.id, expected_payment_id=payment_id)
         return {"code": order.order_code, **result}
+    codes = config.ORDER_SYNC_MS_PAYMENT_CANARY_CODES
+    if codes and order.order_code not in codes:
+        return {"outcome": "outside_payment_pilot"}
     return {"code": order.order_code, **await payments.inspect_manager_payment(
         client, order, expected_payment_id=payment_id,
     )}
@@ -99,8 +103,8 @@ async def _complete(row_id, lease, attempts, payload, result=None, error=None):
 
 async def drain_incoming_payments(stop_event):
     """Give accounting its own lane; it must never hold up checkout."""
-    if (config.ORDER_SYNC_MS_PAYMENT_MODE not in {"shadow", "apply"}
-            or len(config.ORDER_SYNC_MS_WEBHOOK_SECRET or "") < 32 or not coerce_uuid(config.ORDER_SYNC_MS_ACCOUNT_ID)):
+    account = webhook_account()
+    if config.ORDER_SYNC_MS_PAYMENT_MODE not in {"shadow", "apply"} or not account:
         return
     client = get_moysklad_client()
     while not stop_event.is_set():
@@ -108,7 +112,7 @@ async def drain_incoming_payments(stop_event):
             payload = WebhookDelivery.payload_json
             item = await _claim(
                 WebhookDelivery.provider == PROVIDER,
-                payload["account_id"].astext == str(coerce_uuid(config.ORDER_SYNC_MS_ACCOUNT_ID)),
+                payload["account_id"].astext == str(account),
                 payload["event"]["type"].astext == "paymentin",
                 payload["event"]["action"].astext.in_(("CREATE", "UPDATE")),
             )

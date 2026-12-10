@@ -8,6 +8,7 @@ from src.integrations.moysklad.amgroup import linked_lead_id
 from src.integrations.moysklad.client.common import CUSTOMER_ORDER_ATTR_IDS
 from src.integrations.moysklad.idempotency import build_customerorder_external_code
 from src.integrations.moysklad.settlement_checkout import attributes, entity_id, money, order_settlement
+from src.integrations.moysklad.webhook_settings import webhook_account
 from src.normalize import coerce_uuid
 
 VIEW_KEY = "confirmed_company_order"
@@ -124,14 +125,8 @@ def canary_codes():
     return codes if len(codes) <= MAX_CANARIES else frozenset()
 
 
-def company_order_webhook_account():
-    if len(config.ORDER_SYNC_MS_WEBHOOK_SECRET or "") >= 32:
-        return coerce_uuid(config.ORDER_SYNC_MS_ACCOUNT_ID)
-    return None
-
-
 def company_order_events_enabled():
-    return config.ORDER_SYNC_CUSTOMER_VIEW_EVENT_ENABLED and company_order_webhook_account() is not None
+    return config.ORDER_SYNC_CUSTOMER_VIEW_EVENT_ENABLED and webhook_account() is not None
 
 
 def _view_enabled(order):

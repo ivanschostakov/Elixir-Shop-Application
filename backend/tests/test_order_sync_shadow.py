@@ -1,3 +1,5 @@
+import hashlib
+import logging
 from pathlib import Path
 import subprocess
 import sys
@@ -13,7 +15,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import config
 from src.app.modules.webhooks import router
-from src.app.modules.webhooks.moysklad import PROVIDER
+from src.app.modules.webhooks.moysklad import PROVIDER, DirectWebhookAccessFilter
 from src.database import get_db
 from src.app.services.orders import moysklad_payment_events as events
 from src import database
@@ -30,6 +32,47 @@ def test_order_sync_audit_starts_in_a_fresh_process():
         cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
     assert "--composition" in result.stdout
+
+
+def test_direct_webhook_key_is_not_written_to_access_log():
+    filter_ = DirectWebhookAccessFilter()
+    args = ("127.0.0.1", "POST", "/api/v1/webhooks/moysklad/direct?key=secret", "1.1", 204)
+    record = logging.LogRecord("uvicorn.access", logging.INFO, "", 1, '%s - "%s %s HTTP/%s" %d', args, None)
+    assert not filter_.filter(record)
+    record.args = ("127.0.0.1", "GET", "/health", "1.1", 200)
+    assert filter_.filter(record)
+
+
+@pytest.mark.anyio
+async def test_direct_webhook_uses_its_own_key_and_never_queues_unsupported_events(monkeypatch):
+    key = "a" * 64
+    account, payment, other = uuid4(), uuid4(), uuid4()
+    monkeypatch.setattr(config, "ORDER_SYNC_MS_ACCOUNT_ID", str(account))
+    monkeypatch.setattr(config, "ORDER_SYNC_MS_DIRECT_KEY_SHA256", hashlib.sha256(key.encode()).hexdigest())
+    monkeypatch.setattr(config, "ORDER_SYNC_MS_WEBHOOK_SECRET", "")
+    limit = AsyncMock()
+    monkeypatch.setattr(router, "enforce_rate_limit", limit)
+    db = SimpleNamespace(execute=AsyncMock(), commit=AsyncMock())
+    app = FastAPI()
+    app.include_router(router.webhooks_router)
+    app.dependency_overrides[get_db] = lambda: db
+    body = {"events": [{"accountId": str(account), "action": "CREATE", "meta": {
+        "type": kind, "href": f"https://api.moysklad.ru/api/remap/1.2/entity/{kind}/{uid}"}}
+        for kind, uid in (("paymentin", payment), ("demand", other))]}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        url = "/webhooks/moysklad/direct?requestId=direct-test"
+        assert (await client.post(url, json=body)).status_code == 404
+        assert (await client.post(f"{url}&key={'b' * 64}", json=body)).status_code == 404
+        assert (await client.post(f"{url}&key={key}&key={key}", json=body)).status_code == 404
+        limit.assert_not_awaited()
+        assert (await client.post(f"{url}&key={key}", json={**body, "accountId": str(uuid4())})).status_code == 403
+        assert (await client.post(f"{url}&key={key}", json=body)).status_code == 204
+
+    statement = db.execute.await_args.args[0].compile()
+    assert statement.params["payload_json_m0"]["event"]["id"] == str(payment)
+    assert "payload_json_m1" not in statement.params
+    assert not any(key in str(value) for value in statement.params.values())
+    db.commit.assert_awaited_once()
 
 
 @pytest.mark.anyio
