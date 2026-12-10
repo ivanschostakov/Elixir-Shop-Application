@@ -33,7 +33,7 @@ function setup(program, options = {}) {
     const getMyReviewPromotions = async () => []
     const getMyAppRewards = async () => null
     const resources = new Map([
-        [getMyPromotions, { data: options.promotions ?? [], error: options.offerError ?? null }],
+        [getMyPromotions, { data: options.offerLoading ? null : options.promotions ?? [], error: options.offerError ?? null, loading: !!options.offerLoading }],
         [getMyReviewPromotions, { data: options.reviewError ? null : [], error: options.reviewError ?? null }],
         [getMyAppRewards, { data: { welcome_balance_rubles: "345.50", welcome_expires_at: "2026-12-01T16:00:00Z", text_review_points: 75, photo_review_points: 150 } }],
     ])
@@ -214,20 +214,12 @@ test("purchase navigation, empty review promotions and welcome balance use separ
     assert.equal(h.destination(), "/profile-history")
     const reviews = h.details("Бонусы за отзывы")
     assert.equal(reviews, null)
-    assert.equal(h.alerts[0].message, "На данный момент акций нет.")
+    assert.equal(h.alerts[0].title, "На данный момент акций нет.")
     const welcome = h.details("Приветственный бонус")
     assert.ok(textOf(welcome).includes(money.formatSettlementMoney("345.50", 0)))
     assert.ok(textOf(welcome).includes("Действует до"))
     press(welcome, "Закрыть")
     assert.equal(all(h.menu(), n => typeof n.type === "function").length, 0)
-})
-
-test("a failed review promotions request offers retry instead of showing an empty promotion alert", () => {
-    const h = setup(1, { reviewError: "offline" })
-    const reviews = h.details("Бонусы за отзывы")
-    assert.match(textOf(reviews), /Не удалось загрузить акции/)
-    assert.match(textOf(reviews), /Повторить/)
-    assert.deepEqual(h.alerts, [])
 })
 
 test("an eligible customer can choose an own code from the native prompt in the promo section", async () => {
@@ -243,6 +235,28 @@ test("an eligible customer can choose an own code from the native prompt in the 
     assert.match(textOf(h.details("Промокоды")), /Мой-Код/)
 })
 
+test("catalog offers do not show an empty page or an alert while loading", () => {
+    const fetching = setup(2, { offerLoading: true })
+    assert.equal(fetching.details("Акции каталога"), null)
+    assert.deepEqual(fetching.alerts, [])
+})
+
+test("empty or failed promotions in either section show only the same native OK alert", () => {
+    for (const [label, error] of [["Акции каталога", "offerError"], ["Бонусы за отзывы", "reviewError"]]) {
+        for (const platform of ["ios", "android"]) {
+            for (const failure of [undefined, "offline"]) {
+                const h = setup(2, { platform, [error]: failure })
+                assert.equal(h.details(label), null)
+                assert.equal(h.alerts.length, 1)
+                assert.equal(h.alerts[0].title, "На данный момент акций нет.")
+                assert.equal(h.alerts[0].message, undefined)
+                assert.deepEqual(h.alerts[0].buttons, [{ text: "OK" }])
+                assert.equal(all(h.menu(), n => typeof n.type === "function").length, 0)
+            }
+        }
+    }
+})
+
 test("catalog offers open their category and product routes", () => {
     const h = setup(2, { promotions: [
         { kind: "category", title: "Category A", category_id: 7, product_id: 4, discount_percent: "5" },
@@ -252,9 +266,7 @@ test("catalog offers open their category and product routes", () => {
     assert.deepEqual(h.destination(), { pathname: "/discover", params: { categoryId: "7" } })
     press(h.details("Акции каталога"), "Product B")
     assert.equal(h.destination(), "/products/9")
-    const failed = setup(0, { offerError: "offline" }).details("Акции каталога")
-    assert.ok(textOf(failed).includes("Повторить"))
-    assert.ok(!textOf(failed).includes(translate("profile.discounts.empty")))
+    assert.deepEqual(h.alerts, [])
 })
 
 test("a deferred offer can be accepted from terms; codes do not depend on program or eligibility", () => {

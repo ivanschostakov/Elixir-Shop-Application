@@ -55,24 +55,25 @@ export function DiscountsDetails({ section, account, accountStatus, userId, onCl
     const [ownNotice, setOwnNotice] = useState("")
     const pendingAction = useRef<"bind" | "unlink" | "claim" | null>(null)
     const nativePromoPrompt = hasNativePersonalPromoPrompt()
+    const promotionSection = section === "offers" || section === "reviews"
     const offers = useAsyncData<ProfilePromotionResponse[] | null>({
-        deps: [userId, section], enabled: section === "offers" || section === "reviews",
+        deps: [userId, section], enabled: promotionSection,
         fetcher: section === "reviews" ? getMyReviewPromotions : getMyPromotions, initialData: null, showErrorAlert: false,
     })
     const rewards = useAsyncData<AppRewardsResponse | null>({
         deps: [userId], enabled: section === "welcome", fetcher: getMyAppRewards, initialData: null, showErrorAlert: false,
     })
     const resource = section === "welcome" ? rewards : offers
-    const noReviewPromotions = section === "reviews" && !offers.loading && !offers.error && offers.data?.length === 0
-    const reviewNoticeShown = useRef(false)
+    const noPromotions = promotionSection && !offers.loading && (Boolean(offers.error) || offers.data?.length === 0)
+    const emptyNoticeShown = useRef(false)
     useEffect(() => {
-        if (!noReviewPromotions || reviewNoticeShown.current) return
-        reviewNoticeShown.current = true
-        const message = t("profile.discounts.reviewPromotionsEmpty")
+        if (!noPromotions || emptyNoticeShown.current) return
+        emptyNoticeShown.current = true
+        const message = t("profile.discounts.promotionsEmpty")
         onClose()
         if (Platform.OS === "web") window.alert(message)
-        else Alert.alert(t("profile.discounts.reviews"), message, [{ text: t("common.close") }])
-    }, [noReviewPromotions, onClose, t])
+        else Alert.alert(message, undefined, [{ text: "OK" }])
+    }, [noPromotions, onClose, t])
     function openRoute(href: Href) {
         onClose()
         router.push(href)
@@ -171,7 +172,7 @@ export function DiscountsDetails({ section, account, accountStatus, userId, onCl
         }
     }
 
-    if (noReviewPromotions || (section === "reviews" && offers.loading && !offers.data)) return null
+    if (noPromotions || (promotionSection && offers.loading && !offers.data)) return null
 
     return <Modal visible transparent animationType="fade" onRequestClose={close}>
         <View style={styles.modalBackdrop}>
@@ -260,9 +261,7 @@ export function DiscountsDetails({ section, account, accountStatus, userId, onCl
                         </View>}
                     </>}
 
-                    {(section === "offers" || section === "reviews") && <>
-                        {section === "offers" && !offers.loading && !offers.error && offers.data?.length === 0 &&
-                            <Text style={styles.body}>{t("profile.discounts.empty")}</Text>}
+                    {promotionSection && <>
                         {offers.data?.map(promotion => <Pressable key={`${promotion.kind}-${promotion.category_id ?? promotion.product_id}-${promotion.product_id}`}
                             accessibilityRole="button" onPress={() => openRoute(promotion.kind === "category" && promotion.category_id
                                 ? { pathname: ROUTES.discover, params: { categoryId: String(promotion.category_id) } }
@@ -286,9 +285,9 @@ export function DiscountsDetails({ section, account, accountStatus, userId, onCl
                                 <Text style={styles.body}>{t("profile.discounts.expires")} {new Date(rewards.data.welcome_expires_at).toLocaleString(getTranslationLocale(), {dateStyle: "medium", timeStyle: "short"})}</Text>}
                         </View>}
                     </>}
-                    {(section === "offers" || section === "reviews" || section === "welcome") && <>
+                    {(promotionSection || section === "welcome") && <>
                         {resource.loading && <ActivityIndicator accessibilityLabel={t("common.loading")} color={accentPalette.primary} />}
-                        {resource.error && <><Text style={styles.body}>{t(section === "reviews" ? "profile.discounts.reviewPromotionsError" : "profile.settlement.unavailable")}</Text>
+                        {section === "welcome" && resource.error && <><Text style={styles.body}>{t("profile.settlement.unavailable")}</Text>
                             <Pressable accessibilityRole="button" onPress={() => void resource.reload()} style={styles.action}>
                                 <Text style={styles.actionLabel}>{t("common.retry")}</Text>
                             </Pressable></>}
