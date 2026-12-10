@@ -323,3 +323,58 @@ def test_payment_signal_observes_direct_payments_without_enabling_writes(case, m
     assert not case.order.is_paid
     case.db.execute.assert_not_awaited()
     case.db.commit.assert_not_awaited()
+
+
+def enable_all_payments(case, monkeypatch):
+    monkeypatch.setattr(reconcile.config, "ORDER_SYNC_MS_PAYMENT_MODE", "apply")
+    monkeypatch.setattr(reconcile.config, "ORDER_SYNC_MS_DIRECT_KEY_SHA256", "a" * 64)
+    monkeypatch.setattr(reconcile.config, "ORDER_SYNC_MS_ACCOUNT_ID", str(uuid4()))
+    monkeypatch.setattr(reconcile.config, "ORDER_SYNC_MS_PAYMENT_ALL_ENABLED", True)
+    monkeypatch.setattr(reconcile.config, "ORDER_SYNC_MS_PAYMENT_CANARY_CODES", ["EP-SOMEONEELSE"])
+    case.order.checkout_snapshot.update(client_platform="ios", crm_order_owner="amgroup")
+
+
+@pytest.mark.parametrize("via_webhook", [False, True])
+def test_global_rollout_confirms_manual_payment_outside_allowlist(case, monkeypatch, via_webhook):
+    configure_direct_payment(case, monkeypatch)
+    enable_all_payments(case, monkeypatch)
+    pid = case.pid if via_webhook else None
+    assert reconcile.uses_incoming_signal(case.order)
+    if not via_webhook:
+        assert asyncio.run(reconcile.schedule(case.db, case.order, expedite=True))
+    assert asyncio.run(reconcile.reconcile(case.db, case.order.id, expected_payment_id=pid))["paid"]
+    assert asyncio.run(reconcile.reconcile(case.db, case.order.id, expected_payment_id=pid))["skipped"]
+    assert payments._payment_status_payload(case.order)["invoice_id"] is None
+    case.db.add.assert_called_once()
+    case.client.get_invoiceout.assert_not_awaited()
+
+
+def test_global_polling_fallback_never_confirms_with_an_open_qr(case, monkeypatch):
+    enable_all_payments(case, monkeypatch)
+    assert reconcile.uses_incoming_signal(case.order)
+    result = apply(case)
+    assert result["waiting_for_qr_close"]
+    assert not case.order.is_paid and case.order.payment_invoice_id == "api-invoice"
+    case.db.add.assert_not_called()
+    case.bank["State"] = "Canceled"
+    assert apply(case)["paid"]
+    assert case.order.payment_invoice_id is None
+
+
+def test_global_rollout_does_not_claim_an_ordinary_sbp_checkout(case, monkeypatch):
+    enable_all_payments(case, monkeypatch)
+    case.order.checkout_snapshot.pop("manager_delivery")
+    assert not reconcile.uses_incoming_signal(case.order)
+    assert asyncio.run(reconcile.reconcile(case.db, case.order.id, expected_payment_id=case.pid)) == {
+        "skipped": "wrong_payment_trigger",
+    }
+    case.client.get_customer_order.assert_not_awaited()
+
+
+def test_global_webhook_accepts_invoice_allocation_even_if_order_also_lists_the_payment(case, monkeypatch):
+    enable_all_payments(case, monkeypatch)
+    case.bank["State"] = "Canceled"
+    case.remote["payments"] = [case.ref("paymentin", case.pid)]
+    result = asyncio.run(reconcile.reconcile(case.db, case.order.id, expected_payment_id=case.pid))
+    assert result["paid"] and case.order.moysklad_invoiceout_id == case.iid
+    case.client.get_invoiceout.assert_awaited_once_with(case.iid)

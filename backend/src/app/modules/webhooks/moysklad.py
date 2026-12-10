@@ -14,7 +14,7 @@ from sqlalchemy.dialects.postgresql import insert
 import config
 from src.database.crud.webhooks import payload_digest
 from src.database.models import Order, WebhookDelivery
-from src.integrations.moysklad.webhook_settings import direct_key_digest
+from src.integrations.moysklad.webhook_settings import FULFILLMENT_ENTITIES, direct_key_digest
 from src.normalize import coerce_uuid
 
 
@@ -24,7 +24,7 @@ DIRECT_EVENTS = {("customerorder", "UPDATE"), ("paymentin", "CREATE"), ("payment
 log = logging.getLogger(__name__)
 MAX_BODY = 128 * 1024
 MAX_EVENTS = 100
-ENTITIES = {"customerorder", "invoiceout", "paymentin", "cashin", "demand", "salesreturn", "paymentout", "cashout"}
+ENTITIES = {"customerorder", "invoiceout", "paymentin", "cashin"} | FULFILLMENT_ENTITIES
 HREF = re.compile(
     r"https://(?:api|online)\.moysklad\.ru/api/remap/1\.[12]/entity/([a-z]+)/([a-f0-9-]{36})", re.I
 )
@@ -113,7 +113,8 @@ async def store_delivery(request: Request, db, account: UUID, *, direct=False):
         raise HTTPException(403, "Webhook account mismatch")
     normalized = normalize_events(payload, account)
     if direct:
-        normalized = [event for event in normalized if (event["type"], event["action"]) in DIRECT_EVENTS]
+        normalized = [event for event in normalized if (event["type"], event["action"]) in DIRECT_EVENTS
+                      or (config.ORDER_SYNC_MS_FULFILLMENT_WEBHOOK_ENABLED and event["type"] in FULFILLMENT_ENTITIES)]
     events = await _shop_events(db, normalized)
     if not events:
         if direct:

@@ -46,7 +46,31 @@ async def test_partial_refund_and_return_are_distinct_and_reference_duplicates_a
     assert reply == {"shipments_count": 1, "returns_count": 1, "goods_return_rubles": "150.00",
                      "refunded_rubles": "100.00", "document_refs": sorted(str(ids[k]) for k in ("demand", "salesreturn", "paymentout"))}
     assert client.get_fulfillment_document.await_count == 3
-    assert await fulfillment.resolve_order_reference(client, "paymentout", ids["paymentout"]) == ids["customerorder"]
+    assert await fulfillment.resolve_order_references(client, "paymentout", ids["paymentout"]) == {ids["customerorder"]}
+
+
+@pytest.mark.anyio
+async def test_one_payout_can_refresh_returns_from_two_orders(accounting_graph):
+    _, stored, ids, _ = accounting_graph
+    extra = {kind: uuid4() for kind in ("customerorder", "demand", "salesreturn")}
+
+    def ref(kind, uid):
+        return {"meta": {"type": kind, "href": f"https://api.moysklad.ru/api/remap/1.2/entity/{kind}/{uid}"}}
+
+    stored["paymentout"]["operations"].append(ref("salesreturn", extra["salesreturn"]))
+
+    async def get(kind, identity):
+        if identity == ids[kind]:
+            return stored[kind]
+        assert identity == extra[kind]
+        if kind == "salesreturn":
+            return {"id": str(identity), "demand": ref("demand", extra["demand"])}
+        return {"id": str(identity), "customerOrder": ref("customerorder", extra["customerorder"])}
+
+    client = SimpleNamespace(get_fulfillment_document=get)
+    assert await fulfillment.resolve_order_references(client, "paymentout", ids["paymentout"]) == {
+        ids["customerorder"], extra["customerorder"],
+    }
 
 
 @pytest.mark.anyio

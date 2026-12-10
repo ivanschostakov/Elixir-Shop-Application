@@ -10,10 +10,10 @@ from src.app.modules.webhooks.moysklad import PROVIDER
 from src.database import SessionLocal
 from src.database.models import Order, WebhookDelivery
 from src.integrations.moysklad.client import get_moysklad_client
-from src.integrations.moysklad.webhook_settings import webhook_account
+from src.integrations.moysklad.webhook_settings import FULFILLMENT_ENTITIES, webhook_account
 from src.normalize import coerce_uuid
 
-from .company_fulfillment import KINDS, read_fulfillment, resolve_order_reference
+from .company_fulfillment import read_fulfillment, resolve_order_references
 from .company_order_view import (
     MAX_CANARIES, VIEW_KEY, _verified_identity, canary_codes, company_order_events_enabled,
     save_company_view,
@@ -42,26 +42,32 @@ async def enqueue_recheck(db, *, codes, bucket):
 async def refresh_company_order(db, client, event, *, codes):
     identity = coerce_uuid(event.get("id"))
     kind, action = event.get("type"), event.get("action")
-    if ((codes is not None and not codes) or not identity or kind not in KINDS | {"customerorder"}
+    if ((codes is not None and not codes) or not identity or kind not in FULFILLMENT_ENTITIES | {"customerorder"}
             or action not in {"CREATE", "UPDATE", "DELETE"}):
         return {"outcome": "unsupported_event"}
     base = select(Order).where(Order.moysklad_customerorder_id.is_not(None))
     if codes is not None:
         base = base.where(Order.order_code.in_(codes))
-    if kind in KINDS and action == "DELETE":
-        clause = Order.checkout_snapshot[VIEW_KEY]["fulfillment"]["document_refs"].has_key(str(identity))  # noqa: W601
-        orders = (await db.scalars(base.where(clause).limit(2))).all()
-    else:
+    parents = set()
+    if action != "DELETE" or kind == "customerorder":
         try:
-            parent = await resolve_order_reference(client, kind, identity)
+            parents = await resolve_order_references(client, kind, identity)
         except (ValueError, KeyError, TypeError):
-            parent = None
-        if parent is None:
-            return {"outcome": "unverified_order_reference"}
-        orders = (await db.scalars(base.where(Order.moysklad_customerorder_id == parent).limit(2))).all()
-    if len(orders) != 1:
+            pass
+    clauses = [Order.moysklad_customerorder_id.in_(parents)] if parents else []
+    if kind in FULFILLMENT_ENTITIES and action in {"UPDATE", "DELETE"}:
+        # Refresh the previous order as well if a return or payment was moved.
+        clauses.append(Order.checkout_snapshot[VIEW_KEY]["fulfillment"]["document_refs"].has_key(str(identity)))  # noqa: W601
+    if not clauses:
+        return {"outcome": "unverified_order_reference"}
+    orders = (await db.scalars(base.where(or_(*clauses)).order_by(Order.id).limit(MAX_CANARIES + 1))).all()
+    if not orders or len(orders) > MAX_CANARIES or len({o.moysklad_customerorder_id for o in orders}) != len(orders):
         return {"outcome": "no_unique_app_order"}
-    order = orders[0]
+    results = [await _refresh_linked_order(db, client, order) for order in orders]
+    return results[0] if len(results) == 1 else {"orders": results}
+
+
+async def _refresh_linked_order(db, client, order):
     await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"company-order-view:{order.id}"))))
     await db.refresh(order)
     observed_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
@@ -77,6 +83,15 @@ async def refresh_company_order(db, client, event, *, codes):
     return {"code": order.order_code, "fulfillment": "verified" if fulfillment is not None else "incomplete", **result}
 
 
+def _retry_reason(result, kind):
+    outcomes = result.get("orders", [result])
+    if any(row.get("customer_view") == "superseded" for row in outcomes):
+        return "superseded"
+    if kind in FULFILLMENT_ENTITIES and any(row.get("fulfillment") == "incomplete" for row in outcomes):
+        return "fulfillment_documents_incomplete"
+    return None
+
+
 async def drain_company_orders(stop_event):
     codes = canary_codes()
     event_rollout = company_order_events_enabled()
@@ -87,7 +102,7 @@ async def drain_company_orders(stop_event):
     scope = WebhookDelivery.provider == RECHECK_PROVIDER
     if account:
         scope = or_(scope, (WebhookDelivery.provider == PROVIDER) & (event["account_id"].astext == str(account))
-                    & event["event"]["type"].astext.in_(KINDS | {"customerorder"}))
+                    & event["event"]["type"].astext.in_(FULFILLMENT_ENTITIES | {"customerorder"}))
     last_bucket = None
     client = get_moysklad_client()
     while not stop_event.is_set():
@@ -104,7 +119,7 @@ async def drain_company_orders(stop_event):
                         event_scope = None if event_rollout and payload.get("account_id") == str(account) else codes
                         result = await asyncio.wait_for(refresh_company_order(db, client, payload["event"], codes=event_scope), 110)
                     await _complete(row_id, lease, attempts, payload, result=result,
-                                    error="superseded" if result.get("customer_view") == "superseded" else None)
+                                    error=_retry_reason(result, payload["event"]["type"]))
                 except Exception as exc:
                     await _complete(row_id, lease, attempts, payload, error=type(exc).__name__)
         except Exception:

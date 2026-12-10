@@ -80,14 +80,47 @@ def native_amgroup_order(order):
 
 
 def uses_incoming_signal(order):
+    return _payment_canary(order) or _rollout_managed(order)
+
+
+def _rollout_enabled():
+    return (config.ORDER_SYNC_MS_PAYMENT_MODE == "apply" and config.ORDER_SYNC_MS_PAYMENT_ALL_ENABLED
+            and webhook_account() is not None)
+
+
+def _payment_canary(order):
     codes = _payment_canary_codes()
     return bool(codes and native_amgroup_order(order) and order.order_code in codes)
 
 
 def _payment_canary_codes():
-    if config.ORDER_SYNC_MS_PAYMENT_MODE == "apply" and webhook_account():
+    if config.ORDER_SYNC_MS_PAYMENT_MODE == "apply" and webhook_account() and not _rollout_enabled():
         return config.ORDER_SYNC_MS_PAYMENT_CANARY_CODES
     return ()
+
+
+def _rollout_managed(order):
+    if not _rollout_enabled() or not native_amgroup_order(order):
+        return False
+    handoff = manager_delivery.receipt(order)
+    if (order.checkout_snapshot.get("ms_checkout_version") != 2 or handoff.get("state") != "confirmed"
+            or not order.amocrm_lead_id or not order.moysklad_customerorder_id
+            or handoff.get("lead") != str(order.amocrm_lead_id)
+            or handoff.get("ms_order") != str(order.moysklad_customerorder_id)):
+        return False
+    if order.payment_method == "later" and order.payment_provider == "manager":
+        return handoff.get("verified") is True and handoff.get("reason") in {"selected_manager", "qr_timeout"}
+    return (order.payment_method == "sbp" and order.payment_provider == "intellectmoney"
+            and handoff.get("reason") == "payment_reconciliation" and handoff.get("original_method") == "sbp")
+
+
+def _trigger_allowed(order, expected_payment_id):
+    return uses_incoming_signal(order) if expected_payment_id is not None else not _payment_canary(order)
+
+
+def _eligible_for_trigger(order, now, expected_payment_id):
+    accepts = eligible_from_payment if expected_payment_id is not None or _rollout_managed(order) else eligible
+    return accepts(order, now)
 
 
 def eligible_from_payment(order, now):
@@ -125,7 +158,7 @@ def _queue(ids, now, *, expedite=False):
 
 async def schedule(db, order, *, expedite=False):
     now = datetime.now(timezone.utc)
-    if uses_incoming_signal(order) or not eligible(order, now):
+    if not _trigger_allowed(order, None) or not _eligible_for_trigger(order, now, None):
         return False
     await db.execute(_queue([order.id], now, expedite=expedite))
     return True
@@ -172,7 +205,7 @@ def _valid_doc(doc, doc_id, agent, org):
             and (doc.get("state") or {}).get("stateType") != "Unsuccessful")
 
 
-async def _moysklad_payment(client, order, terms, *, allow_mixed=False, expected_payment_id=None):
+async def _moysklad_payment(client, order, terms, *, allow_mixed=False, expected_payment_id=None, discover_direct=False):
     identity = order.checkout_snapshot.get("moysklad_document_identity") or {}
     agent, org = (coerce_uuid(identity.get(x)) for x in ("counterparty_id", "organization_id"))
     oid = order.moysklad_customerorder_id
@@ -186,7 +219,18 @@ async def _moysklad_payment(client, order, terms, *, allow_mixed=False, expected
             or remote.get("externalCode") != build_customerorder_external_code(order_id=order.id)):
         raise _Review("Контрагент, организация или ID заказа в МойСкладе не совпадают.")
     order_payments = remote.get("payments") or []
-    direct = expected_payment_id is not None and any(entity_id(p) == expected_payment_id for p in order_payments)
+    candidate_payment = None
+    direct = False
+    candidate = expected_payment_id
+    if candidate is None and discover_direct and len(order_payments) == 1:
+        ref = order_payments[0]
+        if (ref.get("meta") or {}).get("type") == "paymentin":
+            candidate = entity_id(ref)
+    if candidate and any(entity_id(p) == candidate for p in order_payments):
+        candidate_payment = await client.get_paymentin(candidate) or {}
+        operations = candidate_payment.get("operations") or []
+        direct = (len(operations) == 1 and (operations[0].get("meta") or {}).get("type") == "customerorder"
+                  and entity_id(operations[0]) == oid)
     invoice = {}
     iid = None
     if not direct:
@@ -240,7 +284,7 @@ async def _moysklad_payment(client, order, terms, *, allow_mixed=False, expected
         raise _Review("Не удалось подтвердить единственный входящий платёж по этому документу.")
     if "linkedSum" in links[0] and money(links[0]["linkedSum"]) != paid:
         raise _Review("Сумма входящего платежа, привязанная к счёту, не совпадает с полученной оплатой.")
-    payment = await client.get_paymentin(pid) or {}
+    payment = candidate_payment if pid == candidate and candidate_payment is not None else await client.get_paymentin(pid) or {}
     operations = payment.get("operations") or []
     valid_payment = _valid_doc(payment, pid, agent, org)
     if ((entity_id(payment) == pid and payment.get("applicable") is False)
@@ -379,24 +423,24 @@ async def flag_crm_conflict(db, order):
 
 async def reconcile(db, order_id, *, expected_payment_id=None, dashboard_cancellation=None):
     order = await db.get(Order, order_id)
-    accepts = eligible_from_payment if expected_payment_id else eligible
-    if order is not None and uses_incoming_signal(order) != (expected_payment_id is not None):
+    if order is not None and not _trigger_allowed(order, expected_payment_id):
         return {"skipped": "wrong_payment_trigger"}
-    if not accepts(order, datetime.now(timezone.utc)):
+    if not _eligible_for_trigger(order, datetime.now(timezone.utc), expected_payment_id):
         return {"skipped": "ineligible_or_already_paid"}
     if dashboard_cancellation is not None and not order.payment_invoice_id:
         return {"skipped": "no_original_qr_for_verified_cancellation"}
     stamp = order.updated_at
     await db.commit()
     waiting_for_qr_close = False
+    rollout = _rollout_managed(order)
     try:
         terms = direct_balance_checkout(order)
         evidence = await _moysklad_payment(get_moysklad_client(), order, terms, allow_mixed=_mixed_enabled(order),
-                                           expected_payment_id=expected_payment_id)
+                                           expected_payment_id=expected_payment_id, discover_direct=rollout)
         if evidence is None:
             return {"waiting_for_payment": True}
         bank = await _original_bank_invoice(order, dashboard_cancellation=dashboard_cancellation) if order.payment_invoice_id else None
-        waiting_for_qr_close = bool(bank is not None and (expected_payment_id or evidence.spent)
+        waiting_for_qr_close = bool(bank is not None and (expected_payment_id or evidence.spent or rollout)
                                     and not (dashboard_cancellation or _old_qr_closed(order, bank)))
         problem = None
     except _Review as exc:
@@ -410,7 +454,8 @@ async def reconcile(db, order_id, *, expected_payment_id=None, dashboard_cancell
 
     # A bank callback or a manual correction may have won while the APIs were queried.
     order = await db.get(Order, order_id, populate_existing=True, with_for_update=True)
-    if not accepts(order, datetime.now(timezone.utc)) or uses_incoming_signal(order) != (expected_payment_id is not None):
+    if (not _trigger_allowed(order, expected_payment_id)
+            or not _eligible_for_trigger(order, datetime.now(timezone.utc), expected_payment_id)):
         return {"skipped": "ineligible_or_already_paid"}
     if order.updated_at != stamp:
         return {"waiting_for_payment": True}
@@ -445,7 +490,7 @@ async def reconcile(db, order_id, *, expected_payment_id=None, dashboard_cancell
         return {**result, "waiting_for_qr_close": True, "waiting_for_payment": True}
 
     _accept(db, order, evidence, bank, reserve, dashboard_cancellation=dashboard_cancellation)
-    if expected_payment_id:
+    if expected_payment_id or rollout:
         from .amgroup_checkout import queue_amgroup_sync
 
         await queue_amgroup_sync(db, order, f"verified-paymentin:{evidence.payment_id}")

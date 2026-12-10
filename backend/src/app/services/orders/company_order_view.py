@@ -160,6 +160,9 @@ async def save_company_view(db, order, remote, *, fulfillment=None, observed_at=
     if order.updated_at != stamp or not _verified_identity(order, remote):
         return {"customer_view": "superseded"}
     previous = company_view(order) or {}
+    if not _can_publish_address(order, remote):
+        for field in ("delivery_address", "recipient_name", "recipient_phone"):
+            view[field] = previous.get(field)
     previous_time = previous.get("source_updated_at")
     if previous_time and view["source_updated_at"] < previous_time:
         return {"customer_view": "stale_ms_revision"}

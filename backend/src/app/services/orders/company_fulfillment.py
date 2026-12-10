@@ -2,9 +2,9 @@
 from decimal import Decimal
 
 from src.integrations.moysklad.settlement_checkout import entity_id, money
+from src.integrations.moysklad.webhook_settings import FULFILLMENT_ENTITIES
 
 
-KINDS = {"demand", "salesreturn", "paymentout", "cashout"}
 MAX_DOCUMENTS = 12
 
 
@@ -34,28 +34,51 @@ def _parties_and_currency_match(row, root):
                 and money(actual.get("value", 1)) == 1)
 
 
-async def resolve_order_reference(client, kind, document_id):
+async def resolve_order_references(client, kind, document_id):
     """Resolve only typed relationships. Never follow a webhook-supplied URL."""
     if kind == "customerorder":
-        return document_id
-    for _ in range(3):
-        if kind not in KINDS:
-            return None
-        data = await client.get_fulfillment_document(kind, document_id)
-        if entity_id(data) != document_id or data.get("deleted"):
-            return None
-        if kind == "demand":
-            return document_ref(data["customerOrder"], {"customerorder"})[1] if data.get("customerOrder") else None
-        if kind == "salesreturn":
-            if not data.get("demand"):
-                return None
-            kind, document_id = document_ref(data["demand"], {"demand"})
-        else:
-            operations = data.get("operations") or []
-            if len(operations) != 1 or (operations[0].get("meta") or {}).get("type") != "salesreturn":
-                return None
-            kind, document_id = document_ref(operations[0], {"salesreturn"})
-    return None
+        return {document_id}
+    if kind not in FULFILLMENT_ENTITIES:
+        return set()
+    seen = {}
+
+    async def document(doc_kind, identity):
+        key = doc_kind, identity
+        if key not in seen:
+            if len(seen) >= MAX_DOCUMENTS:
+                raise ValueError("Too many related MoySklad documents")
+            data = await client.get_fulfillment_document(doc_kind, identity)
+            seen[key] = data if entity_id(data) == identity and not data.get("deleted") else None
+        return seen[key]
+
+    async def demand_order(identity):
+        demand = await document("demand", identity)
+        if demand and demand.get("customerOrder"):
+            return document_ref(demand["customerOrder"], {"customerorder"})[1]
+        return None
+
+    data = await document(kind, document_id)
+    if not data:
+        return set()
+    if kind == "demand":
+        parent = await demand_order(document_id)
+        return {parent} if parent else set()
+    if kind == "salesreturn":
+        returns = {("salesreturn", document_id)}
+    else:
+        operations = data.get("operations") or []
+        if len(operations) > MAX_DOCUMENTS:
+            raise ValueError("Too many refund allocations")
+        returns = _references([row for row in operations if (row.get("meta") or {}).get("type") == "salesreturn"],
+                              {"salesreturn"})
+    orders = set()
+    for _, return_id in sorted(returns):
+        returned = await document("salesreturn", return_id)
+        if returned and returned.get("demand"):
+            _, demand_id = document_ref(returned["demand"], {"demand"})
+            if parent := await demand_order(demand_id):
+                orders.add(parent)
+    return orders
 
 
 async def read_fulfillment(client, root):

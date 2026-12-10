@@ -45,15 +45,21 @@ IntellectMoney invoice. It does not replay the event or update the order.
   Keep this separate, inbox-only key out of chat, shell arguments, reverse
   proxy access logs and Git; configure only its SHA-256 digest as
   `ORDER_SYNC_MS_DIRECT_KEY_SHA256` together with `ORDER_SYNC_MS_ACCOUNT_ID`.
-  Uvicorn skips access logs for this route. Accept only order UPDATE and
-  paymentin CREATE/UPDATE on this direct route, and start with payment
-  mode `shadow` and an explicit `ORDER_SYNC_MS_PAYMENT_CANARY_CODES` list.
+  Uvicorn skips access logs for this route. Order UPDATE and paymentin
+  CREATE/UPDATE are accepted by default. Start with payment mode `shadow`
+  and an explicit `ORDER_SYNC_MS_PAYMENT_CANARY_CODES` list.
 - `ORDER_SYNC_MS_PAYMENT_MODE=shadow`: process normalized `paymentin` CREATE
   and UPDATE events at most once per worker tick. Accept either a direct order
   allocation or an invoice allocation, and retain the outcome. This mode
   cannot update the order. `apply` only updates orders explicitly listed in
   `ORDER_SYNC_MS_PAYMENT_CANARY_CODES`, after those receipts are verified.
   Legacy polling and CRM paid transitions cannot settle the allowlisted orders.
+- `ORDER_SYNC_MS_PAYMENT_ALL_ENABLED=true` with payment mode `apply` replaces
+  the explicit allowlist with verified native app manager handoffs. A CRM
+  status can queue the same document check if a callback is missed, but is
+  not proof of payment. The fallback also checks that an old bank QR is
+  closed before applying manual payment. It does not create invoices,
+  move money, change the handling of normal SBP or trigger delivery creation.
 - `ORDER_SYNC_COMPOSITION_SHADOW_ENABLED`: compare a scoped native app order
   after its linked amoCRM update or a MoySklad order event. Uses amoCRM
   External ID, MoySklad assortment UUID, and quantity. Delivery rows are
@@ -75,6 +81,14 @@ IntellectMoney invoice. It does not replay the event or update the order.
   complete chain of document IDs, payee, organization and currency before
   displaying posted shipments, goods returns and allocated outgoing payments.
   It does not issue a refund, change payment state, or create a shipment.
+- `ORDER_SYNC_MS_FULFILLMENT_WEBHOOK_ENABLED=true` also accepts CREATE,
+  UPDATE and DELETE of `demand`, `salesreturn`, `paymentout`, and `cashout`
+  on the direct route. Register those subscriptions at the same direct
+  endpoint as the order and paymentin events, without altering other
+  integrations' subscriptions. Start on the customer-view allowlist,
+  verify event traffic and linkage, then expand the view rollout. A deleted
+  or moved document rechecks orders already referencing it; returning goods
+  is not proof of a refund.
 - `ORDER_SYNC_CUSTOMER_VIEW_EVENT_ENABLED`: off by default. After validating
   the authenticated receiver on the allowlist, this flag applies verified
   order-view events to other linked orders without polling them individually.
