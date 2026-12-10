@@ -65,6 +65,13 @@ test("the previous store runtime remains available for OTA without the native pr
     assert.match(require("../package.json").scripts["ota:android:store:legacy"], /ELIXIR_ANDROID_STORE=legacy /)
 })
 
+test("the installable Android release APK inherits the store runtime and channel", () => {
+    const profile = build["production-apk"]
+    assert.equal(profile.extends, "production")
+    assert.equal(profile.distribution, "internal")
+    assert.deepEqual(profile.android, { buildType: "apk" })
+})
+
 test("the store prebuild writes the configured MapKit key into the Android manifest", () => {
     const projectRoot = path.dirname(require.resolve("../package.json"))
     const config = execFileSync(process.execPath, ["node_modules/expo/bin/cli", "config", "--type", "introspect", "--json"], {
