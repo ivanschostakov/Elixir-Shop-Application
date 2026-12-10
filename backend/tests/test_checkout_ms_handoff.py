@@ -55,7 +55,7 @@ def checkout(monkeypatch):
             body = json.loads(request.content)
             if state.first_response == 429:
                 return httpx.Response(429)
-            state.posted = {**body, "id": str(oid), "sum": 1000, "applicable": True,
+            state.posted = {**body, "id": str(oid), "name": "08-3N6A24", "sum": 1000, "applicable": True,
                 "positions": {"rows": body["positions"], "meta": {"size": len(body["positions"])}}}
             if state.first_response == "timeout":
                 raise httpx.ReadTimeout("lost reply", request=request)
@@ -163,7 +163,7 @@ async def test_exclusive_channel_full_price_without_robot(monkeypatch, checkout,
         monkeypatch.setattr(gateway, "shop_id", "test")
         monkeypatch.setattr(gateway, "create_invoice", AsyncMock(return_value={"InvoiceId": "gw-id"}))
         monkeypatch.setattr(gateway, "get_purchase_info", AsyncMock(return_value={"Result": {
-            "Invoice": {"InvoiceId": "gw-id", "OrderId": order.order_number,
+            "Invoice": {"InvoiceId": "gw-id", "OrderId": order.moysklad_customerorder_number,
                         "TotalAmount": {"Amount": "10.01" if scenario == "wrong_purchase" else "10.00",
                                         "Currency": "RUB"}}, "Eshop": {"EshopId": "test"}}}))
         qr = {"Result": {"PaymentStep": "Created", "Form3DS": '{"SbpQrCodeUrl":"https://example.test/pay"}'}}
@@ -183,6 +183,7 @@ async def test_exclusive_channel_full_price_without_robot(monkeypatch, checkout,
             return
         receipt = await payments._create_payment_for_order(state.db, order=order, request=request)
         assert receipt["qr_url"] == "https://example.test/pay" and not receipt["is_paid"]
+        assert gateway.create_invoice.await_args.kwargs["order_id"] == "08-3N6A24"
         assert gateway.create_invoice.await_args.kwargs["amount_rub"] == Decimal("10.00")
         gateway.get_purchase_info.assert_awaited_once_with(invoice_id="gw-id")
         gateway.sbp_payment.assert_awaited_once()
@@ -303,7 +304,7 @@ async def test_three_ms_requests_through_returned_qr(monkeypatch, checkout):
     monkeypatch.setattr(payments, "_move_lead_to_pending_payment", AsyncMock(return_value=order))
     queued = AsyncMock()
     monkeypatch.setattr(invoice_preparation, "queue_invoice_sent", queued)
-    payload = await payments._create_payment_for_order(None, request=None, order=order, payment_method="sbp")
+    payload = await payments._create_payment_for_order(state.db, request=None, order=order, payment_method="sbp")
     assert payload["qr_url"] == qr["qr_url"]
     assert state.calls == [("POST","/entity/customerorder"), ("GET",f"/entity/customerorder/{order.moysklad_customerorder_id}"),
                            ("GET",f"/entity/customerorder/{order.moysklad_customerorder_id}")]

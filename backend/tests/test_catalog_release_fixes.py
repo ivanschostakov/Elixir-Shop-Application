@@ -96,6 +96,27 @@ def test_payment_mismatch(field, value, monkeypatch):
     _validate_payment_event(order, payload)
     with pytest.raises(Exception):_validate_payment_event(order, {**payload, field: value})
 
+
+@pytest.mark.parametrize("snapshot,saved_reference", [
+    ({}, "EP-ONE"),
+    ({"intellectmoney_order_reference": "08-3N6A24"}, "08-3N6A24"),
+    ({"sbp_retries": {"reference": "08-3N6A24-SBP-1"}}, "08-3N6A24-SBP-1"),
+])
+def test_payment_callback_checks_the_reference_used_for_that_invoice(snapshot, saved_reference, monkeypatch):
+    from src.app.modules.webhooks import router
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(router.intellectmoney, "shop_id", "123")
+    order = SimpleNamespace(id=1, order_number="EP-ONE", moysklad_customerorder_number="08-3N6A24",
+        payment_invoice_id="300", payment_provider="intellectmoney", grand_total=Decimal("399"), currency="RUB",
+        checkout_snapshot=snapshot)
+    payload = {"EshopId": "123", "OrderId": saved_reference, "PaymentId": "300",
+               "RecipientAmount": "399", "RecipientCurrency": "RUB", "PaymentStatus": "5"}
+    _validate_payment_event(order, payload)
+    with pytest.raises(HTTPException, match="Payment order mismatch"):
+        _validate_payment_event(order, {**payload, "OrderId": "08-3N6A24" if not snapshot else order.order_number})
+
+
 # Exercise the real HTTP/DB path with isolated provider fixtures.
 from test_orders_api import registered_user, variant_factory, stub_amocrm, _create_ready_draft, _get_order
 from test_orders_api import second_registered_user, sync_engine

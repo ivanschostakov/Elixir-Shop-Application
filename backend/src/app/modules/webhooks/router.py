@@ -195,9 +195,7 @@ def _validate_payment_event(order, payload):
     invoice_id = str(payload.get("PaymentId") or "")
     if not invoice_id or invoice_id != str(order.payment_invoice_id or "") or order.payment_provider != "intellectmoney":
         raise HTTPException(409, "Payment attempt mismatch")
-    refs = ({str(sbp_retries.provider_reference(order))} if sbp_retries.supports_retries(order)
-            else {str(order.id), str(order.order_number)})
-    if str(payload.get("OrderId") or "") not in refs:
+    if not sbp_retries.matches_provider_reference(order, payload.get("OrderId")):
         raise HTTPException(400, "Payment order mismatch")
     try:
         amount = Decimal(str(payload.get("RecipientAmount")))
@@ -216,7 +214,15 @@ def _validate_payment_event(order, payload):
 
 async def _apply_intellectmoney_event(db, payload):
     order_ref = str(payload.get("OrderId") or "").strip()
-    order = await get_order_by_code(db, sbp_retries.checkout_code(order_ref.upper()))
+    invoice_id = str(payload.get("PaymentId") or "")
+    order = await get_order_by_invoice_id(db, invoice_id) if invoice_id else None
+    if order is None and invoice_id and order_ref:
+        # A replacement or handoff can clear the current invoice before its final callback.
+        history = Order.checkout_snapshot[sbp_retries.KEY]["history"]
+        archived = select(Order).where(history.contains([{"invoice_id": invoice_id, "reference": order_ref}]))
+        order = (await db.scalars(archived)).one_or_none()
+    if order is None:
+        order = await get_order_by_code(db, sbp_retries.checkout_code(order_ref.upper()))
     if order is None and order_ref.isdigit():
         order = await get_order_by_id(db, int(order_ref))
     if order is None:
@@ -225,7 +231,7 @@ async def _apply_intellectmoney_event(db, payload):
     await db.execute(select(Order.id).where(Order.id == order.id).with_for_update())
     await db.refresh(order)
     if (str(payload.get("EshopId") or "") == str(intellectmoney.shop_id)
-            and sbp_retries.archived_event(order, str(payload.get("PaymentId") or ""), order_ref)):
+            and sbp_retries.archived_event(order, invoice_id, order_ref)):
         historical_status = str(payload.get("PaymentStatus"))
         if historical_status in {"3", "4"}:
             return {"ok": True, "skipped": "closed_sbp_attempt"}

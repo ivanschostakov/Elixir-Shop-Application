@@ -29,7 +29,7 @@ def anyio_backend():
 @pytest.fixture
 async def case(monkeypatch):
     remote, invoice = documents("123.45", "123.45", 0)
-    remote.update(payedSum=0, shippedSum=0, invoicesOut=[ref(IID)], positions={"meta": {"size": 1}, "rows": [
+    remote.update(name="08-3N6A24", payedSum=0, shippedSum=0, invoicesOut=[ref(IID)], positions={"meta": {"size": 1}, "rows": [
         {"quantity": 1, "reserve": 1, "stock": {"quantity": 3, "reserve": 1},
          "assortment": {"meta": {"type": "product", "href": HREF}}}]})
     rows = {ORDER: remote, INVOICE: invoice, CURRENCY_PATH: {"id": str(CURRENCY), "isoCode": "RUB", "code": "643"}}
@@ -53,7 +53,8 @@ async def case(monkeypatch):
         monkeypatch.setattr(payment_attempt, "monotonic", lambda: clock[0])
         order = SimpleNamespace(id=123, user_id=5, currency="RUB", amocrm_lead_id=42, is_shipped=False, payment_method="sbp", payment_status="draft",
             payment_provider=None, payment_invoice_id=None, is_paid=False, is_canceled=False,
-            moysklad_customerorder_id=OID, moysklad_invoiceout_id=IID, order_code="T1", order_number="T1",
+            moysklad_customerorder_id=OID, moysklad_customerorder_number="08-3N6A24",
+            moysklad_invoiceout_id=IID, order_code="T1", order_number="T1",
             grand_total=Decimal("123.45"), delivery_total=Decimal(0), recipient=SimpleNamespace(name="A", surname="B", email="a@example.test"),
             checkout_snapshot={"ms_checkout_version": 2, "order_export_version": 1, "benefits": {"use_bonus_rubles": False},
                 "stock_reservation": {"status": "exported", "remote_quantities": {HREF: 1}},
@@ -88,11 +89,26 @@ async def test_sbp_ref_only_falls_back_then_rechecks_after_success(case):
                 (INVOICE, {"expand": "state"}), (CURRENCY_PATH, {})]
     assert case.calls == expected
     assert case.gateway.await_args.kwargs["amount_rub"] == Decimal("123.45")
+    assert case.gateway.await_args.kwargs["order_id"] == "08-3N6A24"
     case.rows[ORDER]["positions"]["rows"][0]["reserve"] = 0
     with pytest.raises(HTTPException, match="Остаток"):
         await case.create(new_attempt)
     assert case.calls == expected + expected[:2]
     case.gateway.assert_awaited_once()
+
+
+@pytest.mark.parametrize("name", ["08-3N6A24", None])
+async def test_sbp_reads_the_linked_order_number_when_missing_locally(case, name):
+    case.order.moysklad_customerorder_number = None
+    case.rows[ORDER]["name"] = name
+    if not name:
+        with pytest.raises(HTTPException) as exc:
+            await case.create()
+        assert exc.value.detail["code"] == "settlement_pending"
+        case.gateway.assert_not_awaited()
+        return
+    assert (await case.create())["invoice_id"] == "I-1"
+    assert case.gateway.await_args.kwargs["order_id"] == name
 
 
 @pytest.mark.parametrize("missing", [None, "attributes", "state", "payedSum", "meta"])

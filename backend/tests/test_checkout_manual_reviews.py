@@ -112,6 +112,124 @@ def test_sql_runs_checkout_when_redis_wake_is_lost(client, checkout):
     checkout.invoice.assert_awaited_once()
 
 
+@pytest.mark.parametrize("scenario", [
+    "open", "open_legacy", "open_replaced_before_expiry", "open_without_qr", "expired_unconfirmed",
+    "partial", "mismatch", "unavailable",
+    "closed_retry", "closed_manager", "closed_balance_needs_review",
+])
+def test_sbp_review_watch_distinguishes_pending_from_unsafe_payment(client, checkout, monkeypatch, scenario):
+    oid, headers = checkout.submit()
+    initial_run = _run(oid)
+    client.portal.call(jobs.execute_integration_run, initial_run.id)
+    order = _get_order(oid)
+    invoice_id = order.payment_invoice_id
+    assert invoice_id
+    expiry = datetime.now(timezone.utc) + timedelta(minutes=8)
+    if scenario == "expired_unconfirmed":
+        expiry = datetime.now(timezone.utc) - timedelta(seconds=1)
+    amount = {"Currency": "RUB", "Amount": str(order.grand_total)}
+    purchase = {"InvoiceId": invoice_id, "OrderId": order.order_number, "InvoiceRefundsData": [],
+                "State": "Canceled" if scenario.startswith("closed") else "Created",
+                "TotalAmount": amount, "LeftToPayAmount": amount, "ExpireDate": expiry.isoformat()}
+    if scenario == "partial":
+        purchase["LeftToPayAmount"] = {**amount, "Amount": str(order.grand_total - 1)}
+    elif scenario == "mismatch":
+        purchase["TotalAmount"] = {**amount, "Amount": str(order.grand_total + 1)}
+    shop = "test-shop"
+    monkeypatch.setattr(payments.intellectmoney, "shop_id", shop)
+    info = AsyncMock(return_value={"Result": {"Invoice": purchase, "Eshop": {"EshopId": shop}}})
+    if scenario == "unavailable":
+        info.side_effect = TimeoutError
+    monkeypatch.setattr(payments.intellectmoney, "get_purchase_info", info)
+    ack = AsyncMock()
+    monkeypatch.setattr(manager_delivery, "_ack_existing", ack)
+    monkeypatch.setattr(manager_delivery, "_read_existing", AsyncMock())
+    monkeypatch.setattr(manager_delivery, "_verify_order_only", AsyncMock(return_value=True))
+
+    with Session(sync_engine) as db:
+        saved = db.get(Order, oid)
+        saved.amocrm_lead_id = 1234
+        if scenario == "open_legacy":
+            saved.checkout_snapshot = {key: value for key, value in saved.checkout_snapshot.items()
+                                       if key != checkout_deadline.CLOCK}
+            saved.checkout_snapshot = {**saved.checkout_snapshot, "sbp_ready_invoice_id": invoice_id}
+        if scenario == "open_without_qr":
+            run = db.get(IntegrationRun, initial_run.id)
+            run.input_json = {key: value for key, value in run.input_json.items() if key != "qr_ready_at"}
+        if scenario == "closed_retry":
+            sbp_retries._update(saved, attempt=0, history=[], reference=order.order_number, expiry=expiry.isoformat())
+        if scenario == "closed_balance_needs_review":
+            saved.checkout_snapshot = {**saved.checkout_snapshot, "settlement_payment": {
+                "version": 1, "status": "released", "counterparty_id": str(uuid4()),
+            }}
+        run_id = db.scalar(select(IntegrationRun.id).where(
+            IntegrationRun.idempotency_key == f"app:sbp-retry-handoff:{oid}:reserve_deadline"))
+        db.commit()
+    if scenario == "closed_manager":
+        async def mark_unconfirmed():
+            async with SessionLocal() as db:
+                await sbp_retries.record_manager_review(db, await db.get(Order, oid))
+                await db.commit()
+
+        client.portal.call(mark_unconfirmed)
+    _due(run_id)
+    client.portal.call(jobs.execute_integration_run, run_id)
+    client.portal.call(jobs.execute_integration_run, run_id)
+    with Session(sync_engine) as db:
+        job = db.get(IntegrationRun, run_id)
+        assert job.status == "success", job.error
+        alert = db.scalar(select(AdminAlert).where(
+            AdminAlert.fingerprint == f"sbp-retry-handoff:{oid}", AdminAlert.resolved_at.is_(None)))
+        assert not db.get(Order, oid).is_paid
+        if scenario in {"open", "open_legacy", "open_replaced_before_expiry"}:
+            assert job.counters_json == {"waiting_for_payment": True}
+            watch = db.scalar(select(IntegrationRun).where(
+                IntegrationRun.idempotency_key == f"app:sbp-retry-handoff:{oid}:bank_expiry:{invoice_id}"))
+            assert watch.input_json["expiring_invoice"] == invoice_id
+            assert watch.next_attempt_at == expiry + sbp_retries.CLOSE_CONFIRM_WINDOW
+            watch_id = watch.id
+
+    current = status(client, oid, headers)
+    if scenario in {"open", "open_legacy", "open_replaced_before_expiry"}:
+        assert not alert and current["invoice_id"] == invoice_id and current["qr_url"]
+        ack.assert_not_awaited()
+        if scenario == "open_replaced_before_expiry":
+            with Session(sync_engine) as db:
+                db.get(Order, oid).payment_invoice_id = "different-sbp-invoice"
+                db.commit()
+            info.reset_mock()
+            _due(watch_id)
+            client.portal.call(jobs.execute_integration_run, watch_id)
+            with Session(sync_engine) as db:
+                assert db.get(IntegrationRun, watch_id).counters_json == {"skipped": "invoice_replaced"}
+            info.assert_not_awaited()
+    elif scenario == "closed_retry":
+        assert not alert and current["invoice_id"] == invoice_id and current["can_retry"]
+        ack.assert_not_awaited()
+    elif scenario in {"closed_manager", "closed_balance_needs_review"}:
+        reason = "selected_manager" if scenario == "closed_manager" else "order_reconciliation"
+        assert not alert and current["manager_handoff_reason"] == reason and not current["invoice_id"]
+        if scenario == "closed_balance_needs_review":
+            assert current["amount_rubles"] is None
+        saved = _get_order(oid)
+        assert sbp_retries.archived_event(saved, invoice_id, order.order_number)
+        assert manager_delivery.receipt(saved)["original_method"] == "sbp"
+        assert saved.moysklad_customerorder_id == order.moysklad_customerorder_id
+        assert saved.grand_total == order.grand_total
+        replay = client.post("/api/v1/payments/create", headers=headers, json={
+            "order_id": oid, "payment_method": "sbp", "automatic_checkout": True,
+        })
+        assert replay.is_success and replay.json()["manager_handoff_confirmed"] and not replay.json()["invoice_id"]
+        assert ack.await_args.args[1] == reason
+        ack.assert_awaited_once()
+    else:
+        assert alert and current["manager_handoff_reason"] == "payment_reconciliation" and not current["qr_url"]
+        assert _get_order(oid).payment_invoice_id == invoice_id
+        assert ack.await_args.args[1] == "payment_reconciliation"
+        ack.assert_awaited_once()
+    checkout.invoice.assert_awaited_once()
+
+
 def test_unconfirmed_bank_status_reaches_manager_without_redis_or_crm(client, checkout, monkeypatch):
     oid, headers = checkout.submit()
     client.portal.call(jobs.execute_integration_run, _run(oid).id)

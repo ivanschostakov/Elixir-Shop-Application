@@ -153,6 +153,7 @@ def checkout(client, registered_user, guest_email, variant_factory, stub_amocrm,
     monkeypatch.setattr(payment_attempt, "get_cache_service", lambda: SimpleNamespace(client=None))
     async def export(db, *, order, user):
         order.moysklad_customerorder_id = uuid4()
+        order.moysklad_customerorder_number = f"MS-{order.id}"
         order.moysklad_invoiceout_id = uuid4()
         hold = order.checkout_snapshot["stock_reservation"]
         order.checkout_snapshot = {**order.checkout_snapshot, "stock_reservation": {
@@ -236,6 +237,7 @@ def test_sbp_replacements_keep_one_order_and_require_a_closed_invoice(client, ch
     assert _run(oid).status == "success", _run(oid).error
     original = _get_order(oid)
     active = original.payment_invoice_id
+    assert invoices[active]["OrderId"] == original.moysklad_customerorder_number
 
     def status():
         response = client.get("/api/v1/payments/status", headers=headers,
@@ -259,12 +261,13 @@ def test_sbp_replacements_keep_one_order_and_require_a_closed_invoice(client, ch
         invoices[active]["State"] = "Canceled"
         replacement = retry(active)
         assert replacement["invoice_id"] != active
+        assert invoices[replacement["invoice_id"]]["OrderId"] == f"{original.moysklad_customerorder_number}-SBP-{attempt}"
         assert replacement["qr_url"].endswith(replacement["invoice_id"])
         assert replacement["sbp_retries_left"] == 5 - attempt
         assert retry(active)["invoice_id"] == replacement["invoice_id"]
         assert checkout.invoice.await_count == attempt + 1
         if attempt == 1:
-            payload = {"PaymentId": active, "OrderId": original.order_number, "PaymentStatus": "4",
+            payload = {"PaymentId": active, "OrderId": invoices[active]["OrderId"], "PaymentStatus": "4",
                        "EshopId": shop, "RecipientAmount": "0", "RecipientCurrency": "RUB"}
 
             async def delayed_cancellation():

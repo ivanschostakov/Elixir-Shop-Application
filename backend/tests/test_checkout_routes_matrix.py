@@ -255,6 +255,7 @@ def test_checkout_routes_matrix(client, submit, referral, spend, welcome, method
         assert order.payment_provider == "intellectmoney"
         c.remote.invoice.assert_awaited_once()
         assert c.remote.invoice.await_args.kwargs["amount_rub"] == c.cash
+        assert c.remote.invoice.await_args.kwargs["order_id"] == c.accounting.order["name"]
         c.remote.sbp.assert_awaited_once()
     else:
         assert order.payment_provider == "manager" and order.payment_invoice_id is None

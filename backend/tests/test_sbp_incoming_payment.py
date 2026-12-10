@@ -25,14 +25,14 @@ def posting(monkeypatch):
              "customEntityMeta": ref("customentity", f"{dictionary}/metadata")["meta"]}
     method = {**ref(f"customentity/{dictionary}", uuid4()), "name": "IntellectMoney"}
     order = SimpleNamespace(
-        id=32, order_code="EP-SBP", order_number="MS-32", created_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        id=32, order_code="EP-SBP", order_number="EP-SBP", created_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
         payment_method="sbp", payment_provider="intellectmoney", payment_status="paid", payment_invoice_id="im-32",
         is_paid=True, is_canceled=False, currency="RUB", grand_total=Decimal("1612.10"),
         moysklad_customerorder_id=order_id, moysklad_invoiceout_id=None,
-        checkout_snapshot={"ms_checkout_version": 2, "moysklad_document_identity":
+        checkout_snapshot={"ms_checkout_version": 2, "intellectmoney_order_reference": "MS-32", "moysklad_document_identity":
                            {"counterparty_id": str(agent), "organization_id": str(org)}},
     )
-    remote = {**ref("customerorder", order_id), "name": order.order_number, "sum": 161210, "vatSum": 0,
+    remote = {**ref("customerorder", order_id), "name": "MS-32", "sum": 161210, "vatSum": 0,
               "payedSum": 0, "applicable": True, "agent": ref("counterparty", agent),
               "organization": ref("organization", org), "rate": {"currency": ref("currency", currency)},
               "salesChannel": ref("saleschannel", uuid4())}

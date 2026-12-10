@@ -153,6 +153,8 @@ async def _ack_existing(order, reason, *, existing=None):
 
 
 async def ensure_delivery(db, order, *, original_method, reconcile_payment=False):
+    from .sbp_retries import tracking
+
     if original_method not in {"sbp", "later"}:
         raise ValueError("Invalid manager delivery method")
     await _lock(db, order)
@@ -179,8 +181,12 @@ async def ensure_delivery(db, order, *, original_method, reconcile_payment=False
     except (HTTPException, httpx.HTTPError, ValueError, TimeoutError) as exc:
         log.info("Order %s needs manual reserve/amount verification: %s", order.id, type(exc).__name__)
         verified = False
+    closed_sbp = (order.payment_provider == "manager" and not order.payment_invoice_id
+                  and tracking(order).get("closed_for_manager"))
+    if closed_sbp and (settlement := order_settlement(order)) and settlement.get("status") != "confirmed":
+        verified = False
     reason = ("payment_reconciliation" if reconcile_payment else "order_reconciliation" if not verified
-              else "qr_timeout" if original_method == "sbp" else "selected_manager")
+              else "qr_timeout" if original_method == "sbp" and not closed_sbp else "selected_manager")
     lead_id, ms_id = order.amocrm_lead_id, order.moysklad_customerorder_id
     try:
         await _ack_existing(order, reason, existing=existing)

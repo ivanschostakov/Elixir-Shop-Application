@@ -105,7 +105,7 @@ def scenario(checkout, monkeypatch, draft):
     gw = payments.intellectmoney
     monkeypatch.setattr(gw, "shop_id", "TEST")
     monkeypatch.setattr(gw, "create_invoice", AsyncMock(return_value={"InvoiceId": "IM-1"}))
-    info = {"Result": {"Invoice": {"InvoiceId": "IM-1", "OrderId": order.order_number,
+    info = {"Result": {"Invoice": {"InvoiceId": "IM-1", "OrderId": "08-3N6A24",
                        "TotalAmount": {"Amount": "10.00", "Currency": "RUB"}}, "Eshop": {"EshopId": "TEST"}}}
     monkeypatch.setattr(gw, "get_purchase_info", AsyncMock(return_value=info))
     qr = {"Result": {"PaymentStep": "Created", "Form3DS": '{"SbpQrCodeUrl":"https://example.test/pay"}'}}
@@ -149,6 +149,7 @@ async def test_discounted_zero_handoff_and_replay(scenario, method, automatic):
         assert s.app.status == "applied" and s.app.external_reference is None
     if method == "sbp":
         s.gw.create_invoice.assert_awaited_once()
+        assert s.gw.create_invoice.await_args.kwargs["order_id"] == "08-3N6A24"
         assert s.gw.create_invoice.await_args.kwargs["amount_rub"] == Decimal(10)
         s.gw.sbp_payment.assert_awaited_once()
     else:

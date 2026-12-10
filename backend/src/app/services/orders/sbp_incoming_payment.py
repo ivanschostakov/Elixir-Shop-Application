@@ -59,7 +59,7 @@ def _review(detail):
 
 
 async def _confirmed_payment_time(order, invoice_id):
-    from .sbp_retries import provider_reference
+    from .sbp_retries import matches_provider_reference
 
     gateway = get_intellectmoney_client()
     bank = (await gateway.get_bank_card_payment_state(invoice_id=invoice_id)).get("Result") or {}
@@ -70,7 +70,7 @@ async def _confirmed_payment_time(order, invoice_id):
     try:
         if not gateway.shop_id or (str((result.get("Eshop") or {}).get("EshopId")) != str(gateway.shop_id)
                 or str(invoice.get("InvoiceId")) != invoice_id
-                or str(invoice.get("OrderId")) not in {str(order.id), order.order_code, provider_reference(order)}
+                or not matches_provider_reference(order, invoice.get("OrderId"))
                 or str(total.get("Currency", "")).upper() not in {"RUB", "RUR"}
                 or Decimal(str(total.get("Amount"))) != order.grand_total):
             raise _review("Реквизиты IntellectMoney не совпадают с заказом")

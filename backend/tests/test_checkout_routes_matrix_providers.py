@@ -82,7 +82,7 @@ class Accounting:
             rows = body["positions"]
             for row in rows:
                 row["stock"] = {"quantity": self.available_stock, "reserve": row.get("reserve", 0)}
-            self.order = {**body, "id": str(self.oid), "sum": sum(map(position_kopecks, rows)),
+            self.order = {**body, "id": str(self.oid), "name": "08-3N6A24", "sum": sum(map(position_kopecks, rows)),
                           "rate": {"value": 1, "currency": ref("currency", self.currency)},
                           "payedSum": 0, "shippedSum": 0, "applicable": True, "invoicesOut": [],
                           "positions": {"rows": rows, "meta": {"size": len(rows)}}}

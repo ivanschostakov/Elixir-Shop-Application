@@ -471,7 +471,8 @@ async def _execute_operation(run_id: int) -> dict[str, Any]:
         from src.app.services.orders.sbp_retries import handoff
         async with SessionLocal() as db:
             order = await get_order_by_id(db, int(target_id))
-            return await handoff(db, order, opening_attempt=input_json.get("opening_attempt")) if order else {"skipped": "order_missing"}
+            return await handoff(db, order, opening_attempt=input_json.get("opening_attempt"),
+                                 expiring_invoice=input_json.get("expiring_invoice")) if order else {"skipped": "order_missing"}
 
     if provider == "app" and operation == manager_payment_reconciliation.OPERATION and target_type == "order":
         async with SessionLocal() as db:

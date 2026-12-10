@@ -324,11 +324,9 @@ async def _verify_provider_purchase(order, invoice_id):
     shop = result.get("Eshop") or {}
     amount = invoice.get("InvoicePayerAmount") or invoice.get("TotalAmount") or {}
     direct = invoice_less_checkout(order)
-    reference = sbp_retries.provider_reference(order)
     try:
         valid = (str(invoice.get("InvoiceId")) == str(invoice_id)
-            and str(invoice.get("OrderId")) in ({str(reference)} if direct or sbp_retries.supports_retries(order)
-                                                else {str(order.id), str(order.order_number)})
+            and sbp_retries.matches_provider_reference(order, invoice.get("OrderId"), allow_legacy_numeric=not direct)
             and str(shop.get("EshopId")) == str(intellectmoney.shop_id)
             and str(amount.get("Currency")).upper() in {"RUB", "RUR"}
             and Decimal(str(amount.get("Amount"))) == Decimal(order.grand_total))
@@ -722,6 +720,9 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
         await session.commit()
     async with payment_backoff(order.id, "sbp"):
         await _verify_sbp_documents(session, order, settlement)
+        provider_order_id = None
+        if not settlement or order.grand_total != 0:
+            provider_order_id = await sbp_retries.moysklad_order_number(order)
     balance = direct_balance_checkout(order)
     direct = bool(balance) or direct_zero_checkout(order)
     if automatic or direct:
@@ -737,7 +738,7 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
     if automatic:
         from .automatic_checkout import claim_payment
         await claim_payment(session, order)
-    if settlement and order.grand_total == 0:
+    if provider_order_id is None:
         order = await update_order(session, order, OrderUpdate(
             payment_method="sbp", payment_provider="moysklad_balance", payment_invoice_id=None), commit=False)
         order = await reconcile_sbp_payment(session, order, payment_status_code=5)
@@ -746,8 +747,8 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
     urls = _intellectmoney_urls(request, order.id)
     ip_address = _detect_request_ip(request)
     user_name = " ".join(part for part in [order.recipient.name, order.recipient.surname] if part).strip() or f"Заказ {order.order_number}"
-    provider_expiry = await sbp_retries.start(session, order)
-    if provider_expiry and (automatic or direct):
+    provider_expiry = await sbp_retries.start(session, order, order_number=provider_order_id)
+    if automatic or direct:
         terms = _verified_terms(order)
     order = await update_order(
         session,
@@ -769,7 +770,13 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
         checkout_deadline.require_open(order)
         expires_at = provider_expiry or (datetime.now() + timedelta(minutes=30))
         expiry_arguments = {"expire_date": sbp_retries.expire_date(provider_expiry)} if provider_expiry else {}
-        create_invoice_result = await _opening_bank_call(order, intellectmoney.create_invoice, order_id=str(order.order_number), service_name=f"Заказ №{order.order_number}", amount_rub=order.grand_total, user_name=user_name, email=order.recipient.email, success_url=urls["success_url"], fail_url=urls["fail_url"], back_url=urls["back_url"], result_url=urls["result_url"], preference="Sbp", **expiry_arguments)
+        create_invoice_result = await _opening_bank_call(
+            order, intellectmoney.create_invoice, order_id=provider_order_id,
+            service_name=f"Заказ №{order.order_number}", amount_rub=order.grand_total,
+            user_name=user_name, email=order.recipient.email, success_url=urls["success_url"],
+            fail_url=urls["fail_url"], back_url=urls["back_url"], result_url=urls["result_url"],
+            preference="Sbp", **expiry_arguments,
+        )
 
         result_payload = create_invoice_result.get("Result") or {}
         invoice_id = str(
