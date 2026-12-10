@@ -198,12 +198,12 @@ def test_mixed_payment_shadow_and_open_qr_only_report(case, monkeypatch):
     monkeypatch.setattr(reconcile.config, "ORDER_SYNC_MIXED_MANAGER_ENABLED", True)
     assert apply(case) == {"manager_review": True, "waiting_for_qr_close": True, "waiting_for_payment": True}
     assert not case.order.is_paid and benefit.status == "sbp_reserved"
-    assert reconcile.waiting_receipt_issue(case.order)["code"] == reconcile.WAITING_RECEIPT
+    assert payments.manual_review.waiting_receipt_issue(case.order)["code"] == reconcile.WAITING_RECEIPT
     assert case.order.checkout_snapshot[reconcile.WAITING_RECEIPT]["cash_rubles"] == "3749.10"
 
     case.bank["State"] = "Canceled"
     assert apply(case)["paid"]
-    assert reconcile.waiting_receipt_issue(case.order) is None
+    assert payments.manual_review.waiting_receipt_issue(case.order) is None
     assert reconcile.WAITING_RECEIPT not in case.order.checkout_snapshot
     assert benefit.status == "applied"
 

@@ -11,9 +11,8 @@ from .serialization_utils import build_order_item_image_url, get_products_by_id,
 from .stock_reservations import has_exported_reservation
 from .checkout_readiness import customer_order_status
 from .company_order_view import VIEW_KEY, company_payment_issue, company_view, requires_company_payment_review
-from .manager_payment_reconciliation import WAITING_RECEIPT, waiting_receipt_issue
 from . import manager_delivery, sbp_retries
-from .manual_review import identity_review, is_open as reviewable
+from .manual_review import WAITING_RECEIPT, identity_review, is_open as reviewable, waiting_receipt_issue
 from .robot_handoff import confirmed_handoff
 from src.integrations.moysklad.settlement_checkout import awaiting_quoted_invoice
 

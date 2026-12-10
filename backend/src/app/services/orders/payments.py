@@ -158,9 +158,7 @@ def _payment_status_payload(order: Order, *, payment_step: str | None = None, qr
 
 
 def payment_reconciliation_response(order):
-    from .manager_payment_reconciliation import waiting_receipt_issue
-
-    issue = waiting_receipt_issue(order)
+    issue = manual_review.waiting_receipt_issue(order)
     if issue or requires_company_payment_review(order):
         return {**manual_review.response(order), "manager_handoff_confirmed": False,
                 "checkout_issue": issue or company_payment_issue()}

@@ -10,6 +10,7 @@ from src.normalize import coerce_uuid
 
 IDENTITY = "counterparty_order_review"
 PAYMENT = "handoff_failed_sbp"
+WAITING_RECEIPT = "manager_payment_waiting_qr_close"
 
 
 def identity_review(order):
@@ -19,6 +20,17 @@ def identity_review(order):
 def is_open(order):
     return not (order.is_paid or order.is_canceled or order.is_shipped
                 or order.payment_status in {"paid", "refunded", "canceled"})
+
+
+def waiting_receipt_issue(order):
+    held = (getattr(order, "checkout_snapshot", None) or {}).get(WAITING_RECEIPT)
+    if (held and not order.is_paid and not order.is_canceled
+            and order.payment_status in {"created", "pending", "error", "hold", "partial"}
+            and order.payment_invoice_id and held.get("bank_invoice") == str(order.payment_invoice_id)):
+        return {"code": WAITING_RECEIPT,
+                "message": "Оплата через менеджера найдена. Проверяем старый QR. Повторно платить не нужно.",
+                "retrying": False, "retry_until": None}
+    return None
 
 
 async def unresolved_identity(db, user):
