@@ -9,11 +9,12 @@ from sqlalchemy import or_, select
 from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, Request
-from starlette.responses import JSONResponse, PlainTextResponse
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.app.services.orders import apply_amocrm_status_update, reconcile_sbp_payment
 from src.app.services.orders.amgroup_checkout import AMGROUP_ROUTING_STAGES, lock_amgroup_deal
+from src.app.services.orders.composition_sync import queue_amo_composition
 from src.app.services.orders import sbp_retries
 from src.app.services.rate_limit import enforce_rate_limit
 from src.app.services.telegram_updates import process_telegram_update
@@ -30,6 +31,7 @@ from src.integrations.moysklad.amgroup import uses_amgroup
 
 from .service import _amocrm_payload_int, _amocrm_webhook_verified, _coerce_amocrm_int, _first_payload_value, _header_value, _parse_intellectmoney_payload, _request_client_ip
 from .service import AMO_LINK_WINDOW, amocrm_event_time, amocrm_title_code, amocrm_transition_concern, amocrm_website_order
+from .moysklad import accept_shadow_delivery
 from config import TELEGRAM_WEBHOOK_SECRET_TOKEN, WEBHOOK_RATE_LIMIT_MAX_REQUESTS, WEBHOOK_RATE_LIMIT_WINDOW_SECONDS
 
 webhooks_router = APIRouter(prefix="/webhooks", tags=["webhooks"])
@@ -60,6 +62,9 @@ async def amocrm_webhook(request: Request, db: AsyncSession = Depends(get_db)):
         log.warning("amoCRM webhook rejected verification account_id=%s subdomain=%s source_ip=%s",_first_payload_value(payload, "account[id]"), _first_payload_value(payload, "account[subdomain]"), _request_client_ip(request))
         return JSONResponse({"ok": False, "error": "webhook verification failed"}, status_code=403)
 
+    queued = await queue_amo_composition(db, payload)
+    if queued is not None and not any(key.startswith("leads[status]") for key in payload):
+        return JSONResponse({"ok": True, "shadow_comparisons": queued})
     result = await _process_event(db, provider="amocrm", payload=payload)
     return JSONResponse(result or {"ok": True, "ignored": "duplicate"})
 
@@ -185,6 +190,14 @@ async def intellectmoney_webhook(request: Request, db: AsyncSession = Depends(ge
     except HTTPException as exc:
         return PlainTextResponse("ERROR", status_code=exc.status_code)
     return PlainTextResponse("OK")
+
+
+@webhooks_router.post("/moysklad", status_code=204)
+async def moysklad_webhook(request: Request, db: AsyncSession = Depends(get_db)):
+    await enforce_rate_limit(request, scope="webhooks:moysklad", limit=WEBHOOK_RATE_LIMIT_MAX_REQUESTS,
+                             window_seconds=WEBHOOK_RATE_LIMIT_WINDOW_SECONDS)
+    await accept_shadow_delivery(request, db)
+    return Response(status_code=204)
 
 
 def _validate_payment_event(order, payload):

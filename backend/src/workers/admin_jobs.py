@@ -122,6 +122,12 @@ async def run_forever() -> None:
     redis_ready = asyncio.Event()
     watchdog = asyncio.create_task(_sql_lane(stop_event, due_checkout_watches, concurrency=8))
     recovery = asyncio.create_task(_sql_lane(stop_event, due_checkouts_without_redis, concurrency=4, standby=redis_ready))
+    from src.app.services.orders.company_order_events import drain_company_orders
+    from src.app.services.orders.composition_sync import drain_composition_shadow
+    from src.app.services.orders.moysklad_payment_events import drain_incoming_payments
+    payment_inbox = asyncio.create_task(drain_incoming_payments(stop_event))
+    composition_inbox = asyncio.create_task(drain_composition_shadow(stop_event))
+    order_inbox = asyncio.create_task(drain_company_orders(stop_event))
     try:
         while not stop_event.is_set():
             try:
@@ -132,7 +138,10 @@ async def run_forever() -> None:
     finally:
         watchdog.cancel()
         recovery.cancel()
-        await asyncio.gather(watchdog, recovery, return_exceptions=True)
+        payment_inbox.cancel()
+        composition_inbox.cancel()
+        order_inbox.cancel()
+        await asyncio.gather(watchdog, recovery, payment_inbox, composition_inbox, order_inbox, return_exceptions=True)
 
 
 if __name__ == "__main__":

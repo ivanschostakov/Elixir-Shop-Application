@@ -143,6 +143,27 @@ class DocumentsMixin:
         return data if isinstance(data, dict) else None
 
 
+    async def get_paymentin(self, payment_id: UUID) -> dict[str, Any] | None:
+        http_client = await self.client()
+        response = await http_client.get(f"/entity/paymentin/{payment_id}", params={"expand": "state"})
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        data = response.json()
+        return data if isinstance(data, dict) else None
+
+
+    async def get_fulfillment_document(self, kind: str, document_id: UUID) -> dict[str, Any] | None:
+        if kind not in {"demand", "salesreturn", "paymentout", "cashout"} or not isinstance(document_id, UUID):
+            raise ValueError("Unsupported MoySklad fulfillment document reference")
+        http_client = await self.client()
+        response = await http_client.get(f"/entity/{kind}/{document_id}")
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        data = response.json()
+        return data if isinstance(data, dict) else None
+
     async def get_invoiceout(self, invoiceout_id: UUID | str, expand: bool = False) -> dict[str, Any] | None:
         http_client = await self.client()
         params = {"expand": "positions.assortment,state" if expand else "state"}

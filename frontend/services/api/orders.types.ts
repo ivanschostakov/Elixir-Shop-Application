@@ -45,6 +45,36 @@ export type OrderItemRead = {
     updated_at: string
 }
 
+export type CompanyOrderView = {
+    source: "moysklad"
+    order_number: string | null
+    source_updated_at: string
+    recipient_name?: string | null
+    recipient_phone?: string | null
+    fulfillment?: {
+        shipments_count: number
+        returns_count: number
+        goods_return_rubles: string
+        refunded_rubles: string
+    } | null
+    currency: string
+    items: {
+        line_id: string
+        assortment_id: string
+        name: string
+        quantity: number
+        catalog_unit_rubles: string
+        discount_percent: string
+        line_rubles: string
+    }[]
+    total_rubles: string
+    delivery_rubles: string
+    recorded_cash_rubles: string
+    delivery_address: string | null
+    tracking_number: string | null
+    payment_revision_pending: boolean
+}
+
 export type OrderRead = ManagerHandoff & {
     id: number
     order_code: string
@@ -56,6 +86,7 @@ export type OrderRead = ManagerHandoff & {
     status: string
     status_code: OrderStatusCode | "preparing"
     checkout_issue?: CheckoutIssue | null
+    company_order?: CompanyOrderView | null
     history_bucket: OrderHistoryBucket
     items_count: number
     total_quantity: number

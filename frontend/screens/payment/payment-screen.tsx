@@ -335,10 +335,16 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
     }, [order, phase, remaining, routeOrderId, routePaymentMethod, t])
 
     const resolvedRecipient = order?.recipient ?? getDraftRecipient(orderDraft) ?? getSelfRecipient(user)
-    const resolvedItemsCount = order?.items.length ?? orderDraft?.items.length ?? 0
+    const companyOrder = order?.company_order
+    const orderPayment = payment?.order_id === order?.id ? payment : null
+    const revisedAmount = !orderPayment?.is_paid && !order?.is_paid && !order?.is_canceled
+        && (order?.checkout_issue?.code === "company_order_revision"
+            || orderPayment?.checkout_issue?.code === "company_order_revision")
+    const resolvedItemsCount = companyOrder?.items.length ?? order?.items.length ?? orderDraft?.items.length ?? 0
     const { number: orderNumber, systemCode } = visibleOrderReference(order, payment)
     const resolvedOrderNumber = orderNumber ?? systemCode
-    const resolvedAddress = order?.delivery_address?.full_address ?? orderDraft?.delivery_address?.full_address ?? "—"
+    const resolvedAddress = companyOrder?.delivery_address ?? order?.delivery_address?.full_address
+        ?? orderDraft?.delivery_address?.full_address ?? "—"
     const resolvedItems = useMemo<(OrderItemRead | OrderDraftItemRead)[]>(
         () => order?.items ?? orderDraft?.items ?? [],
         [order?.items, orderDraft?.items],
@@ -348,30 +354,31 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
         ?? resolvePaymentMethod(order?.payment_method)
         ?? selectedMethod
     const totalLabel = useMemo(() => {
-        const total = visibleOrderTotal(order, payment)
+        const total = companyOrder?.payment_revision_pending ? companyOrder.total_rubles : visibleOrderTotal(order, payment)
         const currency = order?.currency ?? orderDraft?.currency
         if (total == null || !currency) {
             return null
         }
         return formatMoney(Number(total), currency)
-    }, [payment, order, orderDraft?.currency])
+    }, [companyOrder, payment, order, orderDraft?.currency])
     const basketSubtotalLabel = useMemo(() => {
-        const subtotal = order?.basket_subtotal ?? orderDraft?.basket_subtotal
+        const subtotal = companyOrder ? Number(companyOrder.total_rubles) - Number(companyOrder.delivery_rubles)
+            : order?.basket_subtotal ?? orderDraft?.basket_subtotal
         const currency = order?.currency ?? orderDraft?.currency
         if (!subtotal || !currency) {
             return null
         }
         return formatMoney(Number(subtotal), currency)
-    }, [order?.basket_subtotal, order?.currency, orderDraft?.basket_subtotal, orderDraft?.currency])
+    }, [companyOrder, order?.basket_subtotal, order?.currency, orderDraft?.basket_subtotal, orderDraft?.currency])
     const deliveryTotalLabel = useMemo(() => {
-        const deliveryTotal = order?.delivery_total ?? orderDraft?.delivery_total
+        const deliveryTotal = companyOrder?.delivery_rubles ?? order?.delivery_total ?? orderDraft?.delivery_total
         const currency = order?.currency ?? orderDraft?.currency
         if (!deliveryTotal || !currency) {
             return null
         }
         return formatMoney(Number(deliveryTotal), currency)
-    }, [order?.currency, order?.delivery_total, orderDraft?.currency, orderDraft?.delivery_total])
-    const { image: qrSourceUri, link: qrLinkTarget } = paymentQr(payment)
+    }, [companyOrder?.delivery_rubles, order?.currency, order?.delivery_total, orderDraft?.currency, orderDraft?.delivery_total])
+    const { image: qrSourceUri, link: qrLinkTarget } = paymentQr(revisedAmount ? null : payment)
     const qrImageSource = useMemo(() => qrSourceUri ? { uri: qrSourceUri } : null, [qrSourceUri])
     const shouldRenderQrImage = Boolean(qrImageSource && !isQrImageFailed)
     const localQr = useMemo(() => phase === "sbp" && !shouldRenderQrImage
@@ -398,7 +405,7 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
     const missingStateMessage = orderLoadError ?? t("payment.orderMissingMessage")
     const shouldShowFooter = Boolean(routeOrderId) || hasResolvedOrderInfo || loading || loadingOrder || phase !== "select" || submitting
     const isRepeatableOrder = order?.history_bucket === "completed"
-    const recipientLabel = formatRecipientName(resolvedRecipient)
+    const recipientLabel = companyOrder?.recipient_name ?? formatRecipientName(resolvedRecipient)
     const deliveryLabel = [
         order?.selected_delivery_service ?? orderDraft?.delivery_address?.provider,
         resolvedAddress,
@@ -1119,6 +1126,14 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
     )
 
     const renderVisualCard = () => {
+        if (revisedAmount) return (
+            <View style={paymentScreenStyles.visualCard} accessibilityLiveRegion="polite">
+                <View style={paymentScreenStyles.failureVisualBody}>
+                    <Text accessibilityRole="header" style={paymentScreenStyles.sectionTitle}>{t("payment.checkoutUnconfirmed")}</Text>
+                    <Text style={paymentScreenStyles.stateText}>{t("payment.managerOrderReview")}</Text>
+                </View>
+            </View>
+        )
         if (transferring) return (
             <View style={paymentScreenStyles.visualCard} accessibilityLiveRegion="polite">
                 <View style={paymentScreenStyles.failureVisualBody}>
@@ -1307,8 +1322,16 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
             </Pressable>
         )
 
-        const balance = confirmedBalanceAmount(order, payment)
-        const discounts = orderDiscountRows(order?.checkout_snapshot)
+        const balance = companyOrder?.payment_revision_pending ? null : confirmedBalanceAmount(order, payment)
+        const discounts = companyOrder ? [] : orderDiscountRows(order?.checkout_snapshot)
+        const positions = companyOrder
+            ? companyOrder.items.map(item => ({
+                key: item.line_id, quantity: item.quantity, name: item.name, total: item.line_rubles, image: null,
+            }))
+            : resolvedItems.map(item => ({
+                key: `${item.id}-${item.variant_id}`, quantity: item.quantity, name: item.product_name,
+                total: item.line_total, image: item.image_url,
+            }))
         const renderPriceSummary = (withDivider = true) => {
             if (!basketSubtotalLabel && !deliveryTotalLabel && !totalLabel) {
                 return null
@@ -1359,22 +1382,22 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
                         <View style={paymentScreenStyles.sectionBody}>
                             <View style={paymentScreenStyles.footerCompositionSection}>
                                 <View style={paymentScreenStyles.footerCompositionList}>
-                                    {resolvedItems.map((item) => {
+                                    {positions.map((item) => {
                                         const lineTotalLabel = formatMoney(
-                                            Number(item.line_total),
+                                            Number(item.total),
                                             order?.currency ?? orderDraft?.currency ?? "RUB",
                                         )
 
                                         return (
-                                            <View key={`${item.id}-${item.variant_id}`} style={paymentScreenStyles.footerCompositionRow}>
-                                                <Image
+                                            <View key={item.key} style={paymentScreenStyles.footerCompositionRow}>
+                                                {item.image ? <Image
                                                     resizeMode="cover"
-                                                    source={{ uri: item.image_url }}
+                                                    source={{ uri: item.image }}
                                                     style={paymentScreenStyles.footerCompositionImage}
-                                                />
+                                                /> : null}
                                                 <View style={paymentScreenStyles.footerCompositionBody}>
                                                     <Text numberOfLines={1} style={paymentScreenStyles.footerCompositionTitle}>
-                                                        {item.product_name}
+                                                        {item.name}
                                                     </Text>
                                                 </View>
                                                 <Text style={paymentScreenStyles.footerCompositionMeta}>
@@ -1410,6 +1433,18 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
                                         <Text numberOfLines={3} style={paymentScreenStyles.footerSecondaryLine}>
                                             {deliveryLabel}
                                         </Text>
+                                        {companyOrder?.recipient_phone ? <Text style={paymentScreenStyles.footerSecondaryLine}>
+                                            {companyOrder.recipient_phone}
+                                        </Text> : null}
+                                        {companyOrder?.tracking_number ? <Text style={paymentScreenStyles.footerSecondaryLine}>
+                                            {t("payment.trackingLabel")}: {companyOrder.tracking_number}
+                                        </Text> : null}
+                                        {companyOrder?.fulfillment && companyOrder.fulfillment.returns_count > 0 ? <Text style={paymentScreenStyles.footerSecondaryLine}>
+                                            {t("payment.goodsReturnLabel")}: {formatMoney(Number(companyOrder.fulfillment.goods_return_rubles), companyOrder.currency)}
+                                        </Text> : null}
+                                        {companyOrder?.fulfillment && Number(companyOrder.fulfillment.refunded_rubles) > 0 ? <Text style={paymentScreenStyles.footerSecondaryLine}>
+                                            {t("payment.refundRecordedLabel")}: {formatMoney(Number(companyOrder.fulfillment.refunded_rubles), companyOrder.currency)}
+                                        </Text> : null}
                                     </View>
                                 </View>
                             </View>

@@ -44,7 +44,7 @@ def case(monkeypatch):
     bank = {"State": "Created", "OrderId": order.order_code, "InvoiceRefundsData": [],
             "LeftToPayAmount": {"Amount": "3000.00", "Currency": "RUB"}}
     client = SimpleNamespace(get_customer_order=AsyncMock(return_value=remote), get_invoiceout=AsyncMock(return_value=invoice),
-        _get_entity_by_id=AsyncMock(return_value=payment),
+        get_paymentin=AsyncMock(return_value=payment),
         get_currency_identity=AsyncMock(return_value={**ref("currency", curr), "isoCode": "RUB", "code": "643"}))
     monkeypatch.setattr(reconcile, "get_moysklad_client", lambda: client)
     monkeypatch.setattr(payments, "intellectmoney", SimpleNamespace(shop_id="test-shop"))
@@ -72,7 +72,7 @@ def test_matching_existing_payment_is_local_only_and_idempotent(case):
     assert sbp_retries.archived_event(case.order, "api-invoice", case.order.order_code)
     assert case.order.checkout_snapshot[reconcile.RECEIPT]["moysklad_payment_id"] == str(case.pid)
     assert apply(case) == {"skipped": "ineligible_or_already_paid"}
-    case.client._get_entity_by_id.assert_awaited_once_with("paymentin", case.pid)
+    case.client.get_paymentin.assert_awaited_once_with(case.pid)
     case.db.add.assert_called_once()
     case.alerts.assert_not_awaited()
 
@@ -93,6 +93,7 @@ def test_waiting_does_not_poll_gateway_or_open_payment(case):
     ("wrong_link", "с другим счётом"),
     ("unposted", "ещё не проведён"),
     ("partial_payment", "получено: 1 000,00 ₽"),
+    ("invoice_not_paid", "по заказу и 0,00 ₽ по счёту"),
     ("non_ruble", "Валюта"),
     ("bank_paid", "двойную оплату"),
     ("bank_refund_unknown", "проверьте возврат"),
@@ -113,6 +114,8 @@ def test_uncertain_or_mismatching_evidence_only_opens_one_review(case, problem, 
         case.payment["applicable"] = False
     if problem == "partial_payment":
         case.remote["payedSum"] = 100000
+    if problem == "invoice_not_paid":
+        case.invoice["payedSum"] = 0
     if problem == "non_ruble":
         case.invoice["rate"] = {"currency": case.ref("currency", uuid4())}
     if problem == "bank_paid":
@@ -160,3 +163,123 @@ def test_payment_callback_can_win_race_before_local_reconciliation(case):
     assert apply(case) == {"skipped": "ineligible_or_already_paid"}
     assert case.order.payment_invoice_id == "api-invoice"
     case.db.add.assert_not_called()
+
+
+def mixed(case, monkeypatch):
+    terms = {"buyer_id": str(case.cid), "gross_rubles": "4522.10", "cash_rubles": "3749.10", "spend_rubles": "773.00"}
+    case.order.grand_total = Decimal("3749.10")
+    case.order.checkout_snapshot.update(client_platform="ios", crm_order_owner="amgroup",
+                                        direct_balance_checkout=terms, settlement_payment={
+        "version": 1, "status": "reserved", "cash_rubles": terms["cash_rubles"], "balance_rubles": terms["spend_rubles"],
+        "quoted_cash_rubles": terms["cash_rubles"],
+    })
+    monkeypatch.setattr(reconcile, "direct_balance_checkout", lambda order: terms)
+    case.remote.update(sum=452210, payedSum=374910, shippedSum=452210,
+                       attributes=[{"id": settlement.ORDER_SPENT_ATTRIBUTE, "value": 773}])
+    case.invoice.update(sum=452210, payedSum=374910,
+                        attributes=[{"id": settlement.INVOICE_SPENT_ATTRIBUTE, "value": 773}])
+    case.payment.update(sum=374910, operations=[{**case.ref("invoiceout", case.iid), "linkedSum": 374910}])
+    case.bank["LeftToPayAmount"]["Amount"] = terms["cash_rubles"]
+    benefit = SimpleNamespace(status="sbp_reserved", discount_amount=Decimal("773.00"), benefit_units=Decimal(773),
+        external_reference=None, source_external_id=str(case.cid), calculation_snapshot={
+            "verified_customerorder_id": str(case.oid), "sbp_terms": terms,
+        })
+    case.db.scalars.return_value = SimpleNamespace(all=lambda: [benefit])
+    return benefit
+
+
+def test_mixed_payment_shadow_and_open_qr_only_report(case, monkeypatch):
+    benefit = mixed(case, monkeypatch)
+    result = asyncio.run(reconcile.inspect_manager_payment(case.client, case.order))
+    assert result == {"outcome": "old_qr_not_closed", "cash_rubles": "3749.10",
+                      "balance_rubles": "773.00", "shipped": True, "delivered": True}
+    assert not case.order.is_paid and benefit.status == "sbp_reserved"
+    case.db.commit.assert_not_awaited()
+    monkeypatch.setattr(reconcile.config, "ORDER_SYNC_MIXED_MANAGER_ENABLED", True)
+    assert apply(case) == {"manager_review": True}
+    assert not case.order.is_paid and benefit.status == "sbp_reserved"
+
+
+def test_mixed_receipt_is_applied_once_without_releasing_or_respending(case, monkeypatch):
+    benefit = mixed(case, monkeypatch)
+    monkeypatch.setattr(reconcile.config, "ORDER_SYNC_MIXED_MANAGER_ENABLED", True)
+    case.bank["State"] = "Canceled"
+    assert apply(case)["paid"]
+    recorded = case.order.checkout_snapshot[reconcile.RECEIPT]
+    assert recorded["balance_confirmed_rubles"] == "773.00"
+    assert recorded["local_balance_released_rubles"] == "0.00"
+    assert case.order.checkout_snapshot["settlement_payment"]["gross_rubles"] == "4522.10"
+    assert case.order.grand_total == Decimal("3749.10")
+    assert benefit.status == "applied" and benefit.external_reference == str(case.oid)
+    assert apply(case) == {"skipped": "ineligible_or_already_paid"}
+    case.client.get_paymentin.assert_awaited_once()
+
+
+@pytest.mark.parametrize("missing", ["order", "invoice"])
+def test_mixed_refuses_one_sided_balance_marker(case, monkeypatch, missing):
+    mixed(case, monkeypatch)
+    (case.remote if missing == "order" else case.invoice)["attributes"] = []
+    assert asyncio.run(reconcile.inspect_manager_payment(case.client, case.order))["outcome"] == "review"
+    case.client.get_paymentin.assert_not_awaited()
+
+
+def test_mixed_switch_does_not_allow_telegram(case, monkeypatch):
+    mixed(case, monkeypatch)
+    monkeypatch.setattr(reconcile.config, "ORDER_SYNC_MIXED_MANAGER_ENABLED", True)
+    case.order.checkout_snapshot["client_platform"] = "web"
+    case.bank["State"] = "Canceled"
+    assert apply(case) == {"manager_review": True}
+    assert not case.order.is_paid
+
+
+def configure_direct_payment(case, monkeypatch):
+    monkeypatch.setattr(reconcile.config, "ORDER_SYNC_MS_PAYMENT_MODE", "apply")
+    monkeypatch.setattr(reconcile.config, "ORDER_SYNC_MS_WEBHOOK_SECRET", "test-only-token-" * 3)
+    monkeypatch.setattr(reconcile.config, "ORDER_SYNC_MS_ACCOUNT_ID", str(uuid4()))
+    monkeypatch.setattr(reconcile.config, "ORDER_SYNC_MS_PAYMENT_CANARY_CODES", [case.order.order_code])
+    case.order.checkout_snapshot.update(client_platform="android", crm_order_owner="amgroup")
+    case.order.checkout_snapshot["manager_delivery"].update(
+        reason="selected_manager", verified=True, original_method="later",
+    )
+    case.order.payment_method, case.order.payment_provider = "later", "manager"
+    case.order.payment_status, case.order.payment_invoice_id = "pending", None
+    case.remote.update(invoicesOut=[], payments=[{**case.ref("paymentin", case.pid), "linkedSum": 300000}])
+    case.payment["operations"] = [{**case.ref("customerorder", case.oid), "linkedSum": 300000}]
+
+
+def test_canary_only_accepts_a_posted_payment_signal_and_does_not_need_an_invoice(case, monkeypatch):
+    configure_direct_payment(case, monkeypatch)
+    assert apply(case) == {"skipped": "wrong_payment_trigger"}
+    assert not case.order.is_paid
+    result = asyncio.run(reconcile.reconcile(case.db, case.order.id, expected_payment_id=case.pid))
+    assert result == {"order_id": case.order.id, "paid": True}
+    assert case.order.checkout_snapshot[reconcile.RECEIPT]["moysklad_invoice_id"] is None
+    assert case.order.moysklad_invoiceout_id is None
+    jobs = [call.args[0] for call in case.db.execute.await_args_list if "integration_runs" in str(call.args[0])]
+    assert len(jobs) == 1 and f"amgroup:order:{case.order.id}:verified-paymentin:{case.pid}" in jobs[0].compile().params.values()
+    case.client.get_invoiceout.assert_not_awaited()
+    payments._verify_provider_purchase.assert_not_awaited()
+    assert asyncio.run(reconcile.reconcile(case.db, case.order.id, expected_payment_id=case.pid)) == {
+        "skipped": "ineligible_or_already_paid",
+    }
+
+
+def test_direct_payment_with_a_different_order_is_not_confirmed(case, monkeypatch):
+    configure_direct_payment(case, monkeypatch)
+    case.payment["operations"] = [{**case.ref("customerorder", uuid4()), "linkedSum": 300000}]
+    assert asyncio.run(reconcile.reconcile(case.db, case.order.id, expected_payment_id=case.pid)) == {"manager_review": True}
+    assert not case.order.is_paid
+
+
+def test_payment_signal_observes_direct_payments_without_enabling_writes(case, monkeypatch):
+    configure_direct_payment(case, monkeypatch)
+    monkeypatch.setattr(reconcile.config, "ORDER_SYNC_MS_PAYMENT_MODE", "shadow")
+    assert asyncio.run(reconcile.reconcile(case.db, case.order.id, expected_payment_id=case.pid)) == {
+        "skipped": "wrong_payment_trigger",
+    }
+    assert asyncio.run(reconcile.inspect_manager_payment(case.client, case.order, expected_payment_id=case.pid))[
+        "outcome"
+    ] == "verified_documents"
+    assert not case.order.is_paid
+    case.db.execute.assert_not_awaited()
+    case.db.commit.assert_not_awaited()

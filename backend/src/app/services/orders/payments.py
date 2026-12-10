@@ -28,6 +28,7 @@ from src.integrations.moysklad.order_sync import MOY_SKLAD_INVOICEOUT_STATE_PAID
 
 from .crm import _move_lead_to_pending_payment, _order_state_patch_for_amocrm_status, _payment_status_to_amocrm_status_id
 from . import checkout_deadline, manual_review, sbp_retries
+from .company_order_view import company_payment_issue, requires_company_payment_review
 from src.app.services.referrals.paid_orders import sync_paid_order_referral_to_app_safe
 from .payment_qr_storage import build_order_payment_qr_url, find_order_payment_qr_path, save_order_payment_qr
 from .payment_attempt import PaymentDocuments, payment_backoff, settlement_pending
@@ -154,6 +155,13 @@ def _payment_status_payload(order: Order, *, payment_step: str | None = None, qr
     )
     if expires_at is not None: payload["expires_at"] = expires_at.replace(microsecond=0).isoformat()
     return payload
+
+
+def company_payment_review_response(order):
+    if requires_company_payment_review(order):
+        return {**manual_review.response(order), "manager_handoff_confirmed": False,
+                "checkout_issue": company_payment_issue()}
+    return None
 
 
 def _accepted_manager_order(order, accepts_pending_amount):
@@ -505,6 +513,8 @@ async def create_payment_for_order(
     payment_method: str | None = None,
     accept_pending_amount: bool = False,
 ) -> dict[str, Any]:
+    if review := company_payment_review_response(order):
+        return review
     if (payment_method or order.payment_method) == "later":
         # Read-only acknowledgement must not wait behind the invoice worker's lock.
         if accepted := _accepted_manager_order(order, accept_pending_amount):
@@ -630,6 +640,8 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
     if order.is_paid or order.payment_status == "paid":
         order = await _ensure_persisted_paid_state(session, order)
         return _payment_status_payload(order)
+    if review := company_payment_review_response(order):
+        return review
     if manual_review.identity_review(order):
         return manual_review.response(order)
     if sbp_retries.tracking(order).get("handoff"):
@@ -931,6 +943,8 @@ async def issue_replacement_sbp(session, request, order, expires_at):
 async def get_payment_status_for_order(session: AsyncSession, *, request: Request, order: Order,
                                        accept_pending_amount: bool = False, check_invoice: bool = False) -> dict[str, Any]:
     from . import manager_delivery
+    if review := company_payment_review_response(order):
+        return review
     if manual_review.identity_review(order) and manual_review.is_open(order):
         return manual_review.response(order)
     if sbp_retries.tracking(order).get("handoff") and manual_review.is_open(order):

@@ -555,6 +555,9 @@ async def apply_amocrm_status_update(session: AsyncSession, *, order: Order, sta
         if order.status in stages and stages.index(amocrm_client.STATUS_WORDS[status_id]) <= stages.index(order.status):
             return order
     direct = direct_zero_checkout(order)
+    if paid_stage and not order.is_paid and manager_payment.uses_incoming_signal(order):
+        # For the canary, only a verified incoming payment owns manual payment confirmation.
+        return order
     if paid_stage and await manager_payment.schedule(session, order, expedite=True):
         # A CRM status wakes the check but cannot itself confirm the payment.
         await session.commit()

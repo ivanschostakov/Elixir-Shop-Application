@@ -11,6 +11,7 @@ from fastapi import HTTPException
 import config
 from src.app.modules.webhooks import router as webhook_router
 from src.app.services.orders import amgroup_checkout, crm
+from src.app.services.orders.company_order_view import VIEW_KEY
 from src.integrations.amocrm.constants import AMGROUP_NEW_ORDER_STATUS_ID, CF, CHECKOUT_CHANNEL_ENUMS, STATUS_IDS, TELEGRAM_NEW_ORDER_STATUS_ID
 from src.integrations.amocrm.schemas.common import AmoValue
 from src.integrations.moysklad.amgroup import linked_lead_id
@@ -182,6 +183,26 @@ def test_late_provider_payment_does_not_reopen_closed_order(widget):
     widget.order.is_canceled = True
     asyncio.run(amgroup_checkout.sync_amgroup_lead(widget.db, widget.order))
     widget.move.assert_not_awaited()
+
+
+def test_does_not_replay_original_prices_to_amgroup_after_a_paid_order_changed(widget, monkeypatch):
+    order = widget.order
+    monkeypatch.setattr(config, "ORDER_SYNC_CUSTOMER_VIEW_CANARY_CODES", {order.order_code})
+    order.amocrm_lead_id = LEAD_ID
+    order.moysklad_invoiceout_id = uuid4()
+    order.is_paid, order.payment_status = True, "paid"
+    order.checkout_snapshot.update({VIEW_KEY: {"payment_revision_pending": True}, "settlement_payment": {
+        "version": 1, "status": "confirmed", "invoice_id": str(order.moysklad_invoiceout_id),
+        "cash_rubles": str(order.grand_total), "displayed_spent_rubles": 15,
+    }})
+    widget.fields[CF["ms_order_id"]] = {"value": str(order.moysklad_customerorder_id)}
+    widget.lead.update(price=200, status_id=STATUS_IDS["pending_payment"])
+    update_price = AsyncMock()
+    monkeypatch.setattr(crm.amocrm_client, "update_lead_price", update_price)
+    assert asyncio.run(amgroup_checkout.sync_amgroup_lead(widget.db, order)) == {"lead_id": LEAD_ID}
+    widget.move.assert_awaited_once()
+    widget.update.assert_not_awaited()
+    update_price.assert_not_awaited()
 
 
 def test_routing_webhook_does_not_take_checkout_lock(widget, monkeypatch):

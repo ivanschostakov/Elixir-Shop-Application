@@ -38,6 +38,7 @@ from src.app.services.admin.order_transitions import ALLOWED_TRANSITIONS, transi
 from src.app.services.order_review_copy import display_review
 from src.app.modules.admin.schemas.core.orders import AdminOrderReview, OrderReviewKind
 from src.app.services.orders import manager_payment_reconciliation, manual_review
+from src.app.services.orders.company_order_view import REVISION_REVIEW
 from src.database import get_db
 from src.database.models import AdminAlert, IntegrationRun, Order, User
 from src.database.models.orders.history import OrderStatusCode, build_status_code_clause, get_order_status_code
@@ -109,7 +110,7 @@ async def list_order_reviews(
 ) -> AdminPage[AdminOrderReview]:
     identity = AdminAlert.code.in_((manual_review.IDENTITY, "counterparty_identity_review"))
     payment = or_(
-        AdminAlert.code.in_((manual_review.PAYMENT, "sbp_archived_status", manager_payment_reconciliation.REVIEW)),
+        AdminAlert.code.in_((manual_review.PAYMENT, "sbp_archived_status", manager_payment_reconciliation.REVIEW, REVISION_REVIEW)),
         and_(AdminAlert.code == "integration_run_failed",
              AdminAlert.message.startswith(f"app.{manager_payment_reconciliation.OPERATION}:")),
     )

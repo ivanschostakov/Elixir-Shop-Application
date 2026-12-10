@@ -145,6 +145,40 @@ class CheckoutIssue(BaseModel):
     retry_until: datetime | None = None
 
 
+class CompanyOrderLine(BaseModel):
+    line_id: str
+    assortment_id: str
+    name: str
+    quantity: int
+    catalog_unit_rubles: Decimal
+    discount_percent: Decimal
+    line_rubles: Decimal
+
+
+class CompanyOrderFulfillment(BaseModel):
+    shipments_count: int
+    returns_count: int
+    goods_return_rubles: Decimal
+    refunded_rubles: Decimal
+
+
+class CompanyOrderView(BaseModel):
+    source: Literal["moysklad"]
+    order_number: str | None
+    source_updated_at: datetime
+    fulfillment: CompanyOrderFulfillment | None = None
+    recipient_name: str | None = None
+    recipient_phone: str | None = None
+    currency: str
+    items: list[CompanyOrderLine]
+    total_rubles: Decimal
+    delivery_rubles: Decimal
+    recorded_cash_rubles: Decimal
+    delivery_address: str | None
+    tracking_number: str | None
+    payment_revision_pending: bool
+
+
 class OrderRead(OrderBase):
     manager_handoff_reason: str | None = None
     manager_handoff_confirmed: bool | None = None
@@ -152,6 +186,7 @@ class OrderRead(OrderBase):
 
     ms_reservation_confirmed: bool = False
     checkout_issue: CheckoutIssue | None = None
+    company_order: CompanyOrderView | None = None
     id: int
     order_number: str
     status_code: OrderStatusCode

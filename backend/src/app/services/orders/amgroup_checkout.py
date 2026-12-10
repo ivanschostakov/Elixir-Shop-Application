@@ -105,7 +105,11 @@ def _changed_fields(fields, current):
 
 async def sync_amgroup_lead(db, order):
     from . import crm
+    from .company_order_view import company_view, requires_company_payment_review
     from .fulfillment_payloads import normalize_address_for_cf
+
+    if requires_company_payment_review(order):
+        return {"skipped": "company_order_revision"}
 
     ms_id = order.moysklad_customerorder_id
     if not uses_amgroup(order) or not ms_id:
@@ -122,6 +126,8 @@ async def sync_amgroup_lead(db, order):
     await lock_amgroup_deal(db, lead_id)
     await db.refresh(order)
     _check_local_link(order, ms_id, lead_id)
+    if requires_company_payment_review(order):
+        return {"skipped": "company_order_revision"}
     other = await db.scalar(select(Order.id).where(Order.amocrm_lead_id == lead_id, Order.id != order.id).limit(1))
     if other is not None:
         raise HTTPException(409, "The amgroup deal is linked to another app order")
@@ -147,14 +153,23 @@ async def sync_amgroup_lead(db, order):
         fields.update({CF["ms_order_id"]: str(ms_id), CF["ms_order_number"]: remote.get("name"),
                        CF["ms_order_url"]: f"https://online.moysklad.ru/app/#customerorder/edit?id={ms_id}"})
 
-    invoice_id = order.moysklad_invoiceout_id
-    settlement = order_settlement(order)
+    # A paid historical order can still have revised terms. Sync its status,
+    # but don't replay the app's original pricing through the widget.
+    terms_changed = (company_view(order) or {}).get("payment_revision_pending")
+    invoice_id = None if terms_changed else order.moysklad_invoiceout_id
+    settlement = None if terms_changed else order_settlement(order)
     if invoice_id:
         fields.update({CF["ms_invoice_id"]: str(invoice_id),
                        CF["ms_invoice_url"]: f"https://online.moysklad.ru/app/#invoiceout/edit?id={invoice_id}"})
     price = None
     if settlement and settlement.get("status") == "confirmed":
-        if not invoice_id or coerce_uuid(settlement.get("invoice_id")) != invoice_id or money(settlement.get("cash_rubles")) != order.grand_total:
+        receipt = (order.checkout_snapshot or {}).get("external_payment_reconciliation") or {}
+        direct_manager_receipt = (order.is_paid and order.payment_provider == "manager"
+                                  and receipt.get("source") == "moysklad_incoming_payment"
+                                  and coerce_uuid(receipt.get("moysklad_payment_id"))
+                                  and not receipt.get("moysklad_invoice_id") and not settlement.get("invoice_id"))
+        if (money(settlement.get("cash_rubles")) != order.grand_total or
+                (not direct_manager_receipt and (not invoice_id or coerce_uuid(settlement.get("invoice_id")) != invoice_id))):
             raise HTTPException(409, "The confirmed MoySklad settlement changed")
         fields.update({
             CF["ms_invoice_number"]: settlement.get("invoice_name"),
@@ -162,7 +177,7 @@ async def sync_amgroup_lead(db, order):
             CF["balance_spent"]: int(settlement["displayed_spent_rubles"]),
         })
         price = int(order.grand_total.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-    elif (balance := direct_balance_checkout(order)) and settlement.get("status") in {
+    elif not terms_changed and (balance := direct_balance_checkout(order)) and settlement.get("status") in {
             "reserved", "bank_paid", "ready_for_accounting", "accounted", "review"}:
         fields.update({CF["cash_due"]: float(money(balance["cash_rubles"])),
                        CF["balance_spent"]: settlement["displayed_spent_rubles"]})

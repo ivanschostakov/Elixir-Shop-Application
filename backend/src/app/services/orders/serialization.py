@@ -10,6 +10,7 @@ from src.database.schemas import OrderItemRead, OrderRead
 from .serialization_utils import build_order_item_image_url, get_products_by_id, get_variants_by_id
 from .stock_reservations import has_exported_reservation
 from .checkout_readiness import customer_order_status
+from .company_order_view import VIEW_KEY, company_payment_issue, company_view, requires_company_payment_review
 from . import manager_delivery, sbp_retries
 from .manual_review import identity_review, is_open as reviewable
 from .robot_handoff import confirmed_handoff
@@ -68,18 +69,24 @@ def _serialize_order(request: Request, order: Order, *, products_by_id: dict[int
         if code in {"created", "processing", "checkout_failed"}:
             code = "created" if delivered["verified"] and delivered["reason"] != "payment_reconciliation" else "waiting_response"
         issue = None
+    company_review = requires_company_payment_review(order)
+    if company_review:
+        code = "waiting_response"
+        issue = company_payment_issue()
+    view = company_view(order)
     return OrderRead(
         manager_handoff_reason=delivered.get("reason"),
         manager_handoff_confirmed=manager_confirmed,
         id=order.id,
         order_code=order.order_code,
-        order_number=customer_order_number(order),
+        order_number=(view or {}).get("order_number") or customer_order_number(order),
         draft_id=order.draft_id,
         user_id=order.user_id,
         delivery_address_id=order.delivery_address_id,
         recipient_id=order.recipient_id,
-        status=STATUS_LABELS_BY_CODE[code][0] if delivered or code in {"processing", "checkout_failed"} else "Оформляем заказ" if code == "preparing" else order.status,
+        status=STATUS_LABELS_BY_CODE[code][0] if delivered or company_review or code in {"processing", "checkout_failed"} else "Оформляем заказ" if code == "preparing" else order.status,
         checkout_issue=issue,
+        company_order=view,
         items_count=order.items_count,
         total_quantity=order.total_quantity,
         basket_subtotal=order.basket_subtotal,
@@ -89,10 +96,10 @@ def _serialize_order(request: Request, order: Order, *, products_by_id: dict[int
         delivery_period_min=order.delivery_period_min,
         delivery_period_max=order.delivery_period_max,
         comment=order.comment,
-        delivery_string=order.delivery_string,
+        delivery_string=(view or {}).get("delivery_address") or order.delivery_string,
         selected_delivery_service=order.selected_delivery_service,
         selected_delivery_payload=order.selected_delivery_payload,
-        checkout_snapshot=order.checkout_snapshot,
+        checkout_snapshot={key: value for key, value in (order.checkout_snapshot or {}).items() if key != VIEW_KEY},
         ms_reservation_confirmed=delivered["verified"] if delivered else has_exported_reservation(order),
         payment_method="later" if delivered else order.payment_method,
         payment_provider=order.payment_provider,

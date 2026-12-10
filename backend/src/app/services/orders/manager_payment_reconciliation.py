@@ -15,6 +15,7 @@ from src.app.services.order_review_copy import manager_payment_copy, rubles
 from src.database.models import AdminAuditLog, IntegrationRun, Order, OrderBenefitApplication
 from src.database.models.orders.history import STATUS_LABELS_BY_CODE, get_order_status_code
 from src.integrations.moysklad.app_invoice import direct_balance_checkout
+from src.integrations.moysklad.amgroup import uses_amgroup
 from src.integrations.moysklad.client import get_moysklad_client
 from src.integrations.moysklad.idempotency import build_customerorder_external_code
 from src.integrations.moysklad.settlement_checkout import (
@@ -40,12 +41,13 @@ class _Review(ValueError):
 
 @dataclass(frozen=True)
 class _Evidence:
-    invoice_id: UUID
+    invoice_id: UUID | None
     payment_id: UUID
     amount: Decimal
     paid_at: datetime
     shipped: bool
     delivered: bool
+    spent: Decimal = Decimal("0.00")
 
 
 def eligible(order, now):
@@ -60,6 +62,42 @@ def eligible(order, now):
     handoff = manager_delivery.receipt(order)
     return (handoff.get("state") == "confirmed" and handoff.get("reason") == "payment_reconciliation"
             and handoff.get("original_method") == "sbp" and handoff.get("lead") == str(order.amocrm_lead_id)
+            and handoff.get("ms_order") == str(order.moysklad_customerorder_id))
+
+
+def native_amgroup_order(order):
+    return bool(order and uses_amgroup(order) and
+                (order.checkout_snapshot or {}).get("client_platform") in {"ios", "android"})
+
+
+def uses_incoming_signal(order):
+    codes = _payment_canary_codes()
+    return bool(codes and native_amgroup_order(order) and order.order_code in codes)
+
+
+def _payment_canary_codes():
+    if (config.ORDER_SYNC_MS_PAYMENT_MODE == "apply" and len(config.ORDER_SYNC_MS_WEBHOOK_SECRET or "") >= 32
+            and coerce_uuid(config.ORDER_SYNC_MS_ACCOUNT_ID)):
+        return config.ORDER_SYNC_MS_PAYMENT_CANARY_CODES
+    return ()
+
+
+def eligible_from_payment(order, now):
+    if not native_amgroup_order(order):
+        return False
+    if eligible(order, now):
+        return True
+    if (not config.LOYALTY_USE_SETTLEMENT_BALANCE or order.created_at < now - MAX_AGE
+            or order.is_canceled or order.is_paid or order.currency != "RUB" or order.payment_status not in UNPAID
+            or order.payment_method != "later" or order.payment_provider != "manager" or order.payment_invoice_id
+            or not order.moysklad_customerorder_id or not order.amocrm_lead_id
+            or order.checkout_snapshot.get("ms_checkout_version") != 2
+            or order.checkout_snapshot.get(RECEIPT) or sbp_retries.tracking(order).get("history")):
+        return False
+    handoff = manager_delivery.receipt(order)
+    return (handoff.get("state") == "confirmed" and handoff.get("verified") is True
+            and handoff.get("reason") in {"selected_manager", "qr_timeout"}
+            and handoff.get("lead") == str(order.amocrm_lead_id)
             and handoff.get("ms_order") == str(order.moysklad_customerorder_id))
 
 
@@ -79,7 +117,7 @@ def _queue(ids, now, *, expedite=False):
 
 async def schedule(db, order, *, expedite=False):
     now = datetime.now(timezone.utc)
-    if not eligible(order, now):
+    if uses_incoming_signal(order) or not eligible(order, now):
         return False
     await db.execute(_queue([order.id], now, expedite=expedite))
     return True
@@ -93,6 +131,10 @@ async def discover(db, *, limit=20):
     existing = select(IntegrationRun.id).where(
         IntegrationRun.idempotency_key == literal(KEY_PREFIX) + cast(Order.id, String),
     ).exists()
+    managed_codes = _payment_canary_codes()
+    extra = [(Order.order_code.in_(managed_codes)
+              & (Order.checkout_snapshot["crm_order_owner"].astext == "amgroup")
+              & Order.checkout_snapshot["client_platform"].astext.in_(("ios", "android"))).is_not(True)] if managed_codes else []
     ids = (await db.scalars(select(Order.id).where(
         Order.created_at >= now - MAX_AGE, Order.is_paid.is_(False), Order.is_canceled.is_(False),
         Order.currency == "RUB", Order.payment_method == "sbp", Order.payment_provider == "intellectmoney",
@@ -103,7 +145,7 @@ async def discover(db, *, limit=20):
         handoff["original_method"].astext == "sbp",
         handoff["lead"].astext == cast(Order.amocrm_lead_id, String),
         handoff["ms_order"].astext == cast(Order.moysklad_customerorder_id, String),
-        ~Order.checkout_snapshot.has_key(RECEIPT), ~existing,
+        ~Order.checkout_snapshot.has_key(RECEIPT), ~existing, *extra,
     ).order_by(Order.id).limit(limit))).all()
     if ids:
         await db.execute(_queue(ids, now))
@@ -122,7 +164,7 @@ def _valid_doc(doc, doc_id, agent, org):
             and (doc.get("state") or {}).get("stateType") != "Unsuccessful")
 
 
-async def _moysklad_payment(client, order, terms):
+async def _moysklad_payment(client, order, terms, *, allow_mixed=False, expected_payment_id=None):
     identity = order.checkout_snapshot.get("moysklad_document_identity") or {}
     agent, org = (coerce_uuid(identity.get(x)) for x in ("counterparty_id", "organization_id"))
     oid = order.moysklad_customerorder_id
@@ -135,55 +177,81 @@ async def _moysklad_payment(client, order, terms):
     if (not agent or not org or not _valid_doc(remote, oid, agent, org)
             or remote.get("externalCode") != build_customerorder_external_code(order_id=order.id)):
         raise _Review("Контрагент, организация или ID заказа в МойСкладе не совпадают.")
-    invoices = remote.get("invoicesOut") or []
-    iid = entity_id(invoices[0]) if len(invoices) == 1 else None
-    if not iid or order.moysklad_invoiceout_id not in (None, iid):
-        if not invoices:
-            raise _Review("У заказа нет связанного счёта в МойСкладе. Проверьте связанные документы.")
-        if len(invoices) > 1:
-            raise _Review("У заказа несколько счетов в МойСкладе. Проверьте, к какому привязан платёж.")
-        raise _Review("У заказа не найден один однозначно связанный счёт МойСклада.")
-    invoice = await client.get_invoiceout(iid) or {}
-    if not _valid_doc(invoice, iid, agent, org) or entity_id(invoice.get("customerOrder")) != oid:
-        raise _Review("Счёт МойСклада не принадлежит этому заказу, организации или контрагенту.")
+    order_payments = remote.get("payments") or []
+    direct = expected_payment_id is not None and any(entity_id(p) == expected_payment_id for p in order_payments)
+    invoice = {}
+    iid = None
+    if not direct:
+        invoices = remote.get("invoicesOut") or []
+        iid = entity_id(invoices[0]) if len(invoices) == 1 else None
+        if not iid or order.moysklad_invoiceout_id not in (None, iid):
+            if not invoices:
+                raise _Review("У заказа нет связанного счёта в МойСкладе. Проверьте связанные документы.")
+            if len(invoices) > 1:
+                raise _Review("У заказа несколько счетов в МойСкладе. Проверьте, к какому привязан платёж.")
+            raise _Review("У заказа не найден один однозначно связанный счёт МойСклада.")
+        invoice = await client.get_invoiceout(iid) or {}
+        if not _valid_doc(invoice, iid, agent, org) or entity_id(invoice.get("customerOrder")) != oid:
+            raise _Review("Счёт МойСклада не принадлежит этому заказу, организации или контрагенту.")
 
     gross = money(remote.get("sum"))
     expected = money(terms["gross_rubles"] if terms else order.grand_total)
     issues = []
     if gross != expected * 100:
         issues.append(f"Сумма заказа МойСклада {gross / 100:.2f} ₽ отличается от суммы приложения до списания {expected:.2f} ₽.")
-    if any(money(attributes(doc).get(attr) or 0) for doc, attr in (
-        (remote, ORDER_SPENT_ATTRIBUTE), (invoice, INVOICE_SPENT_ATTRIBUTE),
-    )):
-        issues.append("На документах отмечено списание бонусов. Сверьте баланс, не списывая его повторно.")
+    spend_fields = (attributes(remote).get(ORDER_SPENT_ATTRIBUTE), attributes(invoice).get(INVOICE_SPENT_ATTRIBUTE))
+    spent = Decimal("0.00")
+    if any(money(v if v not in (None, "") else 0) for v in spend_fields):
+        if allow_mixed and terms and not direct:
+            spent = money(terms["spend_rubles"])
+        shown = display_spent_rubles(spent)
+        if (not spent or not terms or coerce_uuid(terms["buyer_id"]) != agent
+                or money(terms["cash_rubles"]) != order.grand_total
+                or money(terms["cash_rubles"]) + spent != expected
+                or any(type(v) not in (int, float, Decimal) or money(v) != shown for v in spend_fields)):
+            issues.append("На документах отмечено списание бонусов. Сверьте баланс, не списывая его повторно.")
     if issues:
         raise _Review(" ".join(issues))
-    if not paid == gross == money(invoice.get("sum")) == money(invoice.get("payedSum")):
+    required_cash = gross - spent * 100
+    if direct and paid != required_cash:
+        raise _Review(f"По заказу подтверждено {rubles(paid / 100)}, а к оплате {rubles(required_cash / 100)}. "
+                      "Проверьте остаток, прежде чем запрашивать доплату.")
+    if not direct and (paid != required_cash or money(invoice.get("sum")) not in {gross, required_cash}):
         raise _Review(f"Суммы заказа, счёта и оплаты не совпадают. Заказ: {rubles(gross / 100)}, "
                       f"счёт: {rubles(money(invoice.get('sum')) / 100)}, получено: {rubles(paid / 100)}. "
                       "Проверьте, сколько денег поступило, прежде чем просить доплату.")
+    if not direct and (paid_on_invoice := money(invoice.get("payedSum"))) != paid:
+        raise _Review(f"МойСклад показывает {rubles(paid / 100)} по заказу и {rubles(paid_on_invoice / 100)} по счёту. "
+                      "Проверьте, к какому документу привязан платёж. Повторную оплату не запрашивайте.")
 
-    links = invoice.get("payments") or []
+    links = (remote if direct else invoice).get("payments") or []
     pid = entity_id(links[0]) if len(links) == 1 else None
     if (not pid or (links[0].get("meta") or {}).get("type") != "paymentin"
-            or any(entity_id(ref) != pid for ref in remote.get("payments") or [])):
-        raise _Review("Не удалось подтвердить единственный входящий платёж по этому счёту.")
-    payment = await client._get_entity_by_id("paymentin", pid) or {}
+            or any(entity_id(ref) != pid for ref in order_payments)
+            or (expected_payment_id and pid != expected_payment_id)):
+        raise _Review("Не удалось подтвердить единственный входящий платёж по этому документу.")
+    if "linkedSum" in links[0] and money(links[0]["linkedSum"]) != paid:
+        raise _Review("Сумма входящего платежа, привязанная к счёту, не совпадает с полученной оплатой.")
+    payment = await client.get_paymentin(pid) or {}
     operations = payment.get("operations") or []
     valid_payment = _valid_doc(payment, pid, agent, org)
     if ((entity_id(payment) == pid and payment.get("applicable") is False)
             or (valid_payment and (payment.get("state") or {}).get("name") != "Оплата")):
         raise _Review("Входящий платёж в МойСкладе ещё не проведён. "
                       "Проверьте поступление денег. Не просите клиента платить снова.")
-    if valid_payment and len(operations) == 1 and entity_id(operations[0]) not in (None, iid):
-        raise _Review("Платёж связан с другим счётом в МойСкладе. "
+    basis_id = oid if direct else iid
+    basis_type = "customerorder" if direct else "invoiceout"
+    if valid_payment and len(operations) == 1 and entity_id(operations[0]) not in (None, basis_id):
+        raise _Review("Платёж связан с другим счётом или заказом в МойСкладе. "
                       "Откройте платёж и проверьте, к какому заказу относятся деньги.")
     if (not valid_payment
             or money(payment.get("sum")) != paid or len(operations) != 1
-            or entity_id(operations[0]) != iid or money(operations[0].get("linkedSum")) != paid):
+            or entity_id(operations[0]) != basis_id or (operations[0].get("meta") or {}).get("type") != basis_type
+            or money(operations[0].get("linkedSum")) != paid):
         raise _Review("Входящий платёж не проведён или не совпадает со счётом и суммой заказа.")
     ruble = await verify_ruble_currency(client, remote)
-    if any(entity_id((doc.get("rate") or {}).get("currency")) != ruble for doc in (invoice, payment)):
+    if any(entity_id((doc.get("rate") or {}).get("currency")) != ruble
+           for doc in ((payment,) if direct else (invoice, payment))):
         raise _Review("Валюта счёта или входящего платежа отличается от валюты заказа.")
     moment = datetime.fromisoformat(payment["moment"])
     if moment.tzinfo is None:
@@ -192,7 +260,8 @@ async def _moysklad_payment(client, order, terms):
         raise _Review("Дата платежа не совпадает с периодом заказа.")
     state = (remote.get("state") or {}).get("name")
     shipped = state in {"Груз отправлен", "Груз доставлен / Успех"} and money(remote.get("shippedSum", 0)) == gross
-    return _Evidence(iid, pid, paid / 100, moment, shipped, shipped and state == "Груз доставлен / Успех")
+    return _Evidence(iid, pid, money(paid / 100), moment, shipped,
+                     shipped and state == "Груз доставлен / Успех", spent)
 
 
 async def _original_bank_invoice(order):
@@ -211,6 +280,42 @@ async def _original_bank_invoice(order):
             or money(left.get("Amount")) != order.grand_total):
         raise _Review("Старый счёт СБП не подтверждён как полностью неоплаченный. Проверьте возврат или двойную оплату.")
     return invoice
+
+
+def _old_qr_closed(order, bank):
+    return sbp_retries._closed_without_payment(bank, sbp_retries.tracking(order),
+                                              str(order.payment_invoice_id), order.grand_total)
+
+
+def _mixed_enabled(order):
+    return (config.ORDER_SYNC_MIXED_MANAGER_ENABLED
+            and order.checkout_snapshot.get("client_platform") in {"ios", "android"}
+            and order.checkout_snapshot.get("crm_order_owner") == "amgroup")
+
+
+async def inspect_manager_payment(client, order, *, expected_payment_id=None):
+    """Read-only preview. Never posts a payment, releases a reserve or closes a QR."""
+    accepts = eligible_from_payment if expected_payment_id else eligible
+    if not accepts(order, datetime.now(timezone.utc)):
+        return {"outcome": "not_eligible"}
+    try:
+        terms = direct_balance_checkout(order)
+        evidence = await _moysklad_payment(client, order, terms, allow_mixed=True,
+                                           expected_payment_id=expected_payment_id)
+        if evidence is None:
+            return {"outcome": "waiting_for_payment"}
+        if expected_payment_id is not None and expected_payment_id != evidence.payment_id:
+            return {"outcome": "another_payment_on_invoice"}
+        bank = await _original_bank_invoice(order) if order.payment_invoice_id else None
+    except _Review as exc:
+        return {"outcome": "review", "reason": str(exc)}
+    except (KeyError, TypeError, ValueError):
+        return {"outcome": "review", "reason": "incomplete_payment_evidence"}
+    return {
+        "outcome": "verified_documents" if bank is None or _old_qr_closed(order, bank) else "old_qr_not_closed",
+        "cash_rubles": str(evidence.amount), "balance_rubles": str(evidence.spent),
+        "shipped": evidence.shipped, "delivered": evidence.delivered,
+    }
 
 
 async def _balance_to_release(db, order, terms):
@@ -248,18 +353,26 @@ async def flag_crm_conflict(db, order):
     await _review(db, order, "amoCRM прислала отмену или возврат по уже подтверждённой оплате. Сверьте входящий платёж.")
 
 
-async def reconcile(db, order_id):
+async def reconcile(db, order_id, *, expected_payment_id=None):
     order = await db.get(Order, order_id)
-    if not eligible(order, datetime.now(timezone.utc)):
+    accepts = eligible_from_payment if expected_payment_id else eligible
+    if order is not None and uses_incoming_signal(order) != (expected_payment_id is not None):
+        return {"skipped": "wrong_payment_trigger"}
+    if not accepts(order, datetime.now(timezone.utc)):
         return {"skipped": "ineligible_or_already_paid"}
     stamp = order.updated_at
     await db.commit()
+    waiting_for_qr_close = False
     try:
         terms = direct_balance_checkout(order)
-        evidence = await _moysklad_payment(get_moysklad_client(), order, terms)
+        evidence = await _moysklad_payment(get_moysklad_client(), order, terms, allow_mixed=_mixed_enabled(order),
+                                           expected_payment_id=expected_payment_id)
         if evidence is None:
             return {"waiting_for_payment": True}
-        bank = await _original_bank_invoice(order)
+        bank = await _original_bank_invoice(order) if order.payment_invoice_id else None
+        if bank is not None and (expected_payment_id or evidence.spent) and not _old_qr_closed(order, bank):
+            waiting_for_qr_close = expected_payment_id is not None
+            raise _Review("Оплата в МойСкладе подтверждена, но старый QR ещё не закрыт. Не принимайте повторную оплату.")
         problem = None
     except _Review as exc:
         problem = str(exc)
@@ -272,27 +385,36 @@ async def reconcile(db, order_id):
 
     # A bank callback or a manual correction may have won while the APIs were queried.
     order = await db.get(Order, order_id, populate_existing=True, with_for_update=True)
-    if not eligible(order, datetime.now(timezone.utc)):
+    if not accepts(order, datetime.now(timezone.utc)) or uses_incoming_signal(order) != (expected_payment_id is not None):
         return {"skipped": "ineligible_or_already_paid"}
     if order.updated_at != stamp:
         return {"waiting_for_payment": True}
     if problem:
-        return await _review(db, order, problem)
+        result = await _review(db, order, problem)
+        return {**result, "waiting_for_qr_close": True} if waiting_for_qr_close else result
     await db.execute(select(func.pg_advisory_xact_lock(
         func.hashtextextended(f"manager-payment:{evidence.payment_id}", 0),
     )))
-    if await db.scalar(select(Order.id).where(Order.id != order.id, or_(
+    duplicate_checks = [
         Order.moysklad_customerorder_id == order.moysklad_customerorder_id,
-        Order.moysklad_invoiceout_id == evidence.invoice_id,
         Order.checkout_snapshot[RECEIPT]["moysklad_payment_id"].astext == str(evidence.payment_id),
-    )).limit(1)):
+    ]
+    if evidence.invoice_id:
+        duplicate_checks.append(Order.moysklad_invoiceout_id == evidence.invoice_id)
+    if await db.scalar(select(Order.id).where(Order.id != order.id, or_(*duplicate_checks)).limit(1)):
         return await _review(db, order, "Платёж, счёт или заказ МойСклада уже привязан к другому заказу приложения.")
     try:
         reserve = await _balance_to_release(db, order, terms)
+        if evidence.spent and (reserve is None or reserve.discount_amount != evidence.spent):
+            raise _Review("Подтверждённое списание не совпадает с резервом этого заказа.")
     except (ValueError, TypeError, KeyError):
         return await _review(db, order, "Состояние местного резерва бонусов требует ручной сверки.")
 
     _accept(db, order, evidence, bank, reserve)
+    if expected_payment_id:
+        from .amgroup_checkout import queue_amgroup_sync
+
+        await queue_amgroup_sync(db, order, f"verified-paymentin:{evidence.payment_id}")
     await resolve_admin_alert(db, fingerprint=f"sbp-retry-handoff:{order.id}")
     await resolve_admin_alert(db, fingerprint=f"{KEY_PREFIX}review:{order.id}")
     await db.commit()
@@ -301,15 +423,17 @@ async def reconcile(db, order_id):
 
 def _accept(db, order, evidence, bank, reserve):
     snap = dict(order.checkout_snapshot)
-    old_invoice = str(order.payment_invoice_id)
+    old_invoice = str(order.payment_invoice_id) if order.payment_invoice_id else None
+    ms_invoice = str(evidence.invoice_id) if evidence.invoice_id else None
     old_status = order.payment_status
     old_amount = str(order.grand_total)
     record = {
-        "source": "moysklad_incoming_payment", "moysklad_invoice_id": str(evidence.invoice_id),
+        "source": "moysklad_incoming_payment", "moysklad_invoice_id": ms_invoice,
         "moysklad_payment_id": str(evidence.payment_id), "paid_rubles": str(evidence.amount),
         "paid_at": evidence.paid_at.isoformat(), "reconciled_at": datetime.now(timezone.utc).isoformat(),
-        "original_bank_invoice": old_invoice, "original_bank_invoice_state": bank["State"],
-        "local_balance_released_rubles": str(reserve.discount_amount) if reserve else "0.00",
+        "original_bank_invoice": old_invoice, "original_bank_invoice_state": bank["State"] if bank else None,
+        "local_balance_released_rubles": str(reserve.discount_amount) if reserve and not evidence.spent else "0.00",
+        "balance_confirmed_rubles": str(evidence.spent),
     }
     for key in ("direct_balance_checkout", "direct_zero_checkout"):
         if key in snap:
@@ -317,16 +441,22 @@ def _accept(db, order, evidence, bank, reserve):
     if "settlement_payment" in snap:
         settlement = snap["settlement_payment"]
         record["original_settlement"] = settlement
-        snap["settlement_payment"] = {**settlement, "status": "confirmed", "balance_rubles": "0.00",
-            "gross_rubles": str(evidence.amount), "cash_rubles": str(evidence.amount), "displayed_spent_rubles": 0,
-            "invoice_id": str(evidence.invoice_id)}
+        snap["settlement_payment"] = {**settlement, "status": "confirmed", "balance_rubles": str(evidence.spent),
+            "gross_rubles": str(evidence.amount + evidence.spent), "cash_rubles": str(evidence.amount),
+            "displayed_spent_rubles": display_spent_rubles(evidence.spent),
+            "invoice_id": ms_invoice}
         snap["settlement_payment"].pop("quoted_cash_rubles", None)
     tracking = sbp_retries.tracking(order)
-    history = [*tracking.get("history", []), {"invoice_id": old_invoice, "reference": str(bank["OrderId"])}]
+    history = list(tracking.get("history", []))
+    if old_invoice and bank:
+        history.append({"invoice_id": old_invoice, "reference": str(bank["OrderId"])})
     snap[sbp_retries.KEY] = {**tracking, "history": history, "qr_invoice": None}
     order.checkout_snapshot = {**snap, RECEIPT: record}
     if reserve:
-        reserve.status = "sbp_released"
+        reserve.status = "applied" if evidence.spent else "sbp_released"
+        if evidence.spent:
+            reserve.external_reference = str(order.moysklad_customerorder_id)
+            reserve.applied_at = evidence.paid_at
     previous_stage = get_order_status_code(order)
     if evidence.delivered and previous_stage != "completed":
         order.status = STATUS_LABELS_BY_CODE["delivered"][0]
@@ -336,9 +466,11 @@ def _accept(db, order, evidence, bank, reserve):
     order.is_paid = True
     order.payment_status, order.payment_error, order.payment_paid_at = "paid", "", evidence.paid_at
     order.payment_method, order.payment_provider, order.payment_invoice_id = "later", "manager", None
-    order.moysklad_invoiceout_id, order.grand_total = evidence.invoice_id, evidence.amount
+    if evidence.invoice_id:
+        order.moysklad_invoiceout_id = evidence.invoice_id
+    order.grand_total = evidence.amount
     db.add(AdminAuditLog(action="order.manager_payment.reconciled", entity_type="order", entity_id=str(order.id),
         before_json={"payment_status": old_status, "grand_total": old_amount, "bank_invoice": old_invoice},
         after_json={"payment_status": "paid", "grand_total": str(evidence.amount)},
-        context_json={"invoice_id": str(evidence.invoice_id), "payment_id": str(evidence.payment_id),
+        context_json={"invoice_id": ms_invoice, "payment_id": str(evidence.payment_id),
                       "balance_released": record["local_balance_released_rubles"]}))

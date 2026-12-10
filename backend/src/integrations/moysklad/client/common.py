@@ -1,5 +1,6 @@
 import logging
 from config import MOY_SKLAD_BALANCE_CONSENT_ATTRIBUTE_ID, MOY_SKLAD_BALANCE_AMOUNT_ATTRIBUTE_ID, MOY_SKLAD_BASE_URL
+from config import MOY_SKLAD_ORDER_RECIPIENT_NAME_ATTRIBUTE_ID, MOY_SKLAD_ORDER_RECIPIENT_PHONE_ATTRIBUTE_ID
 from src.normalize import coerce_uuid, optional_str
 
 
@@ -32,3 +33,8 @@ if consent_attribute_id := coerce_uuid(MOY_SKLAD_BALANCE_CONSENT_ATTRIBUTE_ID):
     CUSTOMER_ORDER_ATTR_IDS["balance_consent"] = str(consent_attribute_id)
 if amount_attribute_id := coerce_uuid(MOY_SKLAD_BALANCE_AMOUNT_ATTRIBUTE_ID):
     CUSTOMER_ORDER_ATTR_IDS["balance_amount_kopecks"] = str(amount_attribute_id)
+
+for key, configured_id in (("recipient_name", MOY_SKLAD_ORDER_RECIPIENT_NAME_ATTRIBUTE_ID),
+                           ("recipient_phone", MOY_SKLAD_ORDER_RECIPIENT_PHONE_ATTRIBUTE_ID)):
+    if (attribute_id := coerce_uuid(configured_id)) and str(attribute_id) not in CUSTOMER_ORDER_ATTR_IDS.values():
+        CUSTOMER_ORDER_ATTR_IDS[key] = str(attribute_id)

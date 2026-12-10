@@ -99,6 +99,12 @@ def _moysklad_attr_values(order: Order) -> dict[str, Any]:
         "delivery_cost": optional_str(raw_values.get("delivery_cost")) or _delivery_cost_value(order),
         "created_by_widget": not uses_amgroup(order) or bool(order.amocrm_lead_id),
     }
+    if {"recipient_name", "recipient_phone"} & CUSTOMER_ORDER_ATTR_IDS.keys() and order.recipient is not None:
+        recipient = order.recipient
+        if "recipient_name" in CUSTOMER_ORDER_ATTR_IDS:
+            values["recipient_name"] = " ".join(part for part in (recipient.surname, recipient.name) if part)
+        if "recipient_phone" in CUSTOMER_ORDER_ATTR_IDS:
+            values["recipient_phone"] = recipient.phone
     welcome_kopecks = welcome_discount_kopecks(snapshot)
     if welcome_kopecks > 0:
         values["welcome_discount_rubles"] = welcome_kopecks / 100
