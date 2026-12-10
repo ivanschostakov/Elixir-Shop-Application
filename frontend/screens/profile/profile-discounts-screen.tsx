@@ -131,8 +131,8 @@ function DiscountsView({ userId }: { userId: number }) {
         </View>
         {section && <DiscountsDetails section={section} account={data} accountStatus={status} userId={userId}
             onUnlinked={() => {
-                if (lastGood.current) lastGood.current = { ...lastGood.current, referrer_promo_code: null }
-                setData(current => current ? { ...current, referrer_promo_code: null } : null)
+                if (lastGood.current) lastGood.current = { ...lastGood.current, referrer_promo_code: null, personal_discount_percent: null }
+                setData(current => current ? { ...current, referrer_promo_code: null, personal_discount_percent: null } : null)
                 milestones?.bindingChanged()
                 void reload({ showLoading: false })
             }}

@@ -9,13 +9,14 @@ import { getAuthTokens } from "@/services/auth/session"
 import { commerceAccountId } from "@/services/commerce-account"
 import { createLoyaltySession, initialMilestones } from "@/services/loyalty-session"
 import { presentStartupNotice, queueStartupNotice } from "@/services/notifications/startup-notices"
+import { choosePersonalPromoCode, hasNativePersonalPromoPrompt } from "@/services/personal-promo-prompt"
 
 const idleSnapshot = () => initialMilestones
 const idleSubscribe = () => () => {}
 const shown = new Set<string>()
 type Session = ReturnType<typeof createLoyaltySession>
 
-function queueMilestone(session: Session, userId: number, kind: "partner" | "code") {
+function queueMilestone(session: Session, userId: number, kind: "partner" | "code" | "choose-code") {
     const key = `loyalty.milestones.${userId}.${kind}`
     if (shown.has(key)) return
     void queueStartupNotice(async () => {
@@ -23,6 +24,15 @@ function queueMilestone(session: Session, userId: number, kind: "partner" | "cod
         if (!current() || shown.has(key) || await SecureStore.getItemAsync(key)) return
         const { data, pending, error } = session.snapshot()
         if (!current() || pending || error || !data) return
+        if (kind === "choose-code") {
+            if (!data.own_code_eligible || data.own_promo_code) return
+            const result = await choosePersonalPromoCode(current, () => {
+                shown.add(key)
+                void SecureStore.setItemAsync(key, "1").catch(() => undefined)
+            })
+            if (result && current()) session.personalCodeClaimed(result)
+            return
+        }
         const partner = kind === "partner"
         if (partner ? !data.offer_partner : !(data.own_code_eligible && data.own_promo_code)) return
         const dismissed = partner
@@ -71,7 +81,11 @@ export function useLoyaltyMilestones(userId: number | undefined, sessionId: numb
     useEffect(() => {
         if (!session || userId == null || !state.data || state.error || state.pending) return
         if (state.data.offer_partner) queueMilestone(session, userId, "partner")
-        if (state.data.own_code_eligible && state.data.own_promo_code) queueMilestone(session, userId, "code")
+        if (state.data.own_code_eligible) {
+            if (state.data.own_promo_code) queueMilestone(session, userId, "code")
+            else if (hasNativePersonalPromoPrompt()) queueMilestone(session, userId, "choose-code")
+        }
     }, [session, state, userId])
-    return session ? { ...state, check: session.check, accept: session.accept, bindingChanged: session.bindingChanged } : null
+    return session ? { ...state, check: session.check, accept: session.accept, bindingChanged: session.bindingChanged,
+        personalCodeClaimed: session.personalCodeClaimed } : null
 }

@@ -2,6 +2,7 @@ import { ENDPOINTS } from "@/services/api/constants"
 import { ApiError, apiGet, apiPost } from "@/services/api/client"
 import { commerceAccountRevision } from "@/services/commerce-account"
 import type { AppRewardsResponse, BenefitCheckPayload, BenefitCheckResponse } from "@/services/api/benefits.types"
+import type { ProfilePromotionResponse } from "@/services/api/users.types"
 
 function benefitsPath(path: string) {
     return `${ENDPOINTS.USERS}/me/benefits${path}`
@@ -9,6 +10,10 @@ function benefitsPath(path: string) {
 
 export function getMyAppRewards() {
     return apiGet<AppRewardsResponse>(benefitsPath("/rewards"))
+}
+
+export function getMyReviewPromotions() {
+    return apiGet<ProfilePromotionResponse[]>(benefitsPath("/review-promotions"))
 }
 
 export function getWelcomeNotice() {

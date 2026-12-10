@@ -1,4 +1,4 @@
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { ActivityIndicator, Alert, type AlertButton, Image, Modal, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native"
 import { router, type Href } from "expo-router"
 
@@ -13,11 +13,12 @@ import { useLanguage } from "@/providers/language-provider"
 import { useTheme } from "@/providers/theme-provider"
 import { discountsIcons } from "@/screens/profile/discounts-menu-assets"
 import { createProfileDiscountsScreenStyles } from "@/screens/profile/profile-discounts-screen.styles"
-import { getMyAppRewards } from "@/services/api/benefits"
+import { getMyAppRewards, getMyReviewPromotions } from "@/services/api/benefits"
 import type { AppRewardsResponse } from "@/services/api/benefits.types"
 import type { SettlementResponse } from "@/services/api/settlement"
 import { bindMyReferrerCode, claimMyPersonalPromoCode, detachMyReferrerCode, getMyPromotions } from "@/services/api/users"
 import { commerceAccountRevision } from "@/services/commerce-account"
+import { choosePersonalPromoCode, hasNativePersonalPromoPrompt } from "@/services/personal-promo-prompt"
 import { confirmPromoBinding } from "@/screens/cart/confirm-promo-binding"
 import { getErrorMessage } from "@/utils/errors"
 import { createUuid } from "@/utils/uuid"
@@ -53,13 +54,25 @@ export function DiscountsDetails({ section, account, accountStatus, userId, onCl
     const [ownEntry, setOwnEntry] = useState("")
     const [ownNotice, setOwnNotice] = useState("")
     const pendingAction = useRef<"bind" | "unlink" | "claim" | null>(null)
-    const offers = useAsyncData<ProfilePromotionResponse[]>({
-        deps: [userId], enabled: section === "offers", fetcher: getMyPromotions, initialData: [], showErrorAlert: false,
+    const nativePromoPrompt = hasNativePersonalPromoPrompt()
+    const offers = useAsyncData<ProfilePromotionResponse[] | null>({
+        deps: [userId, section], enabled: section === "offers" || section === "reviews",
+        fetcher: section === "reviews" ? getMyReviewPromotions : getMyPromotions, initialData: null, showErrorAlert: false,
     })
     const rewards = useAsyncData<AppRewardsResponse | null>({
-        deps: [userId], enabled: section === "welcome" || section === "reviews", fetcher: getMyAppRewards, initialData: null, showErrorAlert: false,
+        deps: [userId], enabled: section === "welcome", fetcher: getMyAppRewards, initialData: null, showErrorAlert: false,
     })
-    const resource = section === "offers" ? offers : rewards
+    const resource = section === "welcome" ? rewards : offers
+    const noReviewPromotions = section === "reviews" && !offers.loading && !offers.error && offers.data?.length === 0
+    const reviewNoticeShown = useRef(false)
+    useEffect(() => {
+        if (!noReviewPromotions || reviewNoticeShown.current) return
+        reviewNoticeShown.current = true
+        const message = t("profile.discounts.reviewPromotionsEmpty")
+        onClose()
+        if (Platform.OS === "web") window.alert(message)
+        else Alert.alert(t("profile.discounts.reviews"), message, [{ text: t("common.close") }])
+    }, [noReviewPromotions, onClose, t])
     function openRoute(href: Href) {
         onClose()
         router.push(href)
@@ -90,16 +103,20 @@ export function DiscountsDetails({ section, account, accountStatus, userId, onCl
     }
 
     async function claimOwnCode() {
-        if (pendingAction.current || !canChooseOwn || !ownEntry.trim()) return
+        if (pendingAction.current || !canChooseOwn || (!nativePromoPrompt && !ownEntry.trim())) return
         const revision = commerceAccountRevision()
         pendingAction.current = "claim"
         setBusy(true)
         setOwnNotice("")
         try {
-            const result = await claimMyPersonalPromoCode(ownEntry.trim())
+            const result = nativePromoPrompt
+                ? await choosePersonalPromoCode(() => revision === commerceAccountRevision())
+                : await claimMyPersonalPromoCode(ownEntry.trim())
+            if (!result) return
             if (!result.own_promo_code) throw new Error(t("profile.referral.ownPromoFailed"))
             if (revision !== commerceAccountRevision()) return
             setClaimedCode(result.own_promo_code)
+            milestones?.personalCodeClaimed(result)
             onOwnCodeClaimed(result.own_promo_code)
         } catch (error) {
             if (revision === commerceAccountRevision()) setOwnNotice(getErrorMessage(error, t("profile.referral.ownPromoFailed")))
@@ -125,28 +142,36 @@ export function DiscountsDetails({ section, account, accountStatus, userId, onCl
         setBusy(true)
         setNotice("")
         try {
+            const rate = account.personal_discount_percent
+            const currentDiscount = Number(rate)
+            const discount = rate && Number.isFinite(currentDiscount) && currentDiscount > 0 && currentDiscount <= 100
+                ? t("profile.referral.detachCurrentDiscount").replace("{percent}", new Intl.NumberFormat(getTranslationLocale()).format(currentDiscount)) + "\n\n"
+                : ""
             const proceed = await confirmUnlink(
                 t("profile.referral.detachConfirmTitle"),
-                t("profile.referral.detachConfirmMessage").replace("{code}", code),
-                { text: t("payment.continue") },
+                discount + t("profile.referral.detachConfirmMessage").replace("{code}", code),
+                { text: t("profile.referral.detachContinue") },
             )
             if (!proceed || revision !== commerceAccountRevision()) return
             const confirmed = await confirmUnlink(
                 t("profile.referral.detachLossTitle"),
                 t("profile.referral.detachLossMessage").replace("{code}", code),
-                { text: t("profile.referral.detachAction"), style: "destructive" },
+                { text: t("profile.referral.detachConfirmAction"), style: "destructive" },
             )
             if (!confirmed || revision !== commerceAccountRevision()) return
             await detachMyReferrerCode(code, createUuid())
+            if (revision !== commerceAccountRevision()) return
             onUnlinked()
             setNotice(t("profile.referral.detachSuccessTitle") + ". " + t("profile.referral.detachSuccessMessage"))
         } catch (error) {
-            setNotice(getErrorMessage(error, t("profile.referral.detachFailed")))
+            if (revision === commerceAccountRevision()) setNotice(getErrorMessage(error, t("profile.referral.detachFailed")))
         } finally {
             setBusy(false)
             pendingAction.current = null
         }
     }
+
+    if (noReviewPromotions || (section === "reviews" && offers.loading && !offers.data)) return null
 
     return <Modal visible transparent animationType="fade" onRequestClose={close}>
         <View style={styles.modalBackdrop}>
@@ -221,24 +246,24 @@ export function DiscountsDetails({ section, account, accountStatus, userId, onCl
                         </View>}
                         {!!canChooseOwn && <View style={styles.detailCard}>
                             <Text style={styles.detailTitle}>{t("profile.referral.ownPromoChoose")}</Text>
-                            <TextInput value={ownEntry} editable={!busy} maxLength={32}
+                            {!nativePromoPrompt && <TextInput value={ownEntry} editable={!busy} maxLength={32}
                                 onChangeText={code => { setOwnEntry(code); setOwnNotice("") }}
                                 accessibilityLabel={t("profile.referral.ownPromo")} placeholder={t("profile.referral.ownPromoPlaceholder")}
                                 placeholderTextColor={palette.mutedText} autoCapitalize="none" autoCorrect={false}
-                                style={styles.promoInput} returnKeyType="done" onSubmitEditing={() => void claimOwnCode()} />
+                                style={styles.promoInput} returnKeyType="done" onSubmitEditing={() => void claimOwnCode()} />}
                             {!!ownNotice && <Text accessibilityLiveRegion="polite" style={styles.body}>{ownNotice}</Text>}
-                            <Pressable accessibilityRole="button" disabled={busy || !ownEntry.trim()}
-                                onPress={() => void claimOwnCode()} style={[styles.action, (busy || !ownEntry.trim()) && styles.pressed]}>
+                            <Pressable accessibilityRole="button" disabled={busy || (!nativePromoPrompt && !ownEntry.trim())}
+                                onPress={() => void claimOwnCode()} style={[styles.action, (busy || (!nativePromoPrompt && !ownEntry.trim())) && styles.pressed]}>
                                 {pendingAction.current === "claim" ? <ActivityIndicator /> :
-                                    <Text style={styles.actionLabel}>{t("profile.referral.ownPromoCreate")}</Text>}
+                                    <Text style={styles.actionLabel}>{t(nativePromoPrompt ? "profile.referral.ownPromoChoose" : "profile.referral.ownPromoCreate")}</Text>}
                             </Pressable>
                         </View>}
                     </>}
 
-                    {section === "offers" && <>
-                        {!offers.loading && !offers.error && !offers.data.length &&
+                    {(section === "offers" || section === "reviews") && <>
+                        {section === "offers" && !offers.loading && !offers.error && offers.data?.length === 0 &&
                             <Text style={styles.body}>{t("profile.discounts.empty")}</Text>}
-                        {offers.data.map(promotion => <Pressable key={`${promotion.kind}-${promotion.category_id ?? promotion.product_id}-${promotion.product_id}`}
+                        {offers.data?.map(promotion => <Pressable key={`${promotion.kind}-${promotion.category_id ?? promotion.product_id}-${promotion.product_id}`}
                             accessibilityRole="button" onPress={() => openRoute(promotion.kind === "category" && promotion.category_id
                                 ? { pathname: ROUTES.discover, params: { categoryId: String(promotion.category_id) } }
                                 : getProductRoute(promotion.product_id))}
@@ -252,18 +277,6 @@ export function DiscountsDetails({ section, account, accountStatus, userId, onCl
                         </Pressable>)}
                     </>}
 
-                    {section === "reviews" && <>
-                        <Text style={styles.body}>{t("profile.discounts.reviewHint")}</Text>
-                        {rewards.data && <View style={styles.detailCard}>
-                            <Text style={styles.rowTitle}>{t("profile.discounts.textReview")} · +{rewards.data.text_review_points}</Text>
-                            <Text style={styles.rowTitle}>{t("profile.discounts.photoReview")} · +{rewards.data.photo_review_points}</Text>
-                        </View>}
-                        <Pressable accessibilityRole="button" onPress={() => openRoute(ROUTES.discover)}
-                            style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
-                            <Text style={styles.actionLabel}>{t("profile.discounts.findProduct")}</Text>
-                        </Pressable>
-                    </>}
-
                     {section === "welcome" && <>
                         <Text style={styles.body}>{t("profile.discounts.welcomeHint")}</Text>
                         {rewards.data && <View style={styles.detailCard}>
@@ -275,7 +288,7 @@ export function DiscountsDetails({ section, account, accountStatus, userId, onCl
                     </>}
                     {(section === "offers" || section === "reviews" || section === "welcome") && <>
                         {resource.loading && <ActivityIndicator accessibilityLabel={t("common.loading")} color={accentPalette.primary} />}
-                        {resource.error && <><Text style={styles.body}>{t("profile.settlement.unavailable")}</Text>
+                        {resource.error && <><Text style={styles.body}>{t(section === "reviews" ? "profile.discounts.reviewPromotionsError" : "profile.settlement.unavailable")}</Text>
                             <Pressable accessibilityRole="button" onPress={() => void resource.reload()} style={styles.action}>
                                 <Text style={styles.actionLabel}>{t("common.retry")}</Text>
                             </Pressable></>}

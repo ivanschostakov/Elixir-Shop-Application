@@ -39,6 +39,16 @@ def _decimal(value) -> Decimal:
     return Decimal(str(value))
 
 
+def test_review_promotions_stub_returns_an_empty_list_without_reading_rewards():
+    app = FastAPI()
+    app.include_router(benefits_module.my_benefits_router)
+    app.dependency_overrides[benefits_module.get_current_user] = lambda: SimpleNamespace(id=27)
+    app.dependency_overrides[benefits_module.get_db] = lambda: pytest.fail("stub must not query the database")
+    response = TestClient(app).get("/benefits/review-promotions")
+    assert response.status_code == 200
+    assert response.json() == []
+
+
 @pytest.mark.parametrize("amount,has_credit", [("375.25", True), ("0", False)])
 def test_app_rewards_show_only_the_authenticated_wallet(monkeypatch, amount, has_credit):
     app = FastAPI()

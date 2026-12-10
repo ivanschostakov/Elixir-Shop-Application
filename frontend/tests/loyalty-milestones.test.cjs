@@ -114,10 +114,20 @@ test("old results, queued accepts and trailing checks cannot act after logout", 
     assert.equal(session.snapshot().data, offer)
 })
 
+test("a read that started before claiming cannot erase the newly confirmed personal code", async () => {
+    const read = deferred()
+    const session = createLoyaltySession({ check: () => read.promise }, () => true)
+    const checking = session.check()
+    session.personalCodeClaimed({ ...accepted, own_promo_code: "NEWCODE" })
+    read.resolve({ ...accepted, own_promo_code: null })
+    await checking
+    assert.equal(session.snapshot().data.own_promo_code, "NEWCODE")
+})
+
 // Render the session hook with its real requests coordinator, storage keys and native alert queue.
-function mount({ stored = new Map(), os = "ios" } = {}) {
+function mount({ stored = new Map(), os = "ios", choose = null, initialUser = 1 } = {}) {
     const alerts = [], listeners = new Set(), slots = []
-    let index = 0, effects, user = 1, sessionId = 10, path = "/", value, reads = 0, accepts = 0, response = offer
+    let index = 0, effects, user = initialUser, sessionId = 10, path = "/", value, reads = 0, accepts = 0, response = offer
     const app = { currentState: "active", addEventListener: (_, f) => { listeners.add(f); return { remove: () => listeners.delete(f) } } }
     const native = { AppState: app, Platform: { OS: os }, Alert: { alert: (title, body, buttons) => alerts.push({ title, body, buttons }) } }
     const notices = loadTs("services/notifications/startup-notices.ts", { "react-native": native })
@@ -145,6 +155,7 @@ function mount({ stored = new Map(), os = "ios" } = {}) {
         "@/services/auth/session": { getAuthTokens: () => ({ sessionId }) },
         "@/services/api/users": { checkMyMilestones: async () => { reads++; return response }, acceptMyPartnerOffer: async () => { accepts++; return accepted } },
         "@/services/notifications/startup-notices": notices,
+        "@/services/personal-promo-prompt": { hasNativePersonalPromoPrompt: () => !!choose, choosePersonalPromoCode: choose },
         "@/services/loyalty-session": loadTs("services/loyalty-session.ts"),
         "@/constants/routes": { ROUTES: { profile: "/profile", profileDiscounts: "/profile-discounts" } },
         "@/i18n/translations": { translate: k => k },
@@ -212,4 +223,29 @@ test("welcome, partner and qualified code alerts take turns; Later survives rela
     await again.render()
     assert.equal(again.value().data.offer_partner, false)
     assert.equal(again.alerts.length, 3)
+})
+
+test("at the confirmed threshold a customer without a code sees the input once and gets the confirmed code", async () => {
+    const pending = deferred(), prompts = [], stored = new Map()
+    const h = mount({ stored, initialUser: 21, choose: (current, shown) => {
+        assert.ok(current())
+        prompts.push(1)
+        shown()
+        return pending.promise
+    } })
+    const unlocked = { ...accepted, own_promo_code: null, own_code_eligible: true }
+    h.respond({ ...unlocked, own_code_eligible: false })
+    await h.render(); await h.render()
+    assert.deepEqual(prompts, [])
+    h.respond(unlocked)
+    h.appState("background"); h.appState("active")
+    await h.render(); await h.render()
+    assert.deepEqual(prompts, [1])
+    assert.equal(stored.get("loyalty.milestones.21.choose-code"), "1")
+    pending.resolve({ ...unlocked, own_promo_code: "CUSTOM_21" })
+    await tick(); await h.render()
+    assert.equal(h.value().data.own_promo_code, "CUSTOM_21")
+    assert.deepEqual(prompts, [1])
+    assert.equal(h.alerts[0].title, "milestone.codeTitle")
+    h.alerts[0].buttons[0].onPress()
 })

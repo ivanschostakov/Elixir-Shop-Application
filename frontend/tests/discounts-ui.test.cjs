@@ -30,9 +30,11 @@ function setup(program, options = {}) {
         balance_rubles: "1250.75", total_purchases_rubles: "125000", own_promo_code: "MYCODE", referrer_promo_code: "COMPANY", ...options.account }
     const getMySettlement = async () => snapshot
     const getMyPromotions = async () => []
+    const getMyReviewPromotions = async () => []
     const getMyAppRewards = async () => null
     const resources = new Map([
         [getMyPromotions, { data: options.promotions ?? [], error: options.offerError ?? null }],
+        [getMyReviewPromotions, { data: options.reviewError ? null : [], error: options.reviewError ?? null }],
         [getMyAppRewards, { data: { welcome_balance_rubles: "345.50", welcome_expires_at: "2026-12-01T16:00:00Z", text_review_points: 75, photo_review_points: 150 } }],
     ])
     const mocks = {
@@ -57,12 +59,14 @@ function setup(program, options = {}) {
         "@/services/api/users": { getMyPromotions, detachMyReferrerCode: options.unlink, bindMyReferrerCode: options.bind },
         "@/services/commerce-account": { commerceAccountRevision: () => accountRevision },
         "@/screens/cart/confirm-promo-binding": { confirmPromoBinding: async () => options.confirmBind !== false },
-        "@/services/api/benefits": { getMyAppRewards },
+        "@/services/api/benefits": { getMyAppRewards, getMyReviewPromotions },
+        "@/services/personal-promo-prompt": { hasNativePersonalPromoPrompt: () => !!options.chooseCode, choosePersonalPromoCode: options.chooseCode },
         "@/utils/settlement": money,
         "@/utils/uuid": { createUuid: () => "test-op" },
         "@/utils/errors": { getErrorMessage: e => e.message },
     }
     let slot = 0
+    let effects = []
     const state = []
     const { DiscountsDetails } = loadTs("screens/profile/discounts-details.tsx", { ...mocks, react: {
         useState(initial) {
@@ -71,6 +75,7 @@ function setup(program, options = {}) {
             return [state[i], v => { state[i] = v }]
         },
         useRef(initial) { const i = slot++; return state[i] ??= { current: initial } },
+        useEffect(effect) { effects.push(effect) },
     } })
     const { default: Screen } = loadTs("screens/profile/profile-discounts-screen.tsx", { ...mocks, "@/screens/profile/discounts-details": { DiscountsDetails } })
     const menu = () => { const root = Screen(); return root.type(root.props) }
@@ -78,15 +83,18 @@ function setup(program, options = {}) {
         press(menu(), label)
         const child = all(menu(), node => node.type === DiscountsDetails)[0]
         slot = 0
-        return child.type({ ...child.props, onUnlinked: () => { snapshot.referrer_promo_code = null },
+        effects = []
+        const result = child.type({ ...child.props, onUnlinked: () => { snapshot.referrer_promo_code = null },
             onBound: code => { snapshot.referrer_promo_code = code } })
+        effects.forEach(effect => effect())
+        return result
     }
     return { screen: Screen, menu, details, alerts, setUser: value => { user = value; accountRevision++ }, destination: () => destination }
 }
 
 test("unlink needs two native confirmations; dismiss or cancel submits nothing, repeated taps submit once", async () => {
     const calls = []
-    const h = setup(2, { unlink: async (...args) => { calls.push(args) } })
+    const h = setup(2, { account: { personal_discount_percent: "13" }, unlink: async (...args) => { calls.push(args) } })
     const codes = () => h.details("Промокоды")
     const start = () => press(codes(), "Отвязать промокод")
     const lastAlert = () => h.alerts.at(-1)
@@ -95,13 +103,14 @@ test("unlink needs two native confirmations; dismiss or cancel submits nothing, 
     assert.match(textOf(codes()), /COMPANY/)
     assert.equal(lastAlert().title, translate("profile.referral.detachConfirmTitle"))
     assert.match(lastAlert().message, /«COMPANY».*прогресс скидки сгорит/)
+    assert.match(lastAlert().message, /Ваша текущая скидка: 13%/)
     assert.equal(lastAlert().buttons[0].style, "cancel")
     lastAlert().buttons[0].onPress()
     await pending
     assert.equal(h.alerts.length, 1)
 
     pending = start()
-    assert.equal(lastAlert().buttons[1].text, translate("payment.continue"))
+    assert.equal(lastAlert().buttons[1].text, translate("profile.referral.detachContinue"))
     lastAlert().buttons[1].onPress()
     await Promise.resolve()
     assert.equal(lastAlert().title, translate("profile.referral.detachLossTitle"))
@@ -119,7 +128,7 @@ test("unlink needs two native confirmations; dismiss or cancel submits nothing, 
     lastAlert().buttons[1].onPress()
     await Promise.resolve()
     const destructive = lastAlert().buttons[1]
-    assert.equal(destructive.text, translate("profile.referral.detachAction"))
+    assert.equal(destructive.text, translate("profile.referral.detachConfirmAction"))
     assert.equal(destructive.style, "destructive")
     assert.deepEqual(calls, [])
     destructive.onPress()
@@ -199,19 +208,39 @@ for (const program of [0, null, 1, 2]) {
     })
 }
 
-test("purchase navigation, rewards and welcome balance are available from the menu", () => {
+test("purchase navigation, empty review promotions and welcome balance use separate routes", () => {
     const h = setup(1)
     press(h.menu(), "Мои покупки")
     assert.equal(h.destination(), "/profile-history")
     const reviews = h.details("Бонусы за отзывы")
-    assert.ok(textOf(reviews).includes("75") && textOf(reviews).includes("150"))
-    press(reviews, "Найти товар в каталоге")
-    assert.equal(h.destination(), "/discover")
+    assert.equal(reviews, null)
+    assert.equal(h.alerts[0].message, "На данный момент акций нет.")
     const welcome = h.details("Приветственный бонус")
     assert.ok(textOf(welcome).includes(money.formatSettlementMoney("345.50", 0)))
     assert.ok(textOf(welcome).includes("Действует до"))
     press(welcome, "Закрыть")
     assert.equal(all(h.menu(), n => typeof n.type === "function").length, 0)
+})
+
+test("a failed review promotions request offers retry instead of showing an empty promotion alert", () => {
+    const h = setup(1, { reviewError: "offline" })
+    const reviews = h.details("Бонусы за отзывы")
+    assert.match(textOf(reviews), /Не удалось загрузить акции/)
+    assert.match(textOf(reviews), /Повторить/)
+    assert.deepEqual(h.alerts, [])
+})
+
+test("an eligible customer can choose an own code from the native prompt in the promo section", async () => {
+    const claimed = []
+    const h = setup(2, { account: { own_promo_code: null, total_purchases_rubles: "100000" },
+        chooseCode: async current => {
+            assert.ok(current())
+            claimed.push("Мой-Код")
+            return { own_promo_code: "Мой-Код" }
+        } })
+    await press(h.details("Промокоды"), "Выберите свой промокод")
+    assert.deepEqual(claimed, ["Мой-Код"])
+    assert.match(textOf(h.details("Промокоды")), /Мой-Код/)
 })
 
 test("catalog offers open their category and product routes", () => {

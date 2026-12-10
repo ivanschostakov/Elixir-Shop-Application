@@ -15,6 +15,7 @@ export function createLoyaltySession(api: Record<Operation, () => Promise<Loyalt
     let checking: Promise<void> | null = null
     let accepting: Promise<void> | null = null
     let paidDuringRequest = false
+    let personalCodeRevision = 0
     const listeners = new Set<() => void>()
     function update(patch: Partial<Snapshot>) {
         state = { ...state, ...patch }
@@ -22,6 +23,7 @@ export function createLoyaltySession(api: Record<Operation, () => Promise<Loyalt
     }
     async function run(op: Operation) {
         if (!current()) return
+        const codeRevisionAtStart = personalCodeRevision
         update({ pending: op, error: null })
         try {
             const data = await api[op]()
@@ -31,7 +33,9 @@ export function createLoyaltySession(api: Record<Operation, () => Promise<Loyalt
                 || !(data.company_promo_code === null || typeof data.company_promo_code === "string")) {
                 throw new Error("Incomplete milestone response")
             }
-            if (current()) update({ data, pending: null, programRevision: state.programRevision + Number(op === "accept" && !data.offer_partner) })
+            const claimedDuringRequest = codeRevisionAtStart !== personalCodeRevision ? state.data?.own_promo_code : null
+            if (current()) update({ data: claimedDuringRequest && !data.own_promo_code ? { ...data, own_promo_code: claimedDuringRequest } : data,
+                pending: null, programRevision: state.programRevision + Number(op === "accept" && !data.offer_partner) })
         } catch {
             if (current()) update({ pending: null, error: op })
         }
@@ -61,6 +65,11 @@ export function createLoyaltySession(api: Record<Operation, () => Promise<Loyalt
     }
     return {
         current, check, accept,
+        personalCodeClaimed: (data: LoyaltyMilestones) => {
+            if (!current() || !data.own_promo_code) return
+            personalCodeRevision++
+            update({ data, error: null, programRevision: state.programRevision + 1 })
+        },
         bindingChanged: () => { if (current()) update({ programRevision: state.programRevision + 1 }) },
         snapshot: () => state,
         subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },

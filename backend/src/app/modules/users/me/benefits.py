@@ -5,6 +5,7 @@ from starlette import status
 
 from config import LOYALTY_PHOTO_REVIEW_BONUS_POINTS, LOYALTY_TEXT_REVIEW_BONUS_POINTS
 from .schemas.benefits import AppRewardsRead, BenefitCheckPayload, BenefitCheckRead
+from .schemas.promotions import ProfilePromotionRead
 from src.app.modules.auth.dependencies import get_current_user
 from src.app.services.benefits import app_welcome
 from src.app.services.benefits.service import resolve_benefits_for_user
@@ -45,6 +46,11 @@ async def get_my_app_rewards(db: AsyncSession = Depends(get_db), current_user: U
         text_review_points=LOYALTY_TEXT_REVIEW_BONUS_POINTS,
         photo_review_points=LOYALTY_PHOTO_REVIEW_BONUS_POINTS,
     )
+
+
+@my_benefits_router.get("/review-promotions", response_model=list[ProfilePromotionRead])
+async def list_review_promotions(_current_user: User = Depends(get_current_user)) -> list[ProfilePromotionRead]:
+    return []
 
 
 @my_benefits_router.post("/check", response_model=BenefitCheckRead, status_code=status.HTTP_200_OK)
