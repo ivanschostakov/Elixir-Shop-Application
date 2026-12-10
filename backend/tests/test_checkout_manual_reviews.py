@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -52,6 +52,40 @@ def test_identity_review_keeps_order_without_reserving_or_charging(client, check
     assert set(page.items[0].counterparty_ids) == set(candidates)
     checkout.export.assert_not_awaited()
     checkout.invoice.assert_not_awaited()
+
+
+def test_review_date_sort_applies_before_pagination(client, checkout):
+    oid, _ = checkout.submit()
+    order_code = _get_order(oid).order_code
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with Session(sync_engine) as db:
+        alerts = [
+            AdminAlert(
+                severity=severity, source="app", code=manual_review.IDENTITY,
+                title_ru="Review", title_en="Review", message="Test review",
+                entity_type="order", entity_id=str(oid), fingerprint=f"test:review-sort:{uuid4()}",
+                last_occurred_at=start + timedelta(days=day),
+            )
+            for severity, day in [("warning", 0), ("error", 1), ("warning", 2), ("error", 2)]
+        ]
+        db.add_all(alerts)
+        db.flush()
+        old_warning, middle_error, new_warning, new_error = [alert.id for alert in alerts]
+        db.commit()
+
+    async def reviews(sort, offset):
+        async with SessionLocal() as db:
+            return await list_order_reviews(kind="identity", q=order_code, db=db, limit=2, offset=offset, sort=sort)
+
+    for sort, expected in [
+        ("priority", [new_error, middle_error, new_warning, old_warning]),
+        ("newest", [new_error, new_warning, middle_error, old_warning]),
+        ("oldest", [old_warning, middle_error, new_warning, new_error]),
+    ]:
+        first = client.portal.call(reviews, sort, 0)
+        second = client.portal.call(reviews, sort, 2)
+        assert first.total == second.total == len(expected)
+        assert [row.id for row in first.items + second.items] == expected
 
 
 def test_long_moysklad_number_keeps_invoice_and_qr(client, checkout):

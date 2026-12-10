@@ -12,6 +12,7 @@ import { dateTime } from "../../utils/format"
 import { OrderNumberLink } from "./OrderNumberLink"
 
 type Kind = "identity" | "payment" | "crm" | "checkout"
+type ReviewSort = "priority" | "newest" | "oldest"
 type Review = {
   id: number
   kind: Kind
@@ -47,9 +48,10 @@ export function OrderReviewsPage() {
   const [kind, setKind] = useState<Kind>()
   const [search, setSearch] = useState("")
   const [page, setPage] = useState(1)
+  const [sort, setSort] = useState<ReviewSort>("priority")
   const query = useQuery({
-    queryKey: ["order-reviews", kind, search, page],
-    queryFn: () => apiRequest<Page<Review>>(`/orders/reviews${queryString({ kind, q: search, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE })}`),
+    queryKey: ["order-reviews", kind, search, sort, page],
+    queryFn: () => apiRequest<Page<Review>>(`/orders/reviews${queryString({ kind, q: search, sort, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE })}`),
     refetchInterval: 30_000,
   })
   const resolve = useMutation({
@@ -70,6 +72,14 @@ export function OrderReviewsPage() {
         placeholder={ru ? "Все причины" : "All reasons"}
         options={Object.entries(labels).map(([value, label]) => ({ value: value as Kind, label }))}
         onChange={(value) => { setKind(value); setPage(1) }} />
+      <Select<ReviewSort> value={sort} style={{ width: 180 }}
+        aria-label={ru ? "Сортировка сверок" : "Sort reviews"}
+        options={[
+          { value: "priority", label: ru ? "По срочности" : "By urgency" },
+          { value: "newest", label: ru ? "Сначала новые" : "Newest first" },
+          { value: "oldest", label: ru ? "Сначала старые" : "Oldest first" },
+        ]}
+        onChange={(value) => { setSort(value); setPage(1) }} />
     </Space>
     {query.isError ? <Alert type="error" showIcon message={ru ? "Не удалось загрузить сверки" : "Could not load reviews"} /> : null}
     <Table<Review> rowKey="id" loading={query.isFetching} dataSource={query.data?.items}

@@ -46,6 +46,7 @@ from src.integrations.amocrm.links import amocrm_record_url
 admin_orders_router = APIRouter(prefix="/orders", tags=["admin_orders"])
 
 AdminOrderOperation = Literal["payment_check", "moysklad_sync", "delivery_create"]
+OrderReviewSort = Literal["priority", "newest", "oldest"]
 
 
 def _order_options():
@@ -103,6 +104,7 @@ async def list_order_reviews(
     offset: int = Query(default=0, ge=0),
     db: AsyncSession = Depends(get_db),
     _: AdminContext = Depends(require_permission("orders.read")),
+    sort: OrderReviewSort = "priority",
 ) -> AdminPage[AdminOrderReview]:
     identity = AdminAlert.code.in_((manual_review.IDENTITY, "counterparty_identity_review"))
     payment = or_(
@@ -132,9 +134,13 @@ async def list_order_reviews(
         if search is not None:
             base = base.where(or_(search, AdminAlert.entity_id == term))
     total = await db.scalar(select(func.count()).select_from(base.subquery()))
-    rows = (await db.execute(base.order_by(
-        case((AdminAlert.severity == "error", 0), else_=1), AdminAlert.last_occurred_at.desc(), AdminAlert.id.desc(),
-    ).offset(offset).limit(limit))).all()
+    if sort == "oldest":
+        ordering = (AdminAlert.last_occurred_at.asc(), AdminAlert.id.asc())
+    else:
+        ordering = (AdminAlert.last_occurred_at.desc(), AdminAlert.id.desc())
+        if sort == "priority":
+            ordering = (case((AdminAlert.severity == "error", 0), else_=1), *ordering)
+    rows = (await db.execute(base.order_by(*ordering).offset(offset).limit(limit))).all()
     items = []
     for alert, order, user, review_kind in rows:
         candidates = []
