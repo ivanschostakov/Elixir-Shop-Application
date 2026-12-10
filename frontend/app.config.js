@@ -113,9 +113,11 @@ module.exports = () => {
         throw new Error("Set GOOGLE_SERVICES_JSON (Firebase Android client file) before building for production.")
     }
     const playOta = process.env.ELIXIR_PLAY_OTA === "1"
-    const androidStore = process.env.ELIXIR_ANDROID_STORE === "1"
+    const storeMode = process.env.ELIXIR_ANDROID_STORE
+    const storeRuntime = storeMode === "1" ? "0.1.3" : storeMode === "legacy" ? "0.1.2" : null
+    const androidStore = !!storeRuntime
     if (playOta && androidStore) throw new Error("Choose one Android update runtime per build or export.")
-    const androidVersion = androidStore ? "0.1.2" : "0.1.1"
+    const androidVersion = storeRuntime ?? "0.1.1"
     const baseExtra = baseConfig.extra ?? {}
     const baseAppIntegrity = baseExtra.appIntegrity ?? {}
 

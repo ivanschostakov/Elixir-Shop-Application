@@ -40,7 +40,7 @@ test("the current Android store build and its OTA command share a dedicated runt
     assert.equal(build.production.autoIncrement, true)
     process.env.ELIXIR_ANDROID_STORE = profile.env.ELIXIR_ANDROID_STORE
     const { expo } = require("../app.config.js")()
-    assert.equal(expo.version, "0.1.2")
+    assert.equal(expo.version, "0.1.3")
     assert.equal(expo.android.runtimeVersion, expo.version)
     assert.equal(expo.android.package, "com.elixirpeptide.elixirpeptide")
     assert.equal(expo.updates.enabled, true)
@@ -49,6 +49,20 @@ test("the current Android store build and its OTA command share a dedicated runt
     assert.match(command, /ELIXIR_ANDROID_STORE=1 /)
     assert.match(command, /--platform android --channel production --environment production/)
     assert.doesNotMatch(command, /ELIXIR_PLAY_OTA/)
+})
+
+test("the previous store runtime remains available for OTA without the native promo module", () => {
+    const projectRoot = path.dirname(require.resolve("../package.json"))
+    const config = execFileSync(process.execPath, ["-e", "console.log(JSON.stringify(require('./app.config.js')().expo))"], {
+        cwd: projectRoot,
+        env: { ...process.env, ELIXIR_ANDROID_STORE: "legacy", ELIXIR_PLAY_OTA: "0", EXPO_NO_DOTENV: "1" },
+        encoding: "utf8",
+    })
+    const expo = JSON.parse(config)
+    assert.equal(expo.version, "0.1.2")
+    assert.equal(expo.android.runtimeVersion, expo.version)
+    assert.equal(expo.ios.runtimeVersion ?? expo.runtimeVersion, undefined)
+    assert.match(require("../package.json").scripts["ota:android:store:legacy"], /ELIXIR_ANDROID_STORE=legacy /)
 })
 
 test("the store prebuild writes the configured MapKit key into the Android manifest", () => {
