@@ -12,7 +12,9 @@ from src.app.services.ai.companion import service
 from src.app.services.ai.companion.course_catalog import (
     available_course_products, course_category_index, course_product_cards, course_product_links, saved_course_products,
 )
-from src.app.services.ai.companion.course_intake import CourseIntakeUnavailable, propose_course_intakes
+from src.app.services.ai.companion.course_intake import (
+    CourseIntakeProviderUnavailable, CourseIntakeUnavailable, propose_course_intakes,
+)
 from src.app.services.ai.companion.course_ranking import rank_course_products
 from src.app.services.ai.companion.course_preview import course_digest, course_plan_digest, read_course_preview, sign_course_preview
 from src.app.services.ai.companion.schemas import (
@@ -419,6 +421,8 @@ async def course_draft(payload: CourseDraftRequest, request: Request, user: User
         try:
             intake_proposal = await propose_course_intakes(client, [cards[item] for item in result.catalog_plan.product_ids],
                                                            start, local_zone, language=questionnaire["language"])
+        except CourseIntakeProviderUnavailable as error:
+            raise HTTPException(503, str(error)) from error
         except CourseIntakeUnavailable as error:
             raise HTTPException(422, str(error)) from error
     digest = course_plan_digest(

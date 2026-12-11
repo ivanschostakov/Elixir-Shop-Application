@@ -4,9 +4,10 @@ import re
 from collections import Counter
 from datetime import date, time, timedelta
 from decimal import Decimal
+from typing import Annotated
 
 from openai import APIError
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, WithJsonSchema
 
 from .domain import UNITS, schedule_events
 from .schemas import (
@@ -25,16 +26,25 @@ EXCERPT_AMOUNT = re.compile(r"(?<![\w.,])(\d+(?:[.,]\d+)?)\s*(" + "|".join(EXCER
 DRAFT_TITLE = {"ru": "Расписание курса", "en": "Course schedule", "kz": "Курс кестесі"}
 CATALOG_SOURCE = {"ru": "Карточка товара", "en": "Product listing", "kz": "Тауар карточкасы"}
 WEB_SOURCE = {"ru": "Инструкция из открытого источника", "en": "Public prescribing information", "kz": "Ашық дереккөздегі нұсқаулық"}
+MAX_INTAKE_AMOUNT = 1_000_000
 
 
 class CourseIntakeUnavailable(ValueError):
     pass
 
 
+class CourseIntakeProviderUnavailable(RuntimeError):
+    pass
+
+
 class ProtocolStage(StrictModel):
     start_day: int = Field(ge=0, le=730)
     end_day: int = Field(ge=0, le=730)
-    amount: Decimal = Field(gt=0, le=1000000)
+    # Pydantic's default Decimal input schema includes a string pattern with
+    # lookarounds, which the structured-output API rejects.
+    amount: Annotated[Decimal, WithJsonSchema({
+        "type": "number", "exclusiveMinimum": 0, "maximum": MAX_INTAKE_AMOUNT,
+    }, mode="validation")] = Field(gt=0, le=MAX_INTAKE_AMOUNT)
     unit: Unit
     interval_days: int = Field(ge=1, le=365)
     times: list[time] = Field(min_length=1, max_length=8)
@@ -81,6 +91,12 @@ class WebIntakes(StrictModel):
     items: list[WebIntake] = Field(max_length=1)
 
 
+def log_lookup_error(step, product_ids, error):
+    logger.warning("Course intake %s unavailable | products=%s | error=%s | status=%s | code=%s",
+                   step, list(product_ids), type(error).__name__, getattr(error, "status_code", None),
+                   getattr(error, "code", None))
+
+
 async def search_product(client, card):
     from src.integrations.ai.client import PREMIUM_VECTOR_STORE_ID
 
@@ -91,9 +107,9 @@ async def search_product(client, card):
         result = await client.with_options(max_retries=0, timeout=8).vector_stores.search(
             PREMIUM_VECTOR_STORE_ID, query=" ".join([card["name"], *passages]), max_num_results=5,
         )
-    except (APIError, TimeoutError):
-        logger.warning("Course intake source lookup unavailable")
-        return []
+    except (APIError, TimeoutError) as error:
+        log_lookup_error("source lookup", [card["id"]], error)
+        return None
     return result.data
 
 
@@ -176,20 +192,25 @@ async def web_intake(client, product, start, timezone, language):
         result = WebIntakes.model_validate(await client.extract_course_intakes(
             {"products": [product]}, WebIntakes.model_json_schema(), web=True,
         ))
-    except (APIError, TimeoutError, ValidationError):
-        logger.warning("Course intake web lookup unavailable")
-        return None
-    if result.items:
-        row = result.items[0]
-        return make_intake(product, row, start, timezone, title=WEB_SOURCE[language], source_url=row.source_url)
+    except (APIError, TimeoutError, ValidationError) as error:
+        log_lookup_error("web lookup", [product["id"]], error)
+        return None, True
+    if not result.items:
+        return None, False
+    row = result.items[0]
+    return make_intake(product, row, start, timezone, title=WEB_SOURCE[language], source_url=row.source_url), False
 
 
 async def propose_course_intakes(client, selected_cards, start, timezone, language="ru") -> CourseIntakeProposal:
     retrieved = await asyncio.gather(*(search_product(client, card) for card in selected_cards))
     intakes = {}
     pending = {}
+    lookup_failures = set()
     for card, results in zip(selected_cards, retrieved, strict=True):
         product_id = card["id"]
+        if results is None:
+            lookup_failures.add(product_id)
+            results = []
         variants = [{key: variant.get(key) for key in ("id", "sku", "name")}
                     for variant in card["variants"] if variant["available"]]
         reviewed = reviewed_intakes(card, variants, results, start, timezone)
@@ -210,8 +231,9 @@ async def propose_course_intakes(client, selected_cards, start, timezone, langua
             extracted = LocalIntakes.model_validate(await client.extract_course_intakes(
                 {"products": list(local_products.values())}, LocalIntakes.model_json_schema(),
             ))
-        except (APIError, TimeoutError, ValidationError):
-            logger.warning("Course intake extraction unavailable")
+        except (APIError, TimeoutError, ValidationError) as error:
+            log_lookup_error("extraction", local_products, error)
+            lookup_failures.update(local_products)
 
     counts = Counter(row.product_id for row in extracted.items)
     for row in extracted.items:
@@ -229,7 +251,13 @@ async def propose_course_intakes(client, selected_cards, start, timezone, langua
                     for key, product in pending.items() if key not in intakes}
     web_results = await asyncio.gather(*(web_intake(client, product, start, timezone, language)
                                          for product in web_products.values()))
-    intakes.update({key: result for key, result in zip(web_products, web_results, strict=True) if result is not None})
+    for key, (result, failed) in zip(web_products, web_results, strict=True):
+        if result is not None:
+            intakes[key] = result
+        if failed:
+            lookup_failures.add(key)
+    if lookup_failures.difference(intakes):
+        raise CourseIntakeProviderUnavailable("Поиск данных для расписания временно недоступен. Попробуйте ещё раз.")
     if missing := [card["name"] for card in selected_cards if card["id"] not in intakes]:
         raise CourseIntakeUnavailable("Не удалось собрать полный черновик. Недостаточно данных по позициям: " + ", ".join(missing))
 

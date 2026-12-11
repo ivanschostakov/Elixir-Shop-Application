@@ -1,6 +1,7 @@
 import asyncio
 import json
 from datetime import date
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -12,7 +13,10 @@ from src.app.modules.users.me import companion
 from src.app.modules.users.me.companion import course_draft, course_review, service
 from src.app.services import rate_limit
 from src.app.services.ai.companion import course_catalog
-from src.app.services.ai.companion.course_intake import CourseIntakeUnavailable, REVIEWED_PROTOCOL_KIND, propose_course_intakes
+from src.app.services.ai.companion.course_intake import (
+    REVIEWED_PROTOCOL_KIND, CourseIntakeProviderUnavailable, CourseIntakeUnavailable,
+    LocalIntakes, ProtocolStage, WebIntakes, propose_course_intakes,
+)
 from src.app.services.ai.companion.schemas import Action, CourseDraftRequest, CourseReviewRequest
 from src.app.services.stock_visibility import StockVisibilityPolicy
 from src.integrations import ai
@@ -40,6 +44,17 @@ def questionnaire(**changes):
         "goal": "Set a goal", "restrictions": "yes", "pregnancy": "yes", "topics": ["wellbeing"],
     }, "medical": {"doctor_restrictions": "Discuss with doctor"}}
     return CourseReviewRequest.model_validate({**values, **changes})
+
+
+def test_intake_extraction_schemas_emit_a_json_number_for_the_decimal_amount():
+    for model in (LocalIntakes, WebIntakes):
+        amount_schema = model.model_json_schema()["$defs"]["ExtractedStage"]["properties"]["amount"]
+        assert amount_schema == {"title": "Amount", "type": "number", "exclusiveMinimum": 0, "maximum": 1_000_000}
+    protocol = {"start_day": 0, "end_day": 1, "amount": "0.125", "unit": "tablet", "interval_days": 1,
+                "times": ["12:00"], "route": "oral"}
+    assert ProtocolStage.model_validate(protocol).amount == Decimal("0.125")
+    with pytest.raises(ValidationError):
+        ProtocolStage.model_validate({**protocol, "amount": 0})
 
 
 @pytest.mark.parametrize("kind, sku, expected", [(REVIEWED_PROTOCOL_KIND, "VAR-1", True), ("article", "VAR-1", False),
@@ -119,7 +134,7 @@ def test_course_draft_extracts_independent_schedules_from_catalog_and_documents(
     client = SimpleNamespace(with_options=lambda **_: SimpleNamespace(vector_stores=SimpleNamespace(search=search)),
                              extract_course_intakes=extract)
     if invalid == "web_unavailable":
-        with pytest.raises(CourseIntakeUnavailable, match="Недостаточно данных по позициям: Fixture B"):
+        with pytest.raises(CourseIntakeProviderUnavailable, match="временно недоступен"):
             asyncio.run(propose_course_intakes(client, cards, date(2030, 1, 3), "UTC", language="en"))
         return
     result = asyncio.run(propose_course_intakes(client, cards, date(2030, 1, 3), "UTC", language="en"))
@@ -284,7 +299,8 @@ def test_course_draft_and_revision_use_only_confirmed_products(monkeypatch, incl
     asyncio.run(run())
 
 
-def test_course_draft_endpoint_does_not_sign_a_partial_schedule(monkeypatch):
+@pytest.mark.parametrize("error_type, status", [(CourseIntakeUnavailable, 422), (CourseIntakeProviderUnavailable, 503)])
+def test_course_draft_endpoint_does_not_sign_a_partial_schedule(monkeypatch, error_type, status):
     from src.app.services.ai.companion.course_preview import course_digest, sign_course_preview
 
     survey = questionnaire()
@@ -298,13 +314,13 @@ def test_course_draft_endpoint_does_not_sign_a_partial_schedule(monkeypatch):
         "focus": "wellbeing", "catalog_plan": {"topics": ["wellbeing"], "products": [{"product_id": 24, "topic": "wellbeing"}]},
         "tracking_plan": {"first_checkin": "record_baseline", "weekly_review": "review_routine"},
     })))
-    monkeypatch.setattr(companion, "propose_course_intakes", AsyncMock(side_effect=CourseIntakeUnavailable("Нет полной схемы")))
+    monkeypatch.setattr(companion, "propose_course_intakes", AsyncMock(side_effect=error_type("Нет полной схемы")))
     payload = CourseDraftRequest(questionnaire=survey, product_ids=[24], include_intake_proposal=True,
         selection_token=sign_course_preview("selection", 1, 9, questionnaire=course_digest(sanitized), products=[24]))
 
     with pytest.raises(HTTPException, match="Нет полной схемы") as err:
         asyncio.run(course_draft(payload, SimpleNamespace(), SimpleNamespace(id=1), SimpleNamespace(commit=AsyncMock())))
-    assert err.value.status_code == 422
+    assert err.value.status_code == status
 
 
 def test_course_review_trace_logs_full_bodies_only_for_debug_request(caplog):
