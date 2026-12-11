@@ -65,8 +65,8 @@ class ProfessorClient(AsyncClient):
         return AI_CHAT_MODEL
 
     @staticmethod
-    def _build_tools(model: BotModel, function_tools: list[dict[str, Any]] | None = None) -> list[Any]:
-        vector_store_id = PREMIUM_VECTOR_STORE_ID if model == BotModel.PREMIUM else FREE_VECTOR_STORE_ID
+    def _build_tools(model: BotModel, function_tools: list[dict[str, Any]] | None = None, *, use_premium_vector_store: bool = False) -> list[Any]:
+        vector_store_id = PREMIUM_VECTOR_STORE_ID if use_premium_vector_store or model == BotModel.PREMIUM else FREE_VECTOR_STORE_ID
         tools: list[Any] = [FileSearchToolParam(type="file_search", vector_store_ids=[vector_store_id])]
         if model == BotModel.PREMIUM: tools += [CodeInterpreter(container=CodeInterpreterContainerCodeInterpreterToolAuto(type="auto"),type="code_interpreter"), ImageGeneration(type="image_generation")]
         if function_tools: tools.extend(function_tools)
@@ -462,7 +462,7 @@ class ProfessorClient(AsyncClient):
     async def _course_product_lookup(self, products: list[dict[str, Any]], output_schema: dict[str, Any], source: str) -> list[dict]:
         vector_search = source == "vector"
         tool = (
-            {"type": "file_search", "vector_store_ids": [FREE_VECTOR_STORE_ID], "max_num_results": 5}
+            {"type": "file_search", "vector_store_ids": [PREMIUM_VECTOR_STORE_ID], "max_num_results": 5}
             if vector_search else
             {"type": "web_search", "search_context_size": "low", "filters": {"allowed_domains": list(COURSE_WEB_DOMAINS)}}
         )
@@ -580,7 +580,10 @@ class ProfessorClient(AsyncClient):
 
         input_payload = await self._build_v2_input_payload(input_text=input_text, file_contents=file_contents, image_contents=image_contents, **({"resource_recorder": resource_recorder} if resource_recorder else {}))
         include = ["code_interpreter_call.outputs"] if bot_model == BotModel.PREMIUM else None
-        tools = self._build_tools(bot_model, function_tools if function_tool_executor is not None else None)
+        tools = self._build_tools(
+            bot_model, function_tools if function_tool_executor is not None else None,
+            use_premium_vector_store=(companion_context or {}).get("channel") == "app",
+        )
         if companion_context is not None:
             # No hosted execution containers or generated files with untracked health data.
             tools = [tool for tool in tools if (tool.get("type") if isinstance(tool, dict) else getattr(tool, "type", "")) not in {"code_interpreter", "image_generation"}]

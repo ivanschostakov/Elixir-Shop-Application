@@ -220,8 +220,9 @@ def test_native_guard_cannot_be_bypassed_by_platform_header(monkeypatch):
     asyncio.run(run())
 
 
-def test_conversation_rotation_rehydrates_once_and_tracks_response(monkeypatch):
-    from src.integrations.ai.client import ProfessorClient
+@pytest.mark.parametrize("mode, channel", [("FREE", "app"), ("FREE", "telegram"), ("PREMIUM", "telegram")])
+def test_conversation_rotation_rehydrates_once_and_tracks_response(monkeypatch, mode, channel):
+    from src.integrations.ai.client import FREE_VECTOR_STORE_ID, PREMIUM_VECTOR_STORE_ID, ProfessorClient
     from src.integrations.ai.enums import BotModel
     async def run():
         client = ProfessorClient(api_key="fake", proxy_url=None)
@@ -235,9 +236,11 @@ def test_conversation_rotation_rehydrates_once_and_tracks_response(monkeypatch):
         monkeypatch.setattr(client, "_create_v2_response", fake_response)
         monkeypatch.setattr(client, "_extract_v2_files", AsyncMock(return_value=[]))
         recorder = AsyncMock()
-        result = await client.send_message_v2(input_text="new", conversation_id="reset:old", bot_model=BotModel.PREMIUM, user_id=1, companion_context={"profile": {"goal": "course"}}, replay_history=[{"role": "user", "content": "old"}], resource_recorder=recorder)
+        result = await client.send_message_v2(input_text="new", conversation_id="reset:old", bot_model=BotModel[mode], user_id=1, companion_context={"channel": channel, "profile": {"goal": "course"}}, replay_history=[{"role": "user", "content": "old"}], resource_recorder=recorder)
         assert requests[0]["input_payload"] == [{"role": "user", "content": "old"}, {"role": "user", "content": "new"}]
         assert all(tool["type"] != "code_interpreter" for tool in requests[0]["tools"])
+        expected_store = PREMIUM_VECTOR_STORE_ID if channel == "app" or mode == "PREMIUM" else FREE_VECTOR_STORE_ID
+        assert [tool["vector_store_ids"] for tool in requests[0]["tools"] if tool["type"] == "file_search"] == [[expected_store]]
         assert result["context_input_tokens"] == 123
         assert ("response", "resp_test") in [call.args for call in recorder.await_args_list]
         await client.close()
