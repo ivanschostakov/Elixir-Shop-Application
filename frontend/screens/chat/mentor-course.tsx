@@ -1,31 +1,35 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 import { ActivityIndicator, Alert, Image, Keyboard, StyleSheet, View } from "react-native"
-import * as Clipboard from "expo-clipboard"
 import { useLanguage } from "@/providers/language-provider"
 import { mentorText as mt } from "@/i18n/mentor-translations"
-import { getCompanionEntries, getCompanionEvents, getCompanionHealthNotes, getCourseCatalog, reviewCourseQuestionnaire } from "@/services/api/companion"
-import type { CompanionAction, CompanionEntry, CompanionEvent, CourseCatalogProduct, CourseHealthNotes, CourseProfileDetails, CourseProgram, EntryData } from "@/services/api/companion"
+import { draftMentorCourse, getCompanionEntries, getCompanionEvents, getCompanionHealthNotes, getCourseCatalog, reviewCourseQuestionnaire } from "@/services/api/companion"
+import type {
+    CompanionAction, CompanionEntry, CompanionEvent, CourseCatalogPlan, CourseCatalogProduct, CourseDraft, CourseHealthNotes,
+    CourseProfileDetails, CourseProgram, CourseQuestionnaire, CourseReview, EntryData,
+} from "@/services/api/companion"
 import { addFavouriteProduct, getFavouriteProductStatus, removeFavouriteProduct } from "@/services/api/favourites"
 import { getErrorMessage } from "@/utils/errors"
 import type { useCompanion } from "./companion"
 import { CompanionActionCancelled } from "./companion-consent"
 import { calendarDate, companionCalendarDay, deviceCompanionTimezone, shiftCalendarDay } from "./companion-timezones"
-import { appointmentDraft, appointmentPlan, blankCourseAnswers, blankCourseProfile, courseAnswersForSex, courseDayLabel, courseEntryFor, courseHealthQuestions, courseProfileDetails, courseRangeLabel, courseRhythmTime, courseTitle, courseTopics, courseWeek, hasCourseHealthAnswers, missingCourseProfile, needsCourseConsultation, nextCourseWeek } from "./mentor-course-data"
+import { appointmentDraft, appointmentPlan, blankCourseAnswers, blankCourseProfile, courseAnswersForSex, courseDayLabel, courseEntryFor, courseProfileDetails, courseProgramTopics, courseRangeLabel, courseRhythmTime, courseTitle, courseTopics, courseWeek, hasCourseHealthAnswers, missingCourseProfile, nextCourseWeek } from "./mentor-course-data"
 import { CourseAppointment, CourseAppointmentReview, CourseAppointmentSchedule, CourseToggle } from "./mentor-course-appointment"
 import { CourseCheckinForm, CourseCheckinSaved, CourseDayEvent, CourseHistory, CourseWeekStrip } from "./mentor-course-diary"
 import { CourseProgramDetails, CourseSurvey } from "./mentor-course-survey"
-import { CourseButton, CourseCard, CourseFrame, CourseIconButton, CourseModeControl, CourseRow, CourseSparkle, CourseSurface, CourseText, courseLayout, useCourseColors } from "./mentor-course-ui"
+import { CourseButton, CourseCard, CourseField, CourseFrame, CourseIconButton, CourseModeControl, CourseRow, CourseSparkle, CourseSurface, CourseText, courseLayout, useCourseColors } from "./mentor-course-ui"
 import { MentorReminderTime } from "./mentor-reminder-time"
 import { MentorQuestionIcon } from "./mentor-question-icon"
 import { CourseMedicalStep } from "./mentor-health-notes"
 
 type Controller = ReturnType<typeof useCompanion>
 type Page = "home" | "goal" | "health" | "medical" | "profile" | "program" | "explain" | "history" | "checkin" |
-    "weekly" | "settings" | "reminder" | "consult" | "questions" | "appointment" | "confirm" | "schedule" | "catalog" | "product"
+    "weekly" | "settings" | "reminder" | "recommendations" | "draft" | "appointment" | "confirm" | "schedule" | "catalog" | "product"
 type Mode = "program" | "appointment"
-type ScreenProps = { controller: Controller; active: boolean; onClose: () => void; onChat: (text: string) => void; backRequest?: RefObject<(() => void) | null> }
+type ScreenProps = { controller: Controller; active: boolean; onClose: () => void; onChat: (text: string) => void; onProduct?: (id: number) => void; backRequest?: RefObject<(() => void) | null> }
 type Snapshot = { key: string; entries: CompanionEntry[]; events: CompanionEvent[] }
 type MedicalSnapshot = Awaited<ReturnType<typeof getCompanionHealthNotes>>
+type ProgramNotes = Pick<CompanionAction, "health_notes" | "health_notes_consent" | "resource_id" | "expected_version">
+type SurveyReview = { questionnaire: CourseQuestionnaire; result: CourseReview; notes?: ProgramNotes }
 const medicalFields = ["allergies", "medicines", "conditions", "doctor_restrictions"] as const
 
 const actionLabel = (event: CompanionEvent) => event.status === "pending" ? "done" : "pending"
@@ -35,7 +39,7 @@ export function MentorCourseScreen(props: ScreenProps) {
     return <CourseSurface><CourseNavigator key={props.controller.state?.profile?.id ?? "course"} {...props} /></CourseSurface>
 }
 
-function CourseNavigator({ controller: c, active, onClose, onChat, backRequest }: ScreenProps) {
+function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, backRequest }: ScreenProps) {
     const { language } = useLanguage()
     const colors = useCourseColors()
     const profile = c.state?.profile
@@ -45,7 +49,7 @@ function CourseNavigator({ controller: c, active, onClose, onChat, backRequest }
     const [stack, setStack] = useState<Page[]>(["home"])
     const requestedPage = stack[stack.length - 1]
     const questionnaireRequired = !!profile?.enabled && !program
-    const atQuestionnaireEntry = questionnaireRequired && requestedPage !== "health" && requestedPage !== "medical"
+    const atQuestionnaireEntry = questionnaireRequired && !["health", "medical", "recommendations", "draft", "product"].includes(requestedPage)
     const page = atQuestionnaireEntry ? "goal" : requestedPage
     const hasMedicalStep = !!c.state?.health_notes_available
     const [viewMode, setViewMode] = useState<Mode | null>(null)
@@ -56,13 +60,14 @@ function CourseNavigator({ controller: c, active, onClose, onChat, backRequest }
     const details = courseProfileDetails(missing, profileDraft)
     const profileSex = profile?.data?.sex
     const surveySex = profileSex ?? profileDraft.sex
+    const topics = program ? courseProgramTopics(program) : []
     const [medical, setMedical] = useState<Partial<CourseHealthNotes>>({})
     const [medicalSnapshot, setMedicalSnapshot] = useState<MedicalSnapshot | null>(null)
     const [medicalReadError, setMedicalReadError] = useState(false)
     const [medicalReload, setMedicalReload] = useState(0)
     const doctorNoteRequired = answers.restrictions === "yes"
     const healthReady = hasCourseHealthAnswers(answers, surveySex)
-        && (!doctorNoteRequired || !!(hasMedicalStep && medical.doctor_restrictions?.trim()))
+        && (!doctorNoteRequired || !!medical.doctor_restrictions?.trim())
     const shouldReadMedical = active && hasMedicalStep && (page === "health" || page === "medical") && !medicalSnapshot
     useEffect(() => {
         if (!shouldReadMedical) return
@@ -79,9 +84,14 @@ function CourseNavigator({ controller: c, active, onClose, onChat, backRequest }
     const [time, setTime] = useState("20:00")
     const [review, setReview] = useState<"keep" | "time" | "simple">("keep")
     const [products, setProducts] = useState<CourseCatalogProduct[] | null>(null)
+    const [selection, setSelection] = useState<{ key: string; products: CourseCatalogProduct[] } | null>(null)
     const [product, setProduct] = useState<CourseCatalogProduct | null>(null)
     const [favourite, setFavourite] = useState<boolean | null>(null)
-    const [copied, setCopied] = useState(false)
+    const [survey, setSurvey] = useState<SurveyReview | null>(null)
+    const [checked, setChecked] = useState<number[]>([])
+    const [draftCourse, setDraftCourse] = useState<CourseDraft | null>(null)
+    const [productFeedback, setProductFeedback] = useState("")
+    const [draftFeedback, setDraftFeedback] = useState("")
     const [pending, setPending] = useState(false)
     const [failure, setFailure] = useState("")
     const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
@@ -145,10 +155,9 @@ function CourseNavigator({ controller: c, active, onClose, onChat, backRequest }
             if (mounted.current && !(error instanceof CompanionActionCancelled)) setFailure(getErrorMessage(error))
         }).finally(() => { working.current = false; if (mounted.current) setPending(false) })
     }
-    const storeProgram = async (value: CourseProgram, courseProfile?: CourseProfileDetails,
-        notes?: Pick<CompanionAction, "health_notes" | "health_notes_consent" | "resource_id" | "expected_version">) => {
+    const storeProgram = async (value: CourseProgram, courseProfile?: CourseProfileDetails, notes?: ProgramNotes, token?: string) => {
         await c.perform({ kind: "course_program", course_program: value, ...(courseProfile ? { course_profile: courseProfile } : {}),
-            expected_version: profile?.version, ...notes })
+            expected_version: profile?.version, ...notes, ...(token ? { action_token: token } : {}) })
     }
     const notificationAccess = async () => {
         const { syncPushNotifications } = await import("@/services/notifications/order-status-notifications")
@@ -160,6 +169,7 @@ function CourseNavigator({ controller: c, active, onClose, onChat, backRequest }
         }
     }
     const beginSurvey = () => {
+        setSurvey(null); setDraftCourse(null); setChecked([]); setProductFeedback(""); setDraftFeedback("")
         setAnswers(program?.answers ?? blankCourseAnswers()); setProfileDraft(blankCourseProfile())
         setMedical({}); setMedicalSnapshot(null); setMedicalReadError(false); go("goal")
     }
@@ -177,14 +187,52 @@ function CourseNavigator({ controller: c, active, onClose, onChat, backRequest }
             health_notes: changes, health_notes_consent: "health-notes-v1" as const,
             resource_id: medicalSnapshot.profile_id, expected_version: medicalSnapshot.version,
         } : undefined
-        const { focus: reviewFocus } = await reviewCourseQuestionnaire({
-            profile_id: profile.id, language, sex: surveySex, answers: cleanedAnswers, medical: cleanedMedical,
+        const questionnaire: CourseQuestionnaire = {
+            profile_id: profile.id, language, sex: surveySex, answers: cleanedAnswers, medical: cleanedMedical, details,
+        }
+        const result = await reviewCourseQuestionnaire(questionnaire)
+        if (!mounted.current) return
+        setSurvey({ questionnaire, result, notes }); setChecked([]); setDraftCourse(null)
+        setProductFeedback(""); setDraftFeedback(""); go("recommendations")
+    })
+    const reviseProducts = () => run(async () => {
+        if (!survey) return
+        const result = await reviewCourseQuestionnaire({
+            ...survey.questionnaire, feedback: productFeedback.trim(), previous_product_ids: survey.result.products.map(item => item.id),
         })
         if (!mounted.current) return
-        const title = program?.answers.goal === goal ? program.title : mt("Цель курса")
-        await storeProgram({ answers: cleanedAnswers, title, started_on: program?.started_on ?? null,
-            week_start: program?.week_start ?? null, reminder_time: program?.reminder_time ?? null, simple: program?.simple ?? false, review_focus: reviewFocus }, details, notes)
-        if (mounted.current) { Keyboard.dismiss(); setStack(["home", "profile"]) }
+        setSurvey({ ...survey, result }); setDraftCourse(null)
+        setChecked(current => current.filter(id => result.products.some(item => item.id === id)))
+        setProductFeedback(""); setDraftFeedback(""); Keyboard.dismiss()
+    })
+    const prepareDraft = (revise = false) => run(async () => {
+        if (!survey) return
+        const previous = revise && draftCourse ? {
+            focus: draftCourse.focus, catalog_plan: draftCourse.catalog_plan, tracking_plan: draftCourse.tracking_plan,
+        } : undefined
+        const result = await draftMentorCourse({
+            questionnaire: survey.questionnaire, selection_token: survey.result.selection_token,
+            product_ids: survey.result.products.filter(item => checked.includes(item.id)).map(item => item.id),
+            ...(previous ? { feedback: draftFeedback.trim(), previous } : {}),
+        })
+        if (!mounted.current) return
+        setDraftCourse(result); setDraftFeedback(""); Keyboard.dismiss()
+        if (!revise) go("draft")
+    })
+    const draftProgram: CourseProgram | null = draftCourse && survey ? {
+        answers: survey.questionnaire.answers,
+        title: program?.answers.goal === survey.questionnaire.answers.goal ? program.title : mt("Цель курса"),
+        started_on: program?.started_on ?? null, week_start: program?.week_start ?? null,
+        reminder_time: program?.reminder_time ?? null, simple: program?.simple ?? false,
+        review_focus: draftCourse.focus, catalog_plan: draftCourse.catalog_plan, tracking_plan: draftCourse.tracking_plan,
+    } : null
+    const approveDraft = () => run(async () => {
+        if (!draftProgram || !survey || !draftCourse) return
+        const value = draftProgram.started_on ? draftProgram : nextCourseWeek(draftProgram, today)
+        await storeProgram(value, survey.questionnaire.details, survey.notes, draftCourse.preview_token)
+        if (mounted.current) {
+            setSurvey(null); setDraftCourse(null); setViewMode("program"); setStack(["home", "program"])
+        }
     })
     const start = () => run(async () => {
         if (!program) return
@@ -205,6 +253,19 @@ function CourseNavigator({ controller: c, active, onClose, onChat, backRequest }
     }
     const openReminder = () => { setTime(dropTime(program?.reminder_time) || courseRhythmTime(program?.answers.rhythm ?? "none") || "20:00"); go("reminder") }
     const openCatalog = () => { setProducts(null); go("catalog") }
+    const courseItems = program?.catalog_plan?.products
+    const readSelection = active && page === "program" && !!courseItems?.length
+    const selectionKey = `${profile?.version}:${reload}`
+    const selectedProducts = courseItems?.length ? (selection?.key === selectionKey ? selection.products : null) : []
+    useEffect(() => {
+        if (!readSelection) return
+        setSelection(null)
+        let alive = true
+        void getCourseCatalog(true).then(({ products }) => {
+            if (alive) setSelection({ key: selectionKey, products })
+        }).catch(error => { if (alive) setFailure(getErrorMessage(error)) })
+        return () => { alive = false }
+    }, [readSelection, selectionKey])
     useEffect(() => {
         if (!active || page !== "catalog") return
         let alive = true
@@ -230,6 +291,29 @@ function CourseNavigator({ controller: c, active, onClose, onChat, backRequest }
         }) },
     ])
     const button = (label: string, onPress: () => void, type: "primary" | "link" = "primary", disabled = false) => <CourseButton label={mt(label)} onPress={onPress} type={type} disabled={busy || disabled} />
+    const productCards = (items: CourseCatalogProduct[], placements?: CourseCatalogPlan["products"], canSelect = false) => items.map(item => {
+        const topic = placements?.find(placement => placement.product_id === item.id)?.topic
+        const selected = checked.includes(item.id)
+        return <CourseCard key={item.id} tone="outline">
+            <View style={courseLayout.inline}>
+                {!!item.image_url && <Image source={{ uri: item.image_url }} style={styles.thumbnail} />}
+                <View style={courseLayout.flex}>
+                    <CourseText type="heading">{item.name}</CourseText>
+                    {topic && <CourseText type="muted">{mt(courseTopics[topic])}</CourseText>}
+                </View>
+            </View>
+            {canSelect && <CourseButton type="choice" label={mt(selected ? "Выбрано" : "Выбрать товар")} selected={selected}
+                accessibilityLabel={mt(selected ? "Убрать из выбора {0}" : "Выбрать {0}", [item.name])} disabled={busy}
+                onPress={() => setChecked(ids => selected ? ids.filter(id => id !== item.id) : [...ids, item.id])} />}
+            {button("Открыть карточку", () => {
+                if (onProduct) onProduct(item.id)
+                else { setProduct(item); setFavourite(null); go("product") }
+            }, "link")}
+        </CourseCard>
+    })
+    const feedbackField = (value: string, change: (text: string) => void) =>
+        <CourseField label={mt("Что изменить?")} placeholder={mt("Комментарий для ИИ")} value={value} onChangeText={change}
+            multiline editable={!busy} maxLength={1500} autoCorrect={false} autoComplete="off" spellCheck={false} />
     const eventRows = () => dayEvents.map(event => <CourseDayEvent key={event.id} event={event} clock={c.clock} busy={busy}
         onMark={() => markEvent(event, actionLabel(event))} onSkip={() => markEvent(event, "skipped")} />)
     const appointmentPreview = page === "appointment" || page === "confirm"
@@ -252,7 +336,6 @@ function CourseNavigator({ controller: c, active, onClose, onChat, backRequest }
                 {page === "health" && hasMedicalStep && !medicalSnapshot && (medicalReadError
                     ? <><CourseText>{mt("Не удалось открыть медицинские записи")}</CourseText>{button("Повторить", () => setMedicalReload(value => value + 1), "link")}</>
                     : <ActivityIndicator color={colors.accent} />)}
-                {page === "health" && !hasMedicalStep && doctorNoteRequired && <CourseText>{mt("Медицинские записи пока недоступны")}</CourseText>}
             </>
             break
         case "medical":
@@ -261,17 +344,54 @@ function CourseNavigator({ controller: c, active, onClose, onChat, backRequest }
             footer = button("Продолжить к подбору", preview, "primary",
                 !healthReady || !details || (hasMedicalStep && !medicalSnapshot))
             break
-        case "profile": case "program": case "explain": case "consult": case "questions":
+        case "recommendations":
+            if (!survey) break
+            title = mt("Подбор товаров")
+            step = hasMedicalStep ? 4 : 3
+            content = <>
+                <CourseText type="title">{mt("Выберите товары для курса")}</CourseText>
+                {survey.result.products.length ? productCards(survey.result.products, survey.result.catalog_plan.products, true)
+                    : <CourseText type="muted">{mt("Подходящих товаров пока нет")}</CourseText>}
+                {feedbackField(productFeedback, setProductFeedback)}
+                {button(productFeedback.trim() ? "Отправить комментарий" : "Обновить подборку", reviseProducts, "link")}
+            </>
+            footer = button(survey.result.products.length ? "Подтвердить выбор" : "Продолжить без товаров", () => prepareDraft(), "primary",
+                (!!survey.result.products.length && !checked.length) || !!productFeedback.trim())
+            break
+        case "draft": {
+            if (!survey || !draftProgram || !draftCourse) break
+            title = mt("Черновик курса")
+            step = hasMedicalStep ? 5 : 4
+            const confirmedProducts = draftCourse.catalog_plan.products.flatMap(({ product_id }) =>
+                survey.result.products.filter(item => item.id === product_id))
+            content = <>
+                <CourseProgramDetails page="program" program={draftProgram} sex={survey.questionnaire.sex} />
+                {!!confirmedProducts.length && <>
+                    <CourseText type="heading">{mt("Товары для курса")}</CourseText>
+                    {productCards(confirmedProducts, draftCourse.catalog_plan.products)}
+                </>}
+                {feedbackField(draftFeedback, setDraftFeedback)}
+                {button("Отправить комментарий", () => prepareDraft(true), "link", !draftFeedback.trim())}
+            </>
+            footer = button("Подтвердить курс", approveDraft, "primary", !!draftFeedback.trim())
+            break
+        }
+        case "profile": case "program": case "explain":
             if (!program) { content = button("Пройти опрос", beginSurvey); break }
             if (page === "program") title = mt("Ваша программа")
-            content = <CourseProgramDetails page={page} program={program} sex={profileSex} />
-            footer = page === "profile" ? <>{button("Посмотреть программу", () => go(program.review_focus === "doctor" || needsCourseConsultation(courseAnswersForSex(program.answers, profileSex)) ? "consult" : "program"))}{button("Изменить ответы", beginSurvey, "link")}</>
+            content = <><CourseProgramDetails page={page} program={program} sex={profileSex} />
+                {page === "program" && program.catalog_plan && <>
+                    {!!courseItems?.length && <CourseText type="heading">{mt("Товары для курса")}</CourseText>}
+                    {selectedProducts === null && !failure && <ActivityIndicator accessibilityLabel={mt("Загрузка")} color={colors.accent} />}
+                    {!!courseItems?.length && selectedProducts?.length === 0 && <CourseText type="muted">{mt("Выбранных товаров сейчас нет в наличии")}</CourseText>}
+                    {selectedProducts && productCards(selectedProducts, courseItems)}
+                    <CourseRow label={mt("Ваша анкета")} onPress={() => go("profile")} />
+                </>}
+            </>
+            footer = page === "profile" ? (program.review_focus === "doctor" ? button("Подобрать товары", beginSurvey)
+                : <>{button("Посмотреть программу", () => go("program"))}{button("Изменить ответы", beginSurvey, "link")}</>)
                 : page === "program" ? <>{button(program.started_on ? "Открыть курс" : "Начать неделю", start)}{button("Почему этот шаг?", () => go("explain"), "link")}</>
-                : page === "explain" ? <>{button("Вернуться к плану", back)}{button("Открыть подборку", openCatalog, "link")}</>
-                : page === "consult" ? <>{button("Собрать вопросы", () => { setCopied(false); go("questions") })}{button("Записать готовое назначение", bookAppointment, "link")}</>
-                : <>{button(copied ? "Вопросы скопированы" : "Скопировать вопросы", () => run(async () => {
-                    if (await Clipboard.setStringAsync(courseHealthQuestions(courseAnswersForSex(program.answers, profileSex)).join("\n"))) setCopied(true)
-                }))}{button("Посмотреть программу", () => go("program"), "link")}</>
+                : <>{button("Вернуться к плану", back)}{!program.catalog_plan && button("Открыть подборку", openCatalog, "link")}</>
             break
         case "checkin":
             if (program?.started_on && day <= today && recent) content = <CourseCheckinForm key={day + "|" + (recorded?.version ?? "new")} today={today} day={day} program={program} entry={recorded}
@@ -356,19 +476,15 @@ function CourseNavigator({ controller: c, active, onClose, onChat, backRequest }
                     {products === null && !failure && <ActivityIndicator color={colors.accent} />}
                     {products?.length === 0 && <CourseCard><MentorQuestionIcon name="search" color={colors.accent} /><CourseText type="heading">{mt("Подходящих товаров пока нет")}</CourseText><CourseText type="muted">{mt("Ваш план уже доступен")}</CourseText></CourseCard>}
                     {!!products?.length && <><View style={courseLayout.inline}><CourseSparkle color={colors.accent} /><CourseText type="accent">{mt("Наставник советует")}</CourseText></View>
-                        {products.map(item => <CourseCard key={item.id} tone="outline"><View style={courseLayout.inline}>
-                            {!!item.image_url && <Image source={{ uri: item.image_url }} style={styles.thumbnail} />}
-                            <View style={courseLayout.flex}><CourseText type="heading">{item.name}</CourseText><CourseText type="muted">{mt("Если удобнее отмечать на бумаге")}</CourseText></View></View>
-                            {button("Открыть карточку", () => { setProduct(item); setFavourite(null); go("product") })}</CourseCard>)}</>}
+                        {productCards(products)}</>}
                 </>
                 footer = button("Вернуться к плану", () => setStack(["home", "program"]))
             } else if (product) {
-                content = <><CourseText type="title">{product.name}</CourseText>{!!product.image_url && <Image source={{ uri: product.image_url }} style={styles.productImage} />}
-                    <CourseText>{mt("Для тех, кому удобнее делать отметки на бумаге.")}</CourseText></>
+                content = <><CourseText type="title">{product.name}</CourseText>{!!product.image_url && <Image source={{ uri: product.image_url }} style={styles.productImage} />}</>
                 footer = <>{button(favourite ? "Убрать из избранного" : "В избранное", () => run(async () => {
                     if (favourite) { await removeFavouriteProduct(product.id); setFavourite(false) }
                     else setFavourite((await addFavouriteProduct(product.id)).is_favoured)
-                }), "primary", favourite === null)}{button("Вернуться к плану", () => setStack(["home", "program"]), "link")}</>
+                }), "primary", favourite === null)}{button("Назад", back, "link")}</>
             }
             break
         case "home":
@@ -380,7 +496,8 @@ function CourseNavigator({ controller: c, active, onClose, onChat, backRequest }
                     <CourseRow label={mt("Записать расписание")} onPress={bookAppointment} />
                     <CourseRow label={mt("Спросить наставника")} onPress={() => onChat("")} />
                 </>
-                footer = button("Открыть анкету", () => go("profile"))
+                footer = <>{program.catalog_plan && button("Открыть курс", () => go("program"))}
+                    {button("Открыть анкету", () => go("profile"), program.catalog_plan ? "link" : "primary")}</>
                 break
             }
             content = <>
@@ -396,12 +513,13 @@ function CourseNavigator({ controller: c, active, onClose, onChat, backRequest }
                     <CourseText type="heading">{mt("Расписание")}</CourseText>
                     <CourseAppointmentSchedule plan={plan.data} />
                     {!program.started_on && <CourseRow label={mt("Ваша анкета")} onPress={() => go("profile")} />}
+                    {!program.started_on && program.catalog_plan && <CourseRow label={mt("Моя программа")} onPress={() => go("program")} />}
                 </>
                     : program?.started_on && <>
                         <CourseText type="title">{courseTitle(program.answers.rhythm)}</CourseText>
-                        <CourseText type="muted">{program.title}</CourseText>
+                        <CourseText type="muted">{program.catalog_plan ? program.answers.goal : program.title}</CourseText>
                         {recorded ? <><CourseCheckinSaved entry={recorded} day={day} program={program} />{button("Изменить отметку", () => go("checkin"), "link")}</>
-                            : <>{(program.simple ? program.answers.topics.slice(0, 1) : program.answers.topics).map((topic, index) => <CourseRow key={topic} label={mt(courseTopics[topic])}
+                            : <>{topics.map((topic, index) => <CourseRow key={topic} label={mt(courseTopics[topic])}
                                 value={index === 0 ? dropTime(program.reminder_time) : undefined} />)}
                                 {!program.simple && <CourseRow label={mt("Заметка")} value={mt("По желанию")} />}</>}
                         {today > weekEnd && <CourseRow label={mt("Итоги недели")} onPress={() => { setReview("keep"); go("weekly") }} />}
@@ -410,14 +528,14 @@ function CourseNavigator({ controller: c, active, onClose, onChat, backRequest }
             </>
             footer = button("История курса", () => go("history"), "link")
             if (program?.started_on && mode === "program" && !recorded && day >= program.started_on && day <= today) {
-                const single = (program.simple || program.answers.topics.length === 1) && program.answers.topics[0] === "wellbeing"
+                const single = topics.length === 1 && topics[0] === "wellbeing"
                 footer = <>{footer}{button(single ? "Отметить самочувствие" : "Сделать отметку", () => go("checkin"), "primary", !recent)}</>
             }
             break
     }
 
     const showReadError = shouldRead && !!readError
-    return <CourseFrame title={title} step={step} steps={hasMedicalStep ? 3 : 2} page={page} onBack={back} onSettings={page === "home" ? () => go("settings") : undefined} footer={footer}>
+    return <CourseFrame title={title} step={step} steps={hasMedicalStep ? 5 : 4} page={page} onBack={back} onSettings={page === "home" ? () => go("settings") : undefined} footer={footer}>
         {(failure || showReadError || (!profile && c.error)) ? <CourseCard tone="warning"><CourseText>{failure || readError || c.error}</CourseText>
             {button("Обновить данные", () => { setFailure(""); setReload(value => value + 1); void c.refresh() }, "link")}</CourseCard> : null}
         {pending || shouldRead && !recent && !showReadError || !profile && !c.error ? <ActivityIndicator accessibilityLabel={mt("Загрузка")} color={colors.accent} /> : null}

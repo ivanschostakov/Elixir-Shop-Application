@@ -8,7 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import config
 from src.app.modules.auth.dependencies import get_current_user
 from src.app.services.ai.companion import service
-from src.app.services.ai.companion.schemas import Action, CourseGoalSummary, CourseReview, CourseReviewRequest, EntryData, Settings, StrictModel
+from src.app.services.ai.companion.course_catalog import available_course_products
+from src.app.services.ai.companion.course_preview import course_digest, course_plan_digest, read_course_preview, sign_course_preview
+from src.app.services.ai.companion.schemas import (
+    Action, CourseDraft, CourseDraftContent, CourseDraftRequest, CourseGoalSummary, CourseProductRead, CourseProgram,
+    CourseReview, CourseReviewRequest, CourseSelection, EntryData, Settings, StrictModel,
+)
 from src.app.services.ai.companion.food_suggestions import FoodSuggestionRead, MealSuggestionContext
 from src.app.services.ai.companion.workout_drafts import WorkoutDraftRead, WorkoutDraftRequest
 from src.app.services.ai.companion.mentor import FavoriteMealsRead, MentorDashboard, ProgressSummary, dashboard
@@ -197,18 +202,17 @@ async def course_goal(payload: CourseGoalRequest, request: Request, user: User =
         raise HTTPException(503, "Наставник пока не смог сформулировать цель. Попробуйте ещё раз.") from error
 
 
-@companion_router.post("/course-review", response_model=CourseReview)
-async def course_review(payload: CourseReviewRequest, request: Request, user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
-    from openai import APIError
-    from src.app.services.rate_limit import enforce_rate_limit
-    from src.integrations.ai import get_professor_client
-
+async def course_questionnaire(db, user, payload):
     await service.require_mentor_ai_consent(db, user.id)
     profile = await service.profile_for(db, user.id)
     if not profile or not profile.enabled or profile.id != payload.profile_id:
         raise HTTPException(409, "Откройте анкету заново")
-    sex = profile.data.get("sex") or payload.sex
-    answers = payload.answers.model_dump(exclude={"rhythm", "topics"})
+    details = payload.details.model_dump(mode="json", exclude_none=True) if payload.details else {}
+    for field in ("sex", "age", "height_cm", "activity"):
+        if profile.data.get(field) is not None:
+            details[field] = profile.data[field]
+    sex = details.get("sex") or payload.sex
+    answers = payload.answers.model_dump(mode="json")
     if sex != "female":
         answers["pregnancy"] = answers["breastfeeding"] = "skip"
     elif "skip" in (answers["pregnancy"], answers["breastfeeding"]):
@@ -216,39 +220,96 @@ async def course_review(payload: CourseReviewRequest, request: Request, user: Us
     medical = {key: value for key, value in payload.medical.model_dump().items() if value}
     if answers["restrictions"] != "yes":
         medical.pop("doctor_restrictions", None)
+    return profile, {"answers": answers, "medical": medical, "profile": details, "language": payload.language}
+
+
+def course_model_products(products):
+    return [{"id": row.id, "name": row.name, "description": (row.description or "")[:500]} for row in products]
+
+
+@companion_router.post("/course-review", response_model=CourseReview)
+async def course_review(payload: CourseReviewRequest, request: Request, user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
+    from openai import APIError
+    from src.app.services.rate_limit import enforce_rate_limit
+    from src.integrations.ai import get_professor_client
+
+    profile, questionnaire = await course_questionnaire(db, user, payload)
+    profile_id, user_id = profile.id, user.id
     await enforce_rate_limit(request, scope="mentor_course_review", limit=5, window_seconds=60, key=str(user.id))
+    products = await available_course_products(db)
+    candidates = course_model_products(products)
+    catalog = {row.id: row for row in products}
     await db.commit()
     try:
-        result = CourseReview.model_validate(await get_professor_client().review_course_questionnaire(
-            {"answers": answers, "medical": medical, "language": payload.language}, CourseReview.model_json_schema(),
+        result = CourseSelection.model_validate(await get_professor_client().review_course_questionnaire(
+            {**questionnaire, "catalog": candidates, "feedback": payload.feedback.strip(),
+             "previous_product_ids": [item for item in payload.previous_product_ids if item in catalog]},
+            CourseSelection.model_json_schema(),
         ))
     except (APIError, TimeoutError, ValidationError, ValueError):
         raise HTTPException(503, "ИИ пока не смог обработать анкету") from None
-    # Any health information takes precedence over model ranking. This route
-    # never creates a treatment plan, a prescription or a chat message.
-    if medical or any(answers[field] == "yes" for field in ("restrictions", "pregnancy", "breastfeeding")):
-        return CourseReview(focus="doctor")
-    return result
+    result.catalog_plan.keep_products(set(catalog))
+    ids = result.catalog_plan.product_ids
+    selected = [catalog[item] for item in ids]
+    return CourseReview(
+        focus=result.focus, catalog_plan=result.catalog_plan,
+        products=[CourseProductRead(id=row.id, name=row.name, image_url=row.image_url) for row in selected],
+        selection_token=sign_course_preview("selection", user_id, profile_id, questionnaire=course_digest(questionnaire), products=ids),
+    )
+
+
+@companion_router.post("/course-draft", response_model=CourseDraft)
+async def course_draft(payload: CourseDraftRequest, request: Request, user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
+    from openai import APIError
+    from src.app.services.rate_limit import enforce_rate_limit
+    from src.integrations.ai import get_professor_client
+
+    profile, questionnaire = await course_questionnaire(db, user, payload.questionnaire)
+    profile_id, version, user_id = profile.id, profile.version, user.id
+    selection = read_course_preview(payload.selection_token, "selection", user_id, profile_id)
+    if selection["questionnaire"] != course_digest(questionnaire):
+        raise HTTPException(409, "Анкета изменилась. Получите новую подборку.")
+    product_ids = set(payload.product_ids)
+    if not product_ids.issubset(selection["products"]) or bool(product_ids) != bool(selection["products"]):
+        raise HTTPException(422, "Подтвердите товары из подборки.")
+    products = await available_course_products(db, ids=payload.product_ids)
+    if len(products) != len(product_ids):
+        raise HTTPException(409, "Наличие товаров изменилось. Получите новую подборку.")
+    candidates = course_model_products(products)
+    await enforce_rate_limit(request, scope="mentor_course_draft", limit=5, window_seconds=60, key=str(user_id))
+    await db.commit()
+    try:
+        result = CourseDraftContent.model_validate(await get_professor_client().draft_mentor_course(
+            {**questionnaire, "selected_products": candidates, "feedback": payload.feedback.strip(),
+             "previous": payload.previous.model_dump(mode="json") if payload.previous else None},
+            CourseDraftContent.model_json_schema(),
+        ))
+        if set(result.catalog_plan.product_ids) != product_ids:
+            raise ValueError("Draft does not match the confirmed products")
+    except (APIError, TimeoutError, ValidationError, ValueError):
+        raise HTTPException(503, "ИИ пока не смог подготовить курс. Попробуйте ещё раз.") from None
+    digest = course_plan_digest(
+        payload.questionnaire.answers.model_copy(update=questionnaire["answers"]),
+        result.focus, result.catalog_plan, result.tracking_plan,
+    )
+    return CourseDraft(**result.model_dump(), preview_token=sign_course_preview(
+        "course", user_id, profile_id, version=version, plan=digest,
+    ))
 
 
 @companion_router.get("/course-catalog")
-async def course_catalog(user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
-    from sqlalchemy import select
-    from sqlalchemy.orm import selectinload
-    from src.app.services.stock_visibility import get_stock_visibility_policy
-    from src.database.models import Product
-
-    if not config.MENTOR_COURSE_NOTEBOOK_SKUS:
-        return {"products": []}
-    stock = await get_stock_visibility_policy(db)
-    products = (await db.scalars(select(Product).options(selectinload(Product.variants)).where(
-        Product.sku.in_(config.MENTOR_COURSE_NOTEBOOK_SKUS),
-        Product.archived.is_(False), Product.is_visible_in_app.is_(True), Product.in_stock.is_(True),
-    ).order_by(Product.priority.desc(), Product.id))).all()
-    available = [product for product in products if any(
-        not variant.archived and stock.visible_stock(variant.stock, product) > 0 for variant in product.variants
-    )][:2]
-    return {"products": [{"id": row.id, "name": row.name, "image_url": row.image_url} for row in available]}
+async def course_catalog(for_program: bool = False, user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
+    if for_program:
+        profile = await service.profile_for(db, user.id)
+        if not profile or not profile.enabled or not profile.course_program:
+            return {"products": []}
+        program = CourseProgram.model_validate(profile.course_program)
+        if program.catalog_plan is None:
+            return {"products": []}
+        products = await available_course_products(db, ids=program.catalog_plan.product_ids)
+    else:
+        products = (await available_course_products(db))[:2]
+    return {"products": [{"id": row.id, "name": row.name, "image_url": row.image_url} for row in products]}
 
 
 async def _message(request, text, client_request_id, attachments, dialogue_protocol, user, db, *, meal_estimate=False, nutrition_help=None, workout_request=None):

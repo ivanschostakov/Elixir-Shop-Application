@@ -8,8 +8,6 @@ const data = loadTs("screens/chat/mentor-course-data.ts", { "./companion-timezon
 test("free-form course goals stay intact and health answers retain skipped as a distinct value", () => {
     const answers = { ...data.blankCourseAnswers(), goal: "Хочу спокойнее проводить вечера", topics: ["wellbeing"] }
     assert.equal(answers.pregnancy, "skip")
-    assert.equal(data.needsCourseConsultation(answers), false)
-    assert.equal(data.needsCourseConsultation({ ...answers, breastfeeding: "yes" }), true)
     const start = data.nextCourseWeek({ answers, title: "Спокойные вечера", started_on: null, week_start: null, reminder_time: null, simple: false }, "2026-12-08")
     assert.equal(start.answers.goal, answers.goal)
     assert.equal(start.started_on, "2026-12-08")
@@ -84,14 +82,30 @@ function courseFlow(initialState = {}) {
             slots[i] = { deps, cleanup: callback() }
         },
     }
-    const goals = [], writes = [], entries = [], reads = []
+    const goals = [], drafts = [], writes = [], entries = [], reads = [], catalogReads = [], openedProducts = []
+    const journal = { id: 25, name: "Paper journal", image_url: "" }
+    const bottle = { id: 26, name: "Water bottle", image_url: "" }
+    const catalogPlan = ids => ({ topics: ["wellbeing"], products: ids.map(product_id => ({ product_id, topic: "wellbeing" })) })
     const { MentorCourseScreen } = loadTs("screens/chat/mentor-course.tsx", {
         react, "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
         "react-native": { ...symbols("ActivityIndicator Image TextInput View"), StyleSheet: { create: styles => styles }, Keyboard: { dismiss() {} } },
-        "expo-clipboard": {}, "@/providers/language-provider": { useLanguage: () => ({ language: "ru" }) },
+        "@/providers/language-provider": { useLanguage: () => ({ language: "ru" }) },
         "@/services/api/ai-data-consent": { ensureAiDataConsent: async () => {}, AiConsentDeclinedError: class extends Error {} },
         "@/services/api/companion": {
-            reviewCourseQuestionnaire: async input => { goals.push(input); return { focus: input.answers.restrictions === "yes" ? "doctor" : "wellbeing" } },
+            reviewCourseQuestionnaire: async input => {
+                goals.push(input)
+                const products = input.feedback ? [journal] : [journal, bottle]
+                return { focus: "wellbeing", catalog_plan: catalogPlan(products.map(item => item.id)), products, selection_token: `selection-${goals.length}` }
+            },
+            draftMentorCourse: async input => {
+                drafts.push(input)
+                return { focus: "wellbeing", catalog_plan: catalogPlan(input.product_ids), preview_token: `preview-${drafts.length}`,
+                    tracking_plan: { first_checkin: "record_baseline", weekly_review: input.feedback ? "review_routine" : "compare_checkins" } }
+            },
+            getCourseCatalog: async forProgram => {
+                catalogReads.push(forProgram)
+                return { products: [{ id: 25, name: "Paper journal", image_url: "" }] }
+            },
             getCompanionHealthNotes: async () => ({ notes: {}, profile_id: 1, version: 1 }),
             getCompanionEntries: async () => ({ entries: [...entries] }),
             getCompanionEvents: async (...range) => { reads.push(range); return { events: [] } },
@@ -103,7 +117,7 @@ function courseFlow(initialState = {}) {
         "./mentor-course-diary": symbols("CourseCalendar CourseCheckinForm CourseCheckinSaved CourseDayEvent CourseHistory CourseWeekStrip"),
         "./mentor-course-survey": symbols("CourseProgramDetails CourseSurvey"),
         "./mentor-health-notes": symbols("CourseMedicalStep"),
-        "./mentor-course-ui": { ...symbols("CourseButton CourseCard CourseFrame CourseIconButton CourseModeControl CourseRow CourseSparkle CourseSurface CourseText"), useCourseColors: () => ({}), courseLayout: {} },
+        "./mentor-course-ui": { ...symbols("CourseButton CourseCard CourseField CourseFrame CourseIconButton CourseModeControl CourseRow CourseSparkle CourseSurface CourseText"), useCourseColors: () => ({}), courseLayout: {} },
         "./mentor-reminder-time": symbols("MentorReminderTime"), "./mentor-question-icon": symbols("MentorQuestionIcon"),
     })
     const controller = { clock: "America/Chicago|360|2026-12-08", state: {
@@ -120,7 +134,8 @@ function courseFlow(initialState = {}) {
     let closeCount = 0
     const findMaybe = (type, label) => {
         cursor = 0
-        const { type: Navigator, props } = MentorCourseScreen({ controller, active: true, onClose() { closeCount++ }, onChat() {} }).props.children
+        const { type: Navigator, props } = MentorCourseScreen({ controller, active: true, onClose() { closeCount++ }, onChat() {},
+            onProduct(id) { openedProducts.push(id) } }).props.children
         const node = collect(Navigator(props)).find(item => item.type === type && (label === undefined || item.props.label === label))
         return node?.props
     }
@@ -131,11 +146,11 @@ function courseFlow(initialState = {}) {
     }
     const press = label => find("CourseButton", label).onPress()
     const flush = () => new Promise(resolve => setImmediate(resolve))
-    return { find, findMaybe, press, flush, goals, writes, reads, controller, closeCount: () => closeCount }
+    return { find, findMaybe, press, flush, goals, drafts, writes, reads, catalogReads, openedProducts, controller, closeCount: () => closeCount }
 }
 
-test("course flow submits its questionnaire once and saves a dated check-in", async () => {
-    const { find, press, flush, goals, writes } = courseFlow()
+test("users can revise product and course drafts, then confirm and check in on the saved course", async () => {
+    const { find, press, flush, goals, drafts, writes, catalogReads, openedProducts } = courseFlow()
     const survey = find("CourseSurvey")
     assert.equal(survey.page, "goal")
     assert.deepEqual(goals, [])
@@ -151,20 +166,54 @@ test("course flow submits its questionnaire once and saves a dated check-in", as
     await flush()
     assert.equal(goals.length, 1)
     assert.equal(goals[0].answers.goal, "Хочу спокойнее проводить вечера")
+    assert.equal(find("CourseFrame").page, "recommendations")
+    assert.equal(find("CourseButton", "Подтвердить выбор").disabled, true)
+    assert.deepEqual(writes, [])
+    assert.deepEqual(drafts, [])
+    find("CourseField", "Что изменить?").onChangeText("Только бумажный дневник")
+    press("Отправить комментарий")
+    await flush()
+    assert.equal(goals[1].feedback, "Только бумажный дневник")
+    assert.deepEqual(goals[1].previous_product_ids, [25, 26])
+    press("Открыть карточку")
+    assert.deepEqual(openedProducts, [25])
+    press("Выбрать товар")
+    press("Подтвердить выбор")
+    await flush()
+    assert.equal(find("CourseFrame").page, "draft")
+    assert.deepEqual(drafts[0].product_ids, [25])
+    assert.equal(drafts[0].selection_token, "selection-2")
+    assert.deepEqual(writes, [])
+    find("CourseField", "Что изменить?").onChangeText("Хочу оценить регулярность")
+    press("Отправить комментарий")
+    await flush()
+    assert.deepEqual(drafts[1].product_ids, [25])
+    assert.equal(drafts[1].feedback, "Хочу оценить регулярность")
+    assert.equal(drafts[1].previous.tracking_plan.weekly_review, "compare_checkins")
+    assert.equal(find("CourseProgramDetails").program.tracking_plan.weekly_review, "review_routine")
+    assert.deepEqual(writes, [])
+    press("Подтвердить курс")
+    await flush()
+    assert.equal(writes.length, 1)
+    assert.equal(writes[0].action_token, "preview-2")
     assert.deepEqual(writes[0].course_profile, {})
     assert.equal(writes[0].course_program.answers.rhythm, "none")
     assert.equal(writes[0].course_program.reminder_time, null)
     assert.equal(find("CourseProgramDetails").program.review_focus, "wellbeing")
-    press("Посмотреть программу")
-    press("Начать неделю")
+    assert.equal(find("CourseFrame").page, "program")
+    assert.deepEqual(writes[0].course_program.catalog_plan, { topics: ["wellbeing"], products: [{ product_id: 25, topic: "wellbeing" }] })
+    assert.equal(writes[0].course_program.started_on, "2026-12-08")
+    assert.equal(writes[0].course_program.tracking_plan.weekly_review, "review_routine")
+    await flush()
+    assert.deepEqual(catalogReads, [true])
+    press("Открыть курс")
     await flush()
     find("CourseWeekStrip")
     await flush()
-    assert.equal(writes[1].course_program.started_on, "2026-12-08")
     press("Отметить самочувствие")
     find("CourseCheckinForm").save({ kind: "wellbeing", occurred_at: "2026-12-08T20:00:00Z", wellbeing: 5, course_checkin: {} })
     await flush()
-    assert.equal(writes[2].entry.wellbeing, 5)
+    assert.equal(writes[1].entry.wellbeing, 5)
     assert.equal(find("CourseCheckinSaved").entry.id, 1)
 })
 
@@ -184,10 +233,11 @@ test("a missing sex is collected before health questions and all female answers 
     updated.change({ ...updated.answers, breastfeeding: "no" })
     flow.press("Продолжить к подбору")
     await flow.flush()
-    assert.deepEqual(flow.writes[0].course_profile, { sex: "female" })
+    assert.deepEqual(flow.goals[0].details, { sex: "female" })
+    assert.deepEqual(flow.writes, [])
 })
 
-test("doctor restrictions require a description and one tap sends the scope-limited answers and saves the survey", async () => {
+test("health notes reach the questionnaire review and are saved separately on course confirmation", async () => {
     const flow = courseFlow({ health_notes_available: true })
     const first = flow.find("CourseSurvey")
     first.change({ ...first.answers, goal: "Больше энергии" })
@@ -210,10 +260,19 @@ test("doctor restrictions require a description and one tap sends the scope-limi
     assert.equal(flow.goals[0].answers.goal, "Больше энергии")
     assert.equal(flow.goals[0].medical.doctor_restrictions, "Тестовое ограничение")
     assert.equal(flow.goals[0].medical.allergies, "test only")
+    assert.equal(flow.find("CourseFrame").page, "recommendations")
+    assert.deepEqual(flow.writes, [])
+    assert.deepEqual(flow.catalogReads, [])
+    flow.press("Выбрать товар")
+    flow.press("Подтвердить выбор")
+    await flow.flush()
+    flow.press("Подтвердить курс")
+    await flow.flush()
     assert.equal(flow.writes.length, 1)
     assert.equal(flow.writes[0].kind, "course_program")
     assert.deepEqual(flow.writes[0].health_notes, { allergies: "test only", doctor_restrictions: "Тестовое ограничение" })
     assert.ok(!Object.hasOwn(flow.writes[0].course_program.answers, "allergies"))
+    assert.equal(flow.find("CourseFrame").page, "program")
 })
 
 test("an old appointment does not bypass the questionnaire or appear before it is saved", async () => {

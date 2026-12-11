@@ -175,6 +175,11 @@ class MeasurementData(StrictModel):
         return self
 
 
+CourseTopic = Literal["wellbeing", "sleep", "habits"]
+CourseFocus = Literal["goal", "wellbeing"]
+MAX_COURSE_PRODUCTS = 6
+
+
 class CourseAnswers(StrictModel):
     goal: str = Field(min_length=1, max_length=500)
     obstacle: str = Field(default="", max_length=500)
@@ -182,7 +187,7 @@ class CourseAnswers(StrictModel):
     breastfeeding: Literal["yes", "no", "skip"] = "skip"
     restrictions: Literal["yes", "no", "skip"] = "skip"
     rhythm: Literal["morning", "evening", "none"] = "none"
-    topics: list[Literal["wellbeing", "sleep", "habits"]] = Field(min_length=1, max_length=3)
+    topics: list[CourseTopic] = Field(min_length=1, max_length=3)
 
     @model_validator(mode="after")
     def clean(self):
@@ -204,6 +209,38 @@ class CourseGoalSummary(StrictModel):
         return " ".join(words)
 
 
+class CourseCatalogItem(StrictModel):
+    product_id: int = Field(gt=0)
+    topic: CourseTopic
+
+
+class CourseCatalogPlan(StrictModel):
+    topics: list[CourseTopic] = Field(min_length=1, max_length=3)
+    products: list[CourseCatalogItem] = Field(max_length=MAX_COURSE_PRODUCTS)
+
+    @model_validator(mode="after")
+    def normalize_selection(self):
+        self.topics = list(dict.fromkeys(self.topics))
+        products = {}
+        for item in self.products:
+            if item.topic in self.topics:
+                products.setdefault(item.product_id, item)
+        self.products = list(products.values())
+        return self
+
+    @property
+    def product_ids(self) -> list[int]:
+        return [item.product_id for item in self.products]
+
+    def keep_products(self, available_ids: set[int]) -> None:
+        self.products = [item for item in self.products if item.product_id in available_ids]
+
+
+class CourseTrackingPlan(StrictModel):
+    first_checkin: Literal["record_baseline", "set_week_goal"]
+    weekly_review: Literal["compare_checkins", "review_obstacles", "review_routine"]
+
+
 class CourseProgram(StrictModel):
     answers: CourseAnswers
     title: str
@@ -212,6 +249,8 @@ class CourseProgram(StrictModel):
     reminder_time: time | None = None
     simple: bool = False
     review_focus: Literal["goal", "wellbeing", "doctor"] | None = None
+    catalog_plan: CourseCatalogPlan | None = None
+    tracking_plan: CourseTrackingPlan | None = None
     _title = field_validator("title")(CourseGoalSummary.two_words.__func__)
 
     @model_validator(mode="after")
@@ -517,6 +556,9 @@ class CourseReviewRequest(StrictModel):
     sex: Literal["male", "female"] | None = None
     answers: CourseAnswers
     medical: CourseHealthNotes
+    details: CourseProfileDetails | None = None
+    feedback: str = Field(default="", max_length=1500)
+    previous_product_ids: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list, max_length=MAX_COURSE_PRODUCTS)
 
     @model_validator(mode="after")
     def complete_health_answers(self):
@@ -527,8 +569,43 @@ class CourseReviewRequest(StrictModel):
         return self
 
 
-class CourseReview(StrictModel):
-    focus: Literal["goal", "wellbeing", "doctor"]
+class CourseSelection(StrictModel):
+    focus: CourseFocus
+    catalog_plan: CourseCatalogPlan
+
+
+class CourseProductRead(StrictModel):
+    id: int
+    name: str
+    image_url: str
+
+
+class CourseReview(CourseSelection):
+    products: list[CourseProductRead]
+    selection_token: str
+
+
+class CourseDraftContent(CourseSelection):
+    tracking_plan: CourseTrackingPlan
+
+
+class CourseDraftRequest(StrictModel):
+    questionnaire: CourseReviewRequest
+    selection_token: str = Field(min_length=1, max_length=2000)
+    product_ids: list[Annotated[int, Field(gt=0)]] = Field(max_length=MAX_COURSE_PRODUCTS)
+    feedback: str = Field(default="", max_length=1500)
+    previous: CourseDraftContent | None = None
+
+    @field_validator("product_ids")
+    @classmethod
+    def unique_products(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError("Товар можно выбрать только один раз")
+        return value
+
+
+class CourseDraft(CourseDraftContent):
+    preview_token: str
 
 
 class Action(StrictModel):

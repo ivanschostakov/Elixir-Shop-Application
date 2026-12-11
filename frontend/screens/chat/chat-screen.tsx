@@ -186,7 +186,7 @@ function ChatScreenContent({ mentor }: { mentor?: EmbeddedMentor } = {}) {
     const ownCompanion = useCompanion(aiAllowed && mentorAvailable)
     const companion = mentor?.controller ?? ownCompanion
     const [mentorOpen, setMentorOpen] = useState(false)
-    const mentorExitToShop = useRef(false)
+    const mentorDestination = useRef<"home" | number | null>(null)
     const [mentorVisited, setMentorVisited] = useState(false)
     const [mentorInitialTab, setMentorInitialTab] = useState<MentorTab>("nutrition")
     const resolveMentorChat = async () => mentorChat ? companion.resolveEnabled() : false
@@ -216,7 +216,7 @@ function ChatScreenContent({ mentor }: { mentor?: EmbeddedMentor } = {}) {
         if (mentorChat && screenActive && aiContentReady && composerDockHeight > 0) settleFollowingConversation()
     }, [mentorChat, screenActive, aiContentReady, composerDockHeight, settleFollowingConversation])
     const showConversation = useCallback(() => { followLatest() }, [followLatest])
-    const openMentor = useCallback(() => { mentorExitToShop.current = false; Keyboard.dismiss(); setMentorInitialTab("nutrition"); setMentorVisited(true); setMentorOpen(true) }, [])
+    const openMentor = useCallback(() => { mentorDestination.current = null; Keyboard.dismiss(); setMentorInitialTab("nutrition"); setMentorVisited(true); setMentorOpen(true) }, [])
     const voiceStatusVisible = voiceRecording || voiceTranscribing
     const messageMediaWidth = Math.min(screenWidth * 0.68, MESSAGE_IMAGE_MAX_WIDTH)
     const messageTextWidth = Math.max(180, Math.min(screenWidth * 0.74, 330))
@@ -723,12 +723,13 @@ function ChatScreenContent({ mentor }: { mentor?: EmbeddedMentor } = {}) {
         setMentorOpen(false)
     }
     const finishMentorDismiss = () => {
-        if (!mentorExitToShop.current) return
-        mentorExitToShop.current = false
-        router.replace(ROUTES.home)
+        const destination = mentorDestination.current
+        mentorDestination.current = null
+        if (destination === "home") router.replace(ROUTES.home)
+        else if (destination !== null) router.push(getProductRoute(destination))
     }
-    const exitMentorToShop = () => {
-        mentorExitToShop.current = true
+    const leaveMentorFor = (destination: "home" | number) => {
+        mentorDestination.current = destination
         closeMentor()
         if (Platform.OS !== "ios") requestAnimationFrame(finishMentorDismiss)
     }
@@ -1037,7 +1038,9 @@ function ChatScreenContent({ mentor }: { mentor?: EmbeddedMentor } = {}) {
             </ChatModeTransition>
             {overlaysChatChrome ? <ChatEdgeBlur dark={isDark} topEdge style={[chatScreenStyles.dialogTopBlur, { height: headerHeight + 10 }]} /> : null}
             </ChatKeyboardLayout>
-            {mentorAvailable && mentorVisited ? <MentorSetup controller={companion} visible={mentorOpen} onClose={closeMentor} onExitToShop={exitMentorToShop} onDismiss={finishMentorDismiss} initialTab={mentorInitialTab} renderChat={props => <MentorChatScreen {...props} controller={companion} />} /> : null}
+            {mentorAvailable && mentorVisited ? <MentorSetup controller={companion} visible={mentorOpen} onClose={closeMentor}
+                onExitToShop={() => leaveMentorFor("home")} onProduct={leaveMentorFor} onDismiss={finishMentorDismiss}
+                initialTab={mentorInitialTab} renderChat={props => <MentorChatScreen {...props} controller={companion} />} /> : null}
         </View>
     )
 }

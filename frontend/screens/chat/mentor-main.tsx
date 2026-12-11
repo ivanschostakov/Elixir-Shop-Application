@@ -20,8 +20,9 @@ type Controller = ReturnType<typeof useCompanion>
 export type MentorChatRenderer = (props: { active: boolean; onBack: () => void; question?: MentorQuestion | null; onQuestionHandled?: (id: string) => void }) => ReactNode
 const unchanged = async () => {}
 
-export function MentorMainScreen({ controller: c, onClose, renderChat, onContinue, visible = true, initialTab = "nutrition", courseBack }: {
-    controller: Controller; onClose: () => void; renderChat: MentorChatRenderer; onContinue: () => void; visible?: boolean; initialTab?: MentorTab; courseBack?: RefObject<(() => void) | null>
+export function MentorMainScreen({ controller: c, onClose, renderChat, onContinue, visible = true, initialTab = "nutrition", courseBack, onProduct }: {
+    controller: Controller; onClose: () => void; renderChat: MentorChatRenderer; onContinue: () => void; visible?: boolean; initialTab?: MentorTab;
+    courseBack?: RefObject<(() => void) | null>; onProduct?: (id: number) => void
 }) {
     useLanguage()
     const colors = useMentorPalette()
@@ -89,7 +90,7 @@ export function MentorMainScreen({ controller: c, onClose, renderChat, onContinu
         if (page === "chat") return chatVisited ? <View style={styles.fill}>{renderChat({ active: visible && tab === "chat" && chatInteractive && !settingsOpen, onBack: backToMenu, question: c.mentorQuestion, onQuestionHandled: c.questionHandled })}</View> : null
         if (page === "workouts") return <View style={[styles.fill, { paddingTop: top, paddingBottom: footerHeight }]}><MentorTrainingScreen controller={c} active={visible && tab === "workouts" && !settingsOpen} onClose={onClose} onSettings={openSettings} /></View>
         if (page === "wellbeing") return <View style={[styles.fill, { paddingTop: top, paddingBottom: footerHeight }]}><MentorWellbeingScreen controller={c} active={visible && tab === "wellbeing" && !settingsOpen} onClose={onClose} onSettings={openSettings} /></View>
-        if (page === "course") return <View style={[styles.fill, { paddingTop: top, paddingBottom: footerHeight }]}><MentorCourseScreen controller={c} active={visible && tab === "course" && !settingsOpen} onClose={onClose} backRequest={courseBack}
+        if (page === "course") return <View style={[styles.fill, { paddingTop: top, paddingBottom: footerHeight }]}><MentorCourseScreen controller={c} active={visible && tab === "course" && !settingsOpen} onClose={onClose} backRequest={courseBack} onProduct={onProduct}
             onChat={text => { chatReturn.current = "course"; select("chat"); if (text) c.askMentor(text) }} /></View>
         if (page === "settings") return <View style={[styles.fill, { paddingTop: top, paddingBottom: footerHeight }]}>
             <MentorHomeHeader title={mt("Настройки")} onBack={closeSettings} />

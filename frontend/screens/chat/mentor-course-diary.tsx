@@ -6,7 +6,7 @@ import type { CompanionEntry, CompanionEvent, CourseProgram, EntryData } from "@
 import { mentorText as mt, mentorNumber } from "@/i18n/mentor-translations"
 import { AppCalendar } from "@/components/platform/app-calendar"
 import { companionCalendarDay, formatCompanionDate, localEntryTimestamp, shiftCalendarDay } from "./companion-timezones"
-import { courseDayLabel, courseMoodLabel, courseMoods, courseRangeLabel, courseTopics, courseWeek, courseWeekdays } from "./mentor-course-data"
+import { courseDayLabel, courseMoodLabel, courseMoods, courseProgramTopics, courseRangeLabel, courseTopics, courseWeek, courseWeekdays } from "./mentor-course-data"
 import { CourseButton, CourseCard, CourseField, CourseIconButton, CourseRow, CourseText, courseLayout, useCourseColors } from "./mentor-course-ui"
 import { mentorUnitLabel } from "./mentor-data"
 
@@ -55,7 +55,7 @@ export function CourseCheckinForm({ today, day, program, entry, busy, save }: {
     const [sleep, setSleep] = useState(entry?.data.sleep_hours == null ? "" : String(entry.data.sleep_hours))
     const [habit, setHabit] = useState<boolean | null>(entry?.data.course_checkin?.habit_done ?? null)
     const [note, setNote] = useState(entry?.data.note ?? "")
-    const topics = program.simple ? program.answers.topics.slice(0, 1) : program.answers.topics
+    const topics = courseProgramTopics(program)
     const hours = Number(sleep.trim().replace(",", "."))
     const validSleep = !sleep.trim() || Number.isFinite(hours) && hours >= 0 && hours <= 24
     const hasValue = topics.includes("wellbeing") && mood !== null || topics.includes("sleep") && !!sleep.trim() || topics.includes("habits") && habit !== null || !!note.trim()
@@ -115,9 +115,9 @@ export function CourseDayEvent({ event, clock, onMark, onSkip, busy }: { event: 
 }
 
 export function CourseCheckinSaved({ entry, day, program }: { entry: CompanionEntry; day: string; program: CourseProgram }) {
-    const rhythm = program.simple ? program.answers.topics.slice(0, 1) : program.answers.topics
+    const topics = courseProgramTopics(program)
     return <CourseCard tone="success"><CourseText type="accent">{mt("Отметка сохранена")}</CourseText><CourseText type="muted">
-        {(rhythm.includes("wellbeing") && entry.data.wellbeing ? courseMoodLabel(entry.data.wellbeing) : rhythm.map(topic => mt(courseTopics[topic])).join(" · ")) + " · " + courseDayLabel(day)}
+        {(topics.includes("wellbeing") && entry.data.wellbeing ? courseMoodLabel(entry.data.wellbeing) : topics.map(topic => mt(courseTopics[topic])).join(" · ")) + " · " + courseDayLabel(day)}
     </CourseText></CourseCard>
 }
 

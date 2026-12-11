@@ -14,9 +14,11 @@ from src.database.models import AIChat, AIMessage, Attachment, CustomerConsent, 
 from src.database.models.ai.companion import AICompanionDialogue, AICompanionEntry, AICompanionEvent, AICompanionOperation, AICompanionPlan, AICompanionProfile, AICompanionReminder, AIProviderResource
 from src.app.services.ai.data_consent import AI_DATA_CONSENT_VERSION, MENTOR_AI_CONSENT_PURPOSE, AIDataConsentPayload, get_ai_data_consent, persist_ai_data_consent
 from . import health_notes
+from .course_catalog import available_course_products
+from .course_preview import course_plan_digest, read_course_preview
 from .domain import calculate_nutrition, convert_amount, package_count, parse_package, schedule_events
 from .nutrition import calculate_onboarding_nutrition
-from .schemas import Action, EntryData, Nutrition, PlanData, ProfileData, Proposal, Settings
+from .schemas import Action, CourseCatalogPlan, CourseTrackingPlan, EntryData, Nutrition, PlanData, ProfileData, Proposal, Settings
 from .timezones import normalize_timezone, timezone_info
 
 MENTOR_AI_CONSENT_VERSION = "mentor-ai-v1"
@@ -404,8 +406,10 @@ def action_fingerprint(action):
         exclude["settings"] = {key: True for key in ("mobile", "notifications_paused") if key not in action.settings.model_fields_set}
     if action.workout_plan and not action.workout_plan.moves:
         exclude["workout_plan"] = {"moves": True}
-    if action.course_program and action.course_program.review_focus is None:
-        exclude["course_program"] = {"review_focus": True}
+    if action.course_program:
+        exclude["course_program"] = {
+            field: True for field in ("review_focus", "catalog_plan", "tracking_plan") if getattr(action.course_program, field) is None
+        }
     if action.health_notes and "doctor_restrictions" not in action.health_notes.model_fields_set:
         exclude["health_notes"] = {"doctor_restrictions": True}
     if action.profile and action.profile.workout_plan and not action.profile.workout_plan.moves:
@@ -601,7 +605,8 @@ async def apply_payload(db, user_id, profile, action, source_message_id=None):
             answers = program.answers
             if answers.restrictions == "skip" or (sex == "female" and "skip" in (answers.pregnancy, answers.breastfeeding)):
                 raise HTTPException(422, "Ответьте на все вопросы о здоровье")
-            if answers.restrictions == "yes" and not (action.health_notes and action.health_notes.doctor_restrictions):
+            # A signed draft was already validated against the questionnaire, even if private notes storage is disabled.
+            if answers.restrictions == "yes" and not action.action_token and not (action.health_notes and action.health_notes.doctor_restrictions):
                 raise HTTPException(422, "Опишите ограничения врача")
             if sex != "female":
                 program = program.model_copy(update={"answers": answers.model_copy(update={"pregnancy": "skip", "breastfeeding": "skip"})})
@@ -612,6 +617,30 @@ async def apply_payload(db, user_id, profile, action, source_message_id=None):
             if details is not None and details.weight_kg is not None and await latest_weight(db, user_id) is None:
                 entry = EntryData(kind="weight", occurred_at=now_utc(), weight_kg=details.weight_kg)
                 db.add(AICompanionEntry(user_id=user_id, kind="weight", occurred_at=entry.occurred_at, data=entry.model_dump(mode="json"), source="manual"))
+        previous = getattr(profile, "course_program", None) or {}
+        same_answers = previous.get("answers") == program.answers.model_dump(mode="json")
+        if "catalog_plan" not in program.model_fields_set and previous.get("catalog_plan") and same_answers:
+            program.catalog_plan = CourseCatalogPlan.model_validate(previous["catalog_plan"])
+        catalog_data = program.catalog_plan.model_dump(mode="json") if program.catalog_plan else None
+        same_selection = same_answers and catalog_data == previous.get("catalog_plan")
+        if same_selection and previous.get("tracking_plan") and "tracking_plan" not in program.model_fields_set:
+            program.tracking_plan = CourseTrackingPlan.model_validate(previous["tracking_plan"])
+            if "review_focus" not in program.model_fields_set:
+                program.review_focus = previous.get("review_focus")
+        tracking_data = program.tracking_plan.model_dump(mode="json") if program.tracking_plan else None
+        same_draft = same_selection and tracking_data == previous.get("tracking_plan") and program.review_focus == previous.get("review_focus")
+        if action.action_token or (program.tracking_plan is not None and not same_draft):
+            await require_mentor_ai_consent(db, user_id)
+            preview = read_course_preview(action.action_token or "", "course", user_id, profile.id)
+            if (program.catalog_plan is None or program.tracking_plan is None or preview["version"] != profile.version
+                    or preview["plan"] != course_plan_digest(program.answers, program.review_focus, program.catalog_plan, program.tracking_plan)):
+                raise HTTPException(409, "Черновик курса изменился. Получите новый черновик.")
+            products = await available_course_products(db, ids=program.catalog_plan.product_ids)
+            if len(products) != len(program.catalog_plan.product_ids):
+                raise HTTPException(409, "Наличие товаров изменилось. Получите новую подборку.")
+        elif program.catalog_plan is not None and catalog_data != previous.get("catalog_plan"):
+            products = await available_course_products(db, ids=program.catalog_plan.product_ids)
+            program.catalog_plan.keep_products({product.id for product in products})
         profile.course_program = program.model_dump(mode="json")
     elif action.kind == "plan":
         if action.plan is None:

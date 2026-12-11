@@ -6,9 +6,10 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from src.app.modules.users.me.companion import course_review, service
+from src.app.modules.users.me import companion
+from src.app.modules.users.me.companion import course_draft, course_review, service
 from src.app.services import rate_limit
-from src.app.services.ai.companion.schemas import Action, CourseReviewRequest
+from src.app.services.ai.companion.schemas import Action, CourseDraftRequest, CourseReviewRequest
 from src.integrations import ai
 
 
@@ -36,7 +37,9 @@ def test_course_requires_doctor_note_before_review_and_before_save(note):
 
 
 def test_course_review_needs_recorded_consent_and_sends_only_questionnaire(monkeypatch):
-    model = SimpleNamespace(review_course_questionnaire=AsyncMock(return_value={"focus": "wellbeing"}))
+    model = SimpleNamespace(review_course_questionnaire=AsyncMock(return_value={
+        "focus": "wellbeing", "catalog_plan": {"topics": ["wellbeing"], "products": [{"product_id": 23, "topic": "wellbeing"}]},
+    }))
     monkeypatch.setattr(ai, "get_professor_client", lambda: model)
     require = AsyncMock(side_effect=HTTPException(403, "Consent required"))
     monkeypatch.setattr(service, "require_mentor_ai_consent", require)
@@ -44,6 +47,9 @@ def test_course_review_needs_recorded_consent_and_sends_only_questionnaire(monke
         id=9, enabled=True, data={"sex": "male", "preferences": "not part of questionnaire"},
     )))
     monkeypatch.setattr(rate_limit, "enforce_rate_limit", AsyncMock())
+    monkeypatch.setattr(companion, "available_course_products", AsyncMock(return_value=[
+        SimpleNamespace(id=23, name="Paper journal", image_url="", description=None),
+    ]))
 
     async def run():
         db = SimpleNamespace(commit=AsyncMock())
@@ -55,6 +61,58 @@ def test_course_review_needs_recorded_consent_and_sends_only_questionnaire(monke
         sent = model.review_course_questionnaire.call_args.args[0]
         assert sent["medical"] == {"doctor_restrictions": "Discuss with doctor"}
         assert sent["answers"]["pregnancy"] == "skip"
+        assert sent["catalog"] == [{"id": 23, "name": "Paper journal", "description": ""}]
         assert "not part of questionnaire" not in str(sent)
-        assert result.focus == "doctor"
+        assert result.focus == "wellbeing"
+        assert [product.id for product in result.products] == [23]
+        assert result.selection_token
+    asyncio.run(run())
+
+
+def test_course_draft_and_revision_use_only_confirmed_products(monkeypatch):
+    products = {item: SimpleNamespace(id=item, name=f"Product {item}", image_url="", description=None) for item in (23, 24)}
+    tracking = {"first_checkin": "record_baseline", "weekly_review": "review_routine"}
+    catalog = {"topics": ["wellbeing"], "products": [{"product_id": 24, "topic": "wellbeing"}]}
+    model = SimpleNamespace(
+        review_course_questionnaire=AsyncMock(return_value={
+            "focus": "wellbeing", "catalog_plan": {**catalog, "products": [
+                *catalog["products"], {"product_id": 23, "topic": "wellbeing"},
+            ]},
+        }),
+        draft_mentor_course=AsyncMock(return_value={"focus": "wellbeing", "catalog_plan": catalog, "tracking_plan": tracking}),
+    )
+    monkeypatch.setattr(ai, "get_professor_client", lambda: model)
+    monkeypatch.setattr(service, "require_mentor_ai_consent", AsyncMock())
+    monkeypatch.setattr(service, "profile_for", AsyncMock(return_value=SimpleNamespace(id=9, version=1, enabled=True, data={"sex": "male"})))
+    monkeypatch.setattr(rate_limit, "enforce_rate_limit", AsyncMock())
+
+    async def available(_db, *, ids=None):
+        return [products[item] for item in (products if ids is None else ids) if item in products]
+
+    monkeypatch.setattr(companion, "available_course_products", available)
+
+    async def run():
+        db, user, request = SimpleNamespace(commit=AsyncMock()), SimpleNamespace(id=1), SimpleNamespace()
+        survey = questionnaire()
+        review = await course_review(survey, request, user, db)
+        arguments = {"questionnaire": survey, "selection_token": review.selection_token}
+        with pytest.raises(HTTPException) as error:
+            await course_draft(CourseDraftRequest(**arguments, product_ids=[99]), request, user, db)
+        assert error.value.status_code == 422
+        model.draft_mentor_course.assert_not_awaited()
+
+        draft = await course_draft(CourseDraftRequest(**arguments, product_ids=[24]), request, user, db)
+        assert draft.catalog_plan.product_ids == [24]
+        revised = await course_draft(CourseDraftRequest(
+            **arguments, product_ids=[24], feedback="Change the weekly review", previous=draft.model_dump(exclude={"preview_token"}),
+        ), request, user, db)
+        assert revised.preview_token
+        sent = model.draft_mentor_course.call_args.args[0]
+        assert [item["id"] for item in sent["selected_products"]] == [24]
+        assert sent["feedback"] == "Change the weekly review"
+        assert sent["previous"]["tracking_plan"] == tracking
+        del products[24]
+        with pytest.raises(HTTPException, match="Наличие товаров изменилось"):
+            await course_draft(CourseDraftRequest(**arguments, product_ids=[24]), request, user, db)
+        assert model.draft_mentor_course.await_count == 2
     asyncio.run(run())

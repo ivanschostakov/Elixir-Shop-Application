@@ -19,7 +19,10 @@ import { getErrorMessage } from "@/utils/errors"
 
 type Controller = ReturnType<typeof useCompanion>
 
-export function MentorSetup({ controller: c, onClose, renderChat, visible = true, onDismiss, initialTab, onExitToShop }: { controller: Controller; onClose: () => void; renderChat: MentorChatRenderer; visible?: boolean; onDismiss?: () => void; initialTab?: MentorTab; onExitToShop?: () => void }) {
+export function MentorSetup({ controller: c, onClose, renderChat, visible = true, onDismiss, initialTab, onExitToShop, onProduct }: {
+    controller: Controller; onClose: () => void; renderChat: MentorChatRenderer; visible?: boolean; onDismiss?: () => void;
+    initialTab?: MentorTab; onExitToShop?: () => void; onProduct?: (id: number) => void
+}) {
     useLanguage()
     const colors = useMentorPalette()
     const consentAllowed = useMentorEntryConsent(visible, c.adoptState, onClose)
@@ -111,7 +114,7 @@ export function MentorSetup({ controller: c, onClose, renderChat, visible = true
     const stage = readyContent()
 
     function readyContent() {
-        if (view === "home") return <MentorMainScreen controller={{ ...c, state: currentState }} onClose={exitToShop} onContinue={openOptional} renderChat={renderChat} initialTab={initialTab} visible={visible} courseBack={courseBack} />
+        if (view === "home") return <MentorMainScreen controller={{ ...c, state: currentState }} onClose={exitToShop} onContinue={openOptional} renderChat={renderChat} initialTab={initialTab} visible={visible} courseBack={courseBack} onProduct={onProduct} />
         if (view === "nutrition") return <MentorNutritionResult state={currentState} onContinue={openOptional} onDecline={() => setView("home")} onBack={() => { submission.current = null; setView("form") }} onClose={close} />
         if (view === "optional") return <MentorOptionalOnboarding value={optional} onChange={changeOptional} step={optionalStep} onBack={() => { if (savingRef.current) return; submission.current = null; setError(""); if (optionalStep) setOptionalStep(optionalStep - 1); else setView("nutrition") }} onClose={close} onNext={saveOptional} saving={saving} editingLocked={saving && pendingOptionalStep.current === optionalStep} error={error} />
         return undefined

@@ -56,20 +56,13 @@ export function courseAnswersForSex(answers: CourseAnswers, sex: ProfileData["se
     return sex === "female" ? answers : { ...answers, pregnancy: "skip", breastfeeding: "skip" }
 }
 
-export function courseHealthQuestions(answers: CourseAnswers) {
-    const questions = []
-    if (answers.pregnancy === "yes") questions.push(mt("Что важно учесть при беременности или её планировании?"))
-    if (answers.breastfeeding === "yes") questions.push(mt("Что важно учесть при грудном вскармливании?"))
-    if (answers.restrictions === "yes") questions.push(mt("Какие ограничения важно записать в мой план?"))
-    return [...questions, mt("Какие сведения о моём здоровье подготовить?"), mt("О каких изменениях вам сообщать?")]
-}
-
-export function needsCourseConsultation(answers: CourseAnswers) {
-    return healthQuestions.some(([key]) => answers[key] === "yes")
-}
-
 export function courseTitle(rhythm: CourseRhythm) {
     return mt(rhythm === "morning" ? "Утренняя отметка" : rhythm === "evening" ? "Вечерняя отметка" : "Дневная отметка")
+}
+
+export function courseProgramTopics(program: CourseProgram) {
+    const topics = program.catalog_plan?.topics ?? program.answers.topics
+    return program.simple ? topics.slice(0, 1) : topics
 }
 
 export function courseRhythmTime(rhythm: CourseRhythm) {

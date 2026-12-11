@@ -1,7 +1,7 @@
 import { View } from "react-native"
 import { mentorText as mt } from "@/i18n/mentor-translations"
 import type { CourseAnswers, CourseProgram, ProfileData } from "@/services/api/companion"
-import { courseAnswersForSex, courseHealthQuestions, courseTitle, courseTopics, hasCourseHealthAnswers, needsCourseConsultation, visibleCourseHealthQuestions, type CourseProfileDraft, type missingCourseProfile } from "./mentor-course-data"
+import { courseAnswersForSex, courseProgramTopics, courseTitle, courseTopics, hasCourseHealthAnswers, visibleCourseHealthQuestions, type CourseProfileDraft, type missingCourseProfile } from "./mentor-course-data"
 import { CourseButton, CourseCard, CourseField, CourseRow, CourseSparkle, CourseText, courseLayout, useCourseColors } from "./mentor-course-ui"
 
 const profileNumbers = [
@@ -27,7 +27,7 @@ export function CourseSurvey({ page, answers, sex, change, missing, draft, chang
         onChangeText={value => changeDraft({ ...draft, [key]: value })} />
     if (page === "goal") return <>
         <CourseText type="title">{mt("Ваши планы и цели")}</CourseText>
-        <CourseField label={mt("Расскажите о ваших планах и целях")} placeholder={mt("Чего хотите достичь с помощью пептидов?")} value={answers.goal}
+        <CourseField label={mt("Расскажите о ваших планах и целях")} placeholder={mt("Чего хотите достичь?")} value={answers.goal}
             onChangeText={goal => change({ ...answers, goal })} multiline editable={!busy} maxLength={500} />
         <CourseField label={mt("Что ещё важно учесть?")} placeholder={mt("Например: хочу начать постепенно")} value={answers.obstacle}
             onChangeText={obstacle => change({ ...answers, obstacle })} multiline editable={!busy} maxLength={500} />
@@ -69,33 +69,39 @@ export function CourseSurvey({ page, answers, sex, change, missing, draft, chang
 }
 
 export function CourseProgramDetails({ page, program, sex }: {
-    page: "profile" | "program" | "explain" | "consult" | "questions"; program: CourseProgram; sex: ProfileData["sex"]
+    page: "profile" | "program" | "explain"; program: CourseProgram; sex: ProfileData["sex"]
 }) {
     const c = useCourseColors()
     const answers = courseAnswersForSex(program.answers, sex)
-    const topics = (program.simple ? answers.topics.slice(0, 1) : answers.topics).map(topic => mt(courseTopics[topic])).join(" · ")
+    const topics = courseProgramTopics(program).map(topic => mt(courseTopics[topic])).join(" · ")
     if (page === "profile") return <><CourseText type="title">{mt("Ваша анкета")}</CourseText>
         <CourseCard><View style={courseLayout.group}><CourseText type="muted">{mt("Цель")}</CourseText><CourseText type="heading">{answers.goal}</CourseText>
             {!!answers.obstacle && <CourseText type="muted">{answers.obstacle}</CourseText>}</View>
-            <CourseRow icon="maintain" label={mt("Здоровье")} value={mt(needsCourseConsultation(answers) ? "Есть что обсудить с врачом" : hasCourseHealthAnswers(answers, sex) ? "Ответы заполнены" : "Есть пропущенные ответы")} />
+            <CourseRow icon="maintain" label={mt("Здоровье")} value={mt(hasCourseHealthAnswers(answers, sex) ? "Ответы заполнены" : "Есть пропущенные ответы")} />
         </CourseCard>
-        {program.review_focus && <><CourseText type="heading">{mt("С чего начать")}</CourseText>
-            <CourseText>{mt(program.review_focus === "doctor" ? "Подготовить вопросы к врачу" : program.review_focus === "wellbeing" ? "Отмечать самочувствие" : "Уточнить свою цель")}</CourseText></>}
+        {program.review_focus && program.review_focus !== "doctor" && <><CourseText type="heading">{mt("С чего начать")}</CourseText>
+            <CourseText>{mt(program.review_focus === "wellbeing" ? "Отмечать самочувствие" : "Уточнить свою цель")}</CourseText></>}
     </>
-    if (page === "consult") return <><CourseText type="title">{mt("Обсудите курс с врачом")}</CourseText>
-        <CourseCard tone="warning"><CourseText>{mt(answers.pregnancy === "yes" ? "Вы отметили беременность или её планирование."
-            : answers.breastfeeding === "yes" ? "Вы отметили грудное вскармливание."
-            : answers.restrictions === "yes" ? "Вы указали ограничения от врача." : "Обсудите с врачом, подходит ли вам курс.")}</CourseText></CourseCard>
-        <CourseCard><CourseText type="heading">{mt("Вопросы к врачу")}</CourseText><CourseText type="muted">{mt("По вашим ответам")}</CourseText></CourseCard>
-    </>
-    if (page === "questions") return <><CourseText type="title">{mt("Вопросы к врачу")}</CourseText>
-        <CourseText type="muted">{mt("Можно дополнить перед приёмом")}</CourseText>
-        {courseHealthQuestions(answers).map(label => <CourseRow key={label} label={label} />)}
+    if (page === "program" && program.catalog_plan) return <>
+        <CourseText type="title">{mt("Ваш курс на 7 дней")}</CourseText>
+        <CourseCard><CourseText type="muted">{mt("Цель")}</CourseText><CourseText type="heading">{answers.goal}</CourseText></CourseCard>
+        <CourseCard tone="outline">
+            <CourseText type="heading">{mt("План на неделю")}</CourseText>
+            {program.tracking_plan && <CourseRow label={mt("Перед началом")} value={mt(program.tracking_plan.first_checkin === "record_baseline"
+                ? "Записать исходное состояние" : "Поставить цель на неделю")} />}
+            <CourseRow label={mt("Дни 1–7")} value={mt("Одна отметка в день")} />
+            <CourseText>{topics}</CourseText>
+            <CourseRow label={mt("После недели")} value={mt(program.tracking_plan ? {
+                compare_checkins: "Сравнить отметки за неделю",
+                review_obstacles: "Отметить, что мешало цели",
+                review_routine: "Проверить, что удалось делать регулярно",
+            }[program.tracking_plan.weekly_review] : "Подвести итоги недели")} />
+        </CourseCard>
     </>
     return <>
         {page === "explain" && <CourseText type="title">{mt("Почему этот шаг?")}</CourseText>}
         <View style={courseLayout.inline}><CourseSparkle color={c.accent} /><View style={courseLayout.flex}><CourseCard>
-            <CourseText>{page === "program" ? mt("Ваша цель — {0}.", [program.title]) : mt("Одна короткая отметка в удобное время.")}</CourseText>
+            <CourseText>{page === "program" ? answers.goal : mt("Одна короткая отметка в удобное время.")}</CourseText>
         </CourseCard></View></View>
         <CourseCard tone="outline"><CourseText type="heading">{courseTitle(answers.rhythm)}</CourseText>
             <CourseText type="muted">{topics + " · " + mt("1 минута")}</CourseText>

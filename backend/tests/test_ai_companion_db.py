@@ -641,21 +641,76 @@ def test_mentor_entry_records_current_consent_and_revoke_blocks_course_review(mo
     asyncio.run(run())
 
 
-def test_my_course_catalog_only_returns_curated_products_with_visible_stock(monkeypatch):
-    from src.app.modules.users.me.companion import course_catalog
+def test_course_confirmation_uses_the_available_products_in_the_approved_draft(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from src.app.modules.users.me.companion import course_catalog, course_draft, course_review
+    from src.app.services import rate_limit
+    from src.app.services.ai.companion.schemas import CourseDraftRequest, CourseReviewRequest
     from src.database.models import CatalogSettings, Product, Variant
+    from src.integrations import ai
 
     async def run():
         async with database() as (db, user):
+            profile = await enable(db, user)
             eligible = Product(sku="course-paper", name="Paper journal", in_stock=True)
+            bottle = Product(sku="course-bottle", name="Water bottle", in_stock=True)
             unavailable = Product(sku="course-unavailable", name="Paper diary", in_stock=True)
             hidden = Product(sku="course-hidden", name="Hidden journal", in_stock=True, is_visible_in_app=False)
             other = Product(sku="not-curated", name="Other product", in_stock=True)
-            for product, stock in ((eligible, 5), (unavailable, 2), (hidden, 5), (other, 5)):
+            for product, stock in ((eligible, 5), (bottle, 5), (unavailable, 2), (hidden, 5), (other, 5)):
                 product.variants = [Variant(name="Default", stock=stock, price=100)]
-            db.add_all([eligible, unavailable, hidden, other, CatalogSettings(id=1, stock_reduction_enabled=True, stock_reduction=2)])
+            db.add_all([eligible, bottle, unavailable, hidden, other, CatalogSettings(id=1, stock_reduction_enabled=True, stock_reduction=2)])
             await db.flush()
-            monkeypatch.setattr(config, "MENTOR_COURSE_NOTEBOOK_SKUS", [eligible.sku, unavailable.sku, hidden.sku])
-            result = await course_catalog(user=user, db=db)
-            assert [product["id"] for product in result["products"]] == [eligible.id]
+            review_model = AsyncMock(return_value={
+                "focus": "goal", "catalog_plan": {"topics": ["habits", "wellbeing"], "products": [
+                    {"product_id": bottle.id, "topic": "habits"}, {"product_id": other.id, "topic": "habits"},
+                    {"product_id": hidden.id, "topic": "wellbeing"},
+                ]},
+            })
+            draft_model = AsyncMock(return_value={
+                "focus": "goal", "catalog_plan": {"topics": ["habits", "wellbeing"], "products": [
+                    {"product_id": other.id, "topic": "habits"},
+                ]}, "tracking_plan": {"first_checkin": "set_week_goal", "weekly_review": "review_routine"},
+            })
+            monkeypatch.setattr(ai, "get_professor_client", lambda: SimpleNamespace(
+                review_course_questionnaire=review_model, draft_mentor_course=draft_model,
+            ))
+            monkeypatch.setattr(rate_limit, "enforce_rate_limit", AsyncMock())
+            monkeypatch.setattr(service, "require_mentor_ai_consent", AsyncMock())
+            questionnaire = CourseReviewRequest.model_validate({"profile_id": profile.id,
+                "answers": {"goal": "Track my routine", "restrictions": "no", "topics": ["wellbeing"]}, "medical": {},
+            })
+            review = await course_review(questionnaire, SimpleNamespace(), user, db)
+            assert [item["id"] for item in review_model.call_args.args[0]["catalog"]] == [eligible.id, bottle.id, other.id]
+            assert review.catalog_plan.product_ids == [bottle.id, other.id]
+            draft = await course_draft(CourseDraftRequest(
+                questionnaire=questionnaire, selection_token=review.selection_token, product_ids=[other.id],
+            ), SimpleNamespace(), user, db)
+            assert not profile.course_program
+            saved = {"title": "Track routine", "answers": questionnaire.answers, "review_focus": draft.focus,
+                     "catalog_plan": draft.catalog_plan, "tracking_plan": draft.tracking_plan}
+            with pytest.raises(HTTPException, match="Подборка устарела"):
+                await act(db, user, "course_program", expected_version=profile.version, course_program=saved)
+            tampered = {**saved, "tracking_plan": {"first_checkin": "set_week_goal", "weekly_review": "review_obstacles"}}
+            with pytest.raises(HTTPException, match="Черновик курса изменился"):
+                await act(db, user, "course_program", expected_version=profile.version, course_program=tampered, action_token=draft.preview_token)
+            other.archived = True
+            await db.flush()
+            with pytest.raises(HTTPException, match="Наличие товаров изменилось"):
+                await act(db, user, "course_program", expected_version=profile.version, course_program=saved, action_token=draft.preview_token)
+            assert not profile.course_program
+            other.archived = False
+            await db.flush()
+            await act(db, user, "course_program", expected_version=profile.version, course_program=saved, action_token=draft.preview_token)
+            assert profile.course_program["catalog_plan"] == draft.catalog_plan.model_dump()
+            await act(db, user, "course_program", expected_version=profile.version, course_program={**saved, "simple": True})
+            assert profile.course_program["simple"] is True
+            result = await course_catalog(for_program=True, user=user, db=db)
+            assert [product["id"] for product in result["products"]] == [other.id]
+            other.archived = True
+            await db.flush()
+            result = await course_catalog(for_program=True, user=user, db=db)
+            assert result["products"] == []
     asyncio.run(run())

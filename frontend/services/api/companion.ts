@@ -8,8 +8,14 @@ export type CourseTopic = "wellbeing" | "sleep" | "habits"
 export type CourseRhythm = "morning" | "evening" | "none"
 export type CourseAnswers = { goal: string; obstacle: string; pregnancy: CourseAnswer; breastfeeding: CourseAnswer; restrictions: CourseAnswer; rhythm: CourseRhythm; topics: CourseTopic[] }
 export type CourseReviewFocus = "goal" | "wellbeing" | "doctor"
-export type CourseProgram = { answers: CourseAnswers; title: string; started_on: string | null; week_start: string | null; reminder_time: string | null; simple: boolean; review_focus?: CourseReviewFocus | null }
+export type CourseCatalogPlan = { topics: CourseTopic[]; products: { product_id: number; topic: CourseTopic }[] }
+export type CourseTrackingPlan = { first_checkin: "record_baseline" | "set_week_goal"; weekly_review: "compare_checkins" | "review_obstacles" | "review_routine" }
+export type CourseProgram = { answers: CourseAnswers; title: string; started_on: string | null; week_start: string | null; reminder_time: string | null; simple: boolean; review_focus?: CourseReviewFocus | null; catalog_plan?: CourseCatalogPlan | null; tracking_plan?: CourseTrackingPlan | null }
 export type CourseCatalogProduct = { id: number; name: string; image_url: string }
+type CourseSelection = { focus: Exclude<CourseReviewFocus, "doctor">; catalog_plan: CourseCatalogPlan }
+export type CourseReview = CourseSelection & { products: CourseCatalogProduct[]; selection_token: string }
+type CourseDraftContent = CourseSelection & { tracking_plan: CourseTrackingPlan }
+export type CourseDraft = CourseDraftContent & { preview_token: string }
 export type Nutrition = { kcal: Numeric; protein: Numeric; fat: Numeric; carbs: Numeric }
 export type ProfileData = {
     goal?: "weight_loss" | "weight_gain" | "custom" | "maintain" | "course"; custom_goal?: string; workout_plan?: WorkoutPlan | null; age?: number | null; sex?: "male" | "female" | null
@@ -129,14 +135,20 @@ export const getMentorAiConsent = () => apiGet<{ version: string; granted: boole
 export const grantMentorAiConsent = (version: string) => apiPost<{ state: CompanionState; granted: boolean }, { version: string; adult_confirmed: boolean }>(
     `${endpoint}/mentor-consent`, { version, adult_confirmed: true }, proof,
 )
-export const reviewCourseQuestionnaire = (payload: {
-    profile_id: number; sex: ProfileData["sex"]; answers: CourseAnswers; medical: Partial<CourseHealthNotes>; language: "ru" | "en" | "kz";
-}) => apiPost<{ focus: CourseReviewFocus }, typeof payload>(
-    `${endpoint}/course-review`, payload, proof,
-)
+export type CourseQuestionnaire = {
+    profile_id: number; sex: ProfileData["sex"]; answers: CourseAnswers; medical: CourseHealthNotes; language: "ru" | "en" | "kz";
+    details: CourseProfileDetails
+}
+export const reviewCourseQuestionnaire = (payload: CourseQuestionnaire & { feedback?: string; previous_product_ids?: number[] }) =>
+    apiPost<CourseReview, typeof payload>(`${endpoint}/course-review`, payload, proof)
+export const draftMentorCourse = (payload: {
+    questionnaire: CourseQuestionnaire; selection_token: string; product_ids: number[]; feedback?: string; previous?: CourseDraftContent;
+}) => apiPost<CourseDraft, typeof payload>(`${endpoint}/course-draft`, payload, proof)
 export const summarizeCourseGoal = (goal: string, language: "ru" | "en" | "kz") =>
     apiPost<{ title: string }, { goal: string; language: typeof language }>(`${endpoint}/course-goal`, { goal, language }, proof)
-export const getCourseCatalog = () => apiGet<{ products: CourseCatalogProduct[] }>(`${endpoint}/course-catalog`, undefined, proof)
+export const getCourseCatalog = (forProgram = false) => apiGet<{ products: CourseCatalogProduct[] }>(
+    `${endpoint}/course-catalog`, forProgram ? { for_program: true } : undefined, proof,
+)
 export const syncCompanionTimezone = () => apiPost<{ ok: boolean }, Record<string, never>>(`${endpoint}/timezone`, {}, proof)
 export const actCompanion = (payload: CompanionAction) => apiPost<{ state: CompanionState }, CompanionAction>(`${endpoint}/actions`, { ...payload, request_key: payload.request_key ?? requestKey() }, proof)
 export const eraseCompanion = () => apiDelete(`${endpoint}?confirm=true`, proof)
