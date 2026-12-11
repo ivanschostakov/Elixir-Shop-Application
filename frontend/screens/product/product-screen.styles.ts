@@ -112,6 +112,14 @@ export const createProductScreenStyle = (colors: ThemePalette) => StyleSheet.cre
     priceInlineDiscounted: {
         color: colors.discountedPrice,
     },
+    priceInlineUnit: {
+        color: colors.mutedText,
+        flexShrink: 1,
+        fontSize: 14,
+        fontWeight: "600",
+        lineHeight: 20,
+        maxWidth: "100%",
+    },
     priceInlineOriginal: {
         color: colors.mutedText,
         fontSize: 17,

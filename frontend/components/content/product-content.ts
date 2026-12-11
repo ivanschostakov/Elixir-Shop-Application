@@ -53,8 +53,57 @@ export const formatProductPrice = (value?: number | string | null) => {
     }).format(numericPrice)} ₽`
 }
 
+const quantityPattern = "[0-9]+(?:[.,][0-9]+)?"
+const labeledMassPattern = `(${quantityPattern})\\s*(?:мг|mg)`
+const componentMass = new RegExp(`^${labeledMassPattern}$`, "iu")
+const packageMass = new RegExp(
+    `^(?:картридж\\s+)?${labeledMassPattern}(?:\\s*/\\s*${quantityPattern}\\s*(?:мл|ml))?`
+        + "(?:\\s*,\\s*в\\s+(?:картридже|виале|флаконе))?$",
+    "iu",
+)
+const liquidVolume = new RegExp(`^(${quantityPattern})\\s*(?:мл|ml)$`, "iu")
+
+const asPositiveQuantity = (value?: string): number | null => {
+    const quantity = Number(value?.replace(",", "."))
+    return Number.isFinite(quantity) && quantity > 0 ? quantity : null
+}
+
+export function getVariantMilligrams(name: string, productName?: string) {
+    const label = name.trim()
+    const mass = asPositiveQuantity(packageMass.exec(label)?.[1])
+    if (mass !== null) return { mass, approximate: false }
+
+    const components = label.split(/[+/]/)
+    if (components.length > 1) {
+        const masses = components.map(part => asPositiveQuantity(componentMass.exec(part.trim())?.[1]))
+        if (masses.every((value): value is number => value !== null)) {
+            return { mass: masses.reduce((sum, value) => sum + value, 0), approximate: false }
+        }
+    }
+
+    if (productName?.trim().toLowerCase() === "бактериостатическая вода") {
+        const volume = asPositiveQuantity(liquidVolume.exec(label)?.[1])
+        // Approximate mass of the aqueous solution, not of an active ingredient.
+        if (volume !== null) return { mass: volume * 1000, approximate: true }
+    }
+    return null
+}
+
+const getPricePerMgLabel = (price: number, variantName: string, productName?: string) => {
+    const quantity = getVariantMilligrams(variantName, productName)
+    if (!quantity) return null
+    const amount = price / quantity.mass
+    if (!Number.isFinite(amount)) return null
+    const formatted = new Intl.NumberFormat(getTranslationLocale(), {
+        maximumFractionDigits: quantity.approximate ? 4 : 2,
+    }).format(amount)
+    const unit = translate(quantity.approximate ? "product.perMilligramOfSolution" : "product.perMilligram")
+    return `${quantity.approximate ? "≈" : ""}${formatted} ₽${unit}`
+}
+
 export type ProductPriceDisplay = {
     currentLabel: string
+    perMilligramLabel: string | null
     originalLabel: string | null
     discountLabel: string | null
     effectiveDiscountLabel: string | null
@@ -70,7 +119,7 @@ type ProductPriceDisplayCandidate = ProductPriceDisplay & {
 export function getVariantPriceDisplay(
     variant?: ProductVariantRead | null,
     prefix = "",
-    product?: Pick<ProductRead, "discount_percent"> | null,
+    product?: Pick<ProductRead, "discount_percent"> & Partial<Pick<ProductRead, "name">> | null,
 ): ProductPriceDisplay | null {
     if (!variant) {
         return null
@@ -87,13 +136,17 @@ export function getVariantPriceDisplay(
     const productDiscountPercent = getNumericPrice(product?.discount_percent)
     const hasDiscount = Boolean(discountPercent && discountPercent > 0 && discountedPrice < originalPrice)
     const hasCatalogDiscount = Boolean(catalogDiscountPercent && catalogDiscountPercent > 0)
-    const currentLabel = formatProductPrice(hasDiscount ? discountedPrice : originalPrice)
+    const shownPrice = hasDiscount ? discountedPrice : originalPrice
+    const currentLabel = formatProductPrice(shownPrice)
     if (!currentLabel) {
         return null
     }
 
     return {
         currentLabel,
+        perMilligramLabel: originalPrice > 0 && !variant.archived
+            ? getPricePerMgLabel(shownPrice, variant.name, product?.name)
+            : null,
         originalLabel: hasDiscount ? formatProductPrice(originalPrice) : null,
         discountLabel: hasCatalogDiscount ? `−${Number(catalogDiscountPercent)}%` : null,
         effectiveDiscountLabel: hasDiscount ? `−${Number(discountPercent)}%` : null,

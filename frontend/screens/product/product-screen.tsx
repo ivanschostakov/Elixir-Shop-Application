@@ -358,6 +358,11 @@ export default function ProductScreen({ productId, preferredVariantId }: Product
                                 >
                                     {selectedVariantPriceDisplay.currentLabel}
                                 </Text>
+                                {selectedVariantPriceDisplay.perMilligramLabel ? (
+                                    <Text style={productScreenStyle.priceInlineUnit}>
+                                        { `(${selectedVariantPriceDisplay.perMilligramLabel})` }
+                                    </Text>
+                                ) : null}
                                 {selectedVariantPriceDisplay.hasDiscount ? (
                                     <>
                                         <Text style={productScreenStyle.priceInlineOriginal}>
