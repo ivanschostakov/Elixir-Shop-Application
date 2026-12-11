@@ -149,7 +149,7 @@ export const draftMentorCourse = (payload: {
 export const summarizeCourseGoal = (goal: string, language: "ru" | "en" | "kz") =>
     apiPost<{ title: string }, { goal: string; language: typeof language }>(`${endpoint}/course-goal`, { goal, language }, proof)
 export const getCourseCatalog = (forProgram = false) => apiGet<{ products: CourseCatalogProduct[]; variant_products?: Record<string, number> }>(
-    `${endpoint}/course-catalog`, forProgram ? { for_program: true } : undefined, proof,
+    `${endpoint}/course-catalog`, forProgram ? { for_program: true, include_saved_details: true } : undefined, proof,
 )
 export const syncCompanionTimezone = () => apiPost<{ ok: boolean }, Record<string, never>>(`${endpoint}/timezone`, {}, proof)
 export const actCompanion = (payload: CompanionAction) => apiPost<{ state: CompanionState }, CompanionAction>(`${endpoint}/actions`, { ...payload, request_key: payload.request_key ?? requestKey() }, proof)

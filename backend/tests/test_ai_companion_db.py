@@ -714,6 +714,10 @@ def test_course_confirmation_uses_the_available_products_in_the_approved_draft(m
             await db.flush()
             result = await course_catalog(for_program=True, user=user, db=db)
             assert result["products"] == []
+            historical = await course_catalog(True, user, db, include_saved_details=True)
+            assert historical["products"] == [{
+                "id": other.id, "name": "Other product", "image_url": "https://example.test/media/products/product.png", "can_open": False,
+            }]
     asyncio.run(run())
 
 

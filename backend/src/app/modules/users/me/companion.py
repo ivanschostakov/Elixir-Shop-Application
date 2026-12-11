@@ -324,17 +324,22 @@ async def course_draft(payload: CourseDraftRequest, request: Request, user: User
 
 
 @companion_router.get("/course-catalog")
-async def course_catalog(for_program: bool = False, user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
+async def course_catalog(for_program: bool = False, user: User = Depends(native_access), db: AsyncSession = Depends(get_db),
+                         include_saved_details: bool = False):
     if for_program:
         profile = await service.profile_for(db, user.id)
         if not profile or not profile.enabled or not profile.course_program:
             return {"products": []}
         program = CourseProgram.model_validate(profile.course_program)
-        plan = await service.current_plan(db, user.id)
-        links = await course_product_links(db, plan.data.get("items", []) if plan else [])
         product_ids = program.catalog_plan.product_ids if program.catalog_plan else []
-        return {"products": await saved_course_products(db, list(dict.fromkeys([*product_ids, *links.values()]))),
-                "variant_products": links}
+        if include_saved_details:
+            plan = await service.current_plan(db, user.id)
+            links = await course_product_links(db, plan.data.get("items", []) if plan else [])
+            return {
+                "products": await saved_course_products(db, list(dict.fromkeys([*product_ids, *links.values()]))),
+                "variant_products": links,
+            }
+        products = await available_course_products(db, ids=product_ids)
     else:
         products = (await available_course_products(db))[:2]
     return {"products": [{"id": row.id, "name": row.name, "image_url": row.image_url} for row in products]}
