@@ -3,6 +3,7 @@ from decimal import Decimal
 from sqlalchemy import case, distinct, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from sqlalchemy.sql.elements import ColumnElement
 
 from src.product_media import resolve_product_image_path
 from src.database.search import build_search_query_variants
@@ -91,8 +92,11 @@ async def get_products(
     personal_discount_percent: Decimal = Decimal("0.00"),
     stock_reduction: int = 0,
     stock_reduction_enabled: bool = False,
+    product_filter: ColumnElement[bool] | None = None,
 ) -> list[Product]:
     stmt = select(Product).options(*_product_price_options()).where(Product.is_visible_in_app.is_(True))
+    if product_filter is not None:
+        stmt = stmt.where(product_filter)
     if allowed_category_ids is not None:
         stmt = stmt.where(Product.products_by_category.any(ProductByCategory.category_id.in_(allowed_category_ids)))
     if not include_archived:

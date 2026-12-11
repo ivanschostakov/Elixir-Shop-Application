@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
@@ -12,7 +13,7 @@ import config
 from src.app.services.checkout_promotion_rewards import prepare_promotion_reward_credits
 from src.app.services.checkout_promotion_rules import PromotionRules
 from src.app.services.checkout_promotions import AppliedPromotion, Line, PromotionPlan, match_cart
-from src.database.models import CheckoutPromotion, CheckoutPromotionUse, LoyaltyBonusCredit, Order, OrderItem, User, Variant
+from src.database.models import CheckoutPromotion, CheckoutPromotionUse, LoyaltyBonusCredit, Order, OrderItem, ProductByCategory, ProductCategory, User, Variant
 from test_automatic_checkout_db import checkout, guest_email, registered_user, stub_amocrm, variant_factory
 from test_guest_checkout_api import _build_pickup_payload, sync_engine
 
@@ -146,3 +147,55 @@ def test_bonus_credit_is_queued_once_and_only_after_payment_and_shipment(checkou
             await engine.dispose()
 
     asyncio.run(run())
+
+
+def test_catalog_banner_link_matches_product_variant_and_category_conditions(client, variant_factory):
+    direct, exact, grouped, excluded, unrelated = (variant_factory() for _ in range(5))
+    with Session(sync_engine) as db:
+        group = ProductCategory(name=f"Promotion test {uuid4()}")
+        db.add(group)
+        db.flush()
+        db.add_all(ProductByCategory(category_id=group.id, product_id=entry["product_id"])
+                   for entry in (grouped, excluded))
+        first = CheckoutPromotion(title="Offer 1", public_text="", enabled=True,
+            rules=PromotionRules.model_validate({
+                "targets": [{"kind": "product", "id": direct["product_id"]}, {"kind": "variant", "id": exact["variant_id"]}],
+                "match": "all", "shipping": "free",
+            }).model_dump(mode="json"),
+        )
+        second = CheckoutPromotion(title="Offer 2", public_text="", enabled=True,
+            rules=PromotionRules.model_validate({
+                "targets": [{"kind": "category", "id": group.id}],
+                "excluded_variant_ids": [excluded["variant_id"]], "shipping": "free",
+            }).model_dump(mode="json"),
+        )
+        db.add_all([first, second])
+        db.flush()
+        first_id, second_id, group_id = first.id, second.id, group.id
+        db.commit()
+
+    def found(params):
+        response = client.get("/api/v1/products", params=params, headers={"X-App-Platform": "ios"})
+        assert response.is_success, response.text
+        return {item["id"] for item in response.json()}
+
+    try:
+        expected = {entry["product_id"] for entry in (direct, exact, grouped)}
+        assert found({"promotion_id": f"{first_id},{second_id}"}) == expected
+        assert found({"q": f"promotion_id:{second_id},{first_id}"}) == expected
+        assert found({"promotion_id": second_id, "q": f"promotion_id:{second_id}"}) == {grouped["product_id"]}
+        assert found({"q": "promotion_id:9999999999"}) == set()
+        assert client.get("/api/v1/products", params={"promotion_id": "bad-id"}).status_code == 422
+        assert client.get("/api/v1/products", params={"promotion_id": first_id, "q": f"promotion_id:{second_id}"}).status_code == 422
+        with Session(sync_engine) as db:
+            db.get(CheckoutPromotion, first_id).enabled = False
+            db.get(CheckoutPromotion, second_id).ends_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            db.commit()
+        assert found({"promotion_id": f"{first_id},{second_id}"}) == set()
+        assert unrelated["product_id"] in found({"limit": 100})
+    finally:
+        with Session(sync_engine) as db:
+            for campaign_id in (first_id, second_id):
+                db.delete(db.get(CheckoutPromotion, campaign_id))
+            db.delete(db.get(ProductCategory, group_id))
+            db.commit()

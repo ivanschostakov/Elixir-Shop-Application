@@ -13,7 +13,7 @@ from src.app.modules.admin.schemas import AdminBannerPayload, AdminBannerRead, A
 from src.app.services.admin import AdminContext, add_admin_audit, require_permission
 from src.app.services.review_attachments import validate_review_attachment
 from src.database import get_db
-from src.database.models import Banner, BannerClick, BannerImpression
+from src.database.models import Banner, BannerClick, BannerImpression, CheckoutPromotion
 from .common import ANALYTICS_TIMEZONE, BANNERS_MEDIA_DIR, SUPPORTED_BANNER_ROUTES, admin_content_router
 from .helpers import _bump_banner_cache
 
@@ -25,6 +25,13 @@ async def list_banners(archived: bool | None = None, banner_status: str | None =
     total = int((await db.execute(select(func.count(Banner.id)).where(*filters))).scalar_one())
     rows = list((await db.execute(select(Banner).where(*filters).order_by(Banner.priority.desc(), Banner.id.desc()).offset(offset).limit(limit))).scalars().all())
     return AdminPage(items=[serialize_banner(row) for row in rows], total=total, limit=limit, offset=offset)
+
+
+@admin_content_router.get("/banners/promotion-options")
+async def banner_promotion_options(db: AsyncSession = Depends(get_db), _: AdminContext = Depends(require_permission("banners.manage"))):
+    rows = (await db.execute(select(CheckoutPromotion.id, CheckoutPromotion.title)
+                             .order_by(CheckoutPromotion.enabled.desc(), CheckoutPromotion.id.desc()))).all()
+    return [{"value": promo_id, "label": title} for promo_id, title in rows]
 
 
 @admin_content_router.get(

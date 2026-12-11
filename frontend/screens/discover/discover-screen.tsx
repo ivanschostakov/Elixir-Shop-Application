@@ -94,6 +94,7 @@ export default function DiscoverScreen() {
     const { width: windowWidth } = useWindowDimensions()
     const params = useLocalSearchParams<{
         categoryId?: string | string[]
+        promotion_id?: string | string[]
         q?: string | string[]
         newOnly?: string | string[]
         resetCategory?: string | string[]
@@ -101,7 +102,8 @@ export default function DiscoverScreen() {
     const incomingCategoryId = parseCategoryId(params.categoryId)
     const shouldResetCategory = parseQuery(params.resetCategory) === "1"
     const incomingNewOnly = parseQuery(params.newOnly) === "1"
-    const query = parseQuery(params.q)
+    const promotionId = parseQuery(params.promotion_id)
+    const query = promotionId ? `promotion_id:${promotionId}` : parseQuery(params.q)
     const isWeb = Platform.OS === "web"
     const isDesktop = isWeb && windowWidth >= 1100
     const isTablet = isWeb && windowWidth >= 760

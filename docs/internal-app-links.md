@@ -28,6 +28,7 @@
 | Каталог товаров | `/discover` | `tab=products` | `/discover?tab=products` | Для всех |
 | Статьи | `/discover` | `tab=articles` | `/discover?tab=articles` | Для всех |
 | Поиск по каталогу | `/discover` | `q=запрос`, рекомендуется `tab=products` | `/discover?tab=products&q=ghk-cu` | Для всех |
+| Товары акции | `/discover` | `promotion_id=ID`, до пяти ID через запятую | `/discover?tab=products&resetCategory=1&promotion_id=1%2C2&q=promotion_id%3A1%2C2` | Для всех |
 | Категория товаров | `/discover` | `categoryId=ID`, `resetCategory=1` сбрасывает фильтр | `/discover?tab=products&categoryId=12` | Для всех |
 | Карточка товара | `/products/{productId}` | `productId` — числовой ID товара | `/products/123` | Для всех |
 | Корзина | `/basket` | Нет | `/basket` | Для всех |

@@ -1,5 +1,22 @@
 import type { Locale } from "../api/types"
 
+export function buildPromotionBannerLink(ids: number[]): string {
+  if (!ids.length) return ""
+  const promotionId = [...new Set(ids)].sort((a, b) => a - b).join(",")
+  // Released mobile builds forward the q parameter to the catalog.
+  const params = new URLSearchParams({
+    tab: "products", resetCategory: "1", promotion_id: promotionId, q: `promotion_id:${promotionId}`,
+  })
+  return `/discover?${params}`
+}
+
+export function getPromotionBannerIds(link?: string | null): number[] {
+  if (!link?.startsWith("/discover?")) return []
+  const params = new URLSearchParams(link.split("?", 2)[1])
+  const value = params.get("promotion_id")
+  return value && /^[1-9]\d*(,[1-9]\d*){0,4}$/.test(value) ? value.split(",").map(Number) : []
+}
+
 export type InternalAppLinkGuideEntry = {
   key: string
   page: { ru: string; en: string }
@@ -46,6 +63,14 @@ export const INTERNAL_APP_LINK_GUIDE: InternalAppLinkGuideEntry[] = [
       ru: "Пробелы и специальные символы нужно URL-кодировать.",
       en: "Spaces and special characters must be URL-encoded.",
     },
+  },
+  {
+    key: "catalog-promotion",
+    page: { ru: "Товары акции", en: "Promotion products" },
+    path: "/discover",
+    parameters: { ru: "promotion_id=ID акции; несколько через запятую", en: "promotion_id=promotion ID; comma-separated for multiple" },
+    example: buildPromotionBannerLink([1]),
+    access: "public",
   },
   {
     key: "catalog-category",

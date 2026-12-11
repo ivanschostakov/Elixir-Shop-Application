@@ -9,7 +9,7 @@ import { InternalLinkGuide } from "../../components/InternalLinkGuide"
 import { MetricLineChart } from "../../components/MetricLineChart"
 import { PageHeader } from "../../components/PageHeader"
 import { useLanguage } from "../../i18n/LanguageProvider"
-import { internalAppLinkValidator } from "../../utils/internalLinks"
+import { buildPromotionBannerLink, getPromotionBannerIds, internalAppLinkValidator } from "../../utils/internalLinks"
 import { dateTime } from "../../utils/format"
 import { resolveAdminMediaUrl } from "../../utils/media"
 import { MediaThumbnail } from "../../components/MediaThumbnail"
@@ -83,6 +83,11 @@ export function BannersPage() {
   const [statsBanner, setStatsBanner] = useState<Banner | null>(null)
   const [form] = Form.useForm<BannerForm>()
   const values = Form.useWatch([], form)
+  const promotionOptions = useQuery({
+    queryKey: ["banner-promotion-options"],
+    queryFn: () => apiRequest<{ value: number; label: string }[]>("/banners/promotion-options"),
+    enabled: editing !== null,
+  })
   const copy = locale === "ru"
     ? {
       title: "Баннеры", description: "Промо-блоки витрины: черновики, расписание, предпросмотр, показы и клики.", add: "Добавить", image: "Основное изображение",
@@ -236,6 +241,15 @@ export function BannersPage() {
             </Form.Item>
             <Form.Item name="mobile_image_path" label={copy.mobile}>
               <Input addonAfter={<Upload showUploadList={false} accept="image/*" customRequest={uploadImage("mobile_image_path")}><Button size="small" icon={<UploadOutlined />}>{copy.upload}</Button></Upload>} />
+            </Form.Item>
+            <Form.Item label={locale === "ru" ? "Акции для баннера" : "Banner promotions"}>
+              <Select mode="multiple" maxCount={5} optionFilterProp="label"
+                value={getPromotionBannerIds(values?.inner_link)} options={promotionOptions.data ?? []}
+                loading={promotionOptions.isFetching} status={promotionOptions.isError ? "error" : undefined}
+                onChange={(ids: number[]) => {
+                  form.setFieldValue("inner_link", buildPromotionBannerLink(ids))
+                  if (ids.length) form.setFieldValue("outer_link", "")
+                }} />
             </Form.Item>
             <Form.Item name="inner_link" label={copy.inner} rules={[{ validator: internalAppLinkValidator(locale) }]}><Input placeholder="/discover?tab=products" /></Form.Item>
             <Form.Item name="outer_link" label={copy.outer} rules={[{ type: "url" }]}><Input placeholder="https://…" /></Form.Item>

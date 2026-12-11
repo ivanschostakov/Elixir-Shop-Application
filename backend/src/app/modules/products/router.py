@@ -10,6 +10,7 @@ from starlette import status
 from src.app.modules.auth.dependencies import get_current_admin_user, get_optional_current_user
 from src.app.services.cache import build_cache_key, get_cache_service
 from src.app.services.content_moderation import analyze_review_submission
+from src.app.services.promotion_catalog import parse_promotion_search, promotion_product_filter
 from src.app.services.rate_limit import enforce_rate_limit
 from src.app.services.review_attachments import (
     build_review_attachment_filename,
@@ -300,6 +301,7 @@ async def products_create_review(request: Request, product_id: int, value: int =
 async def products_get(
     request: Request,
     q: str | None = Query(default=None, min_length=1, max_length=100),
+    promotion_id: str | None = Query(default=None, max_length=100),
     sku: str | None = Query(default=None, min_length=1, max_length=100),
     min_priority: int | None = Query(default=None, ge=0),
     category_id: int | None = Query(default=None, ge=1),
@@ -311,7 +313,8 @@ async def products_get(
     current_user: User | None = Depends(get_optional_current_user),
     scope: CatalogScope = Depends(get_catalog_scope),
 ):
-    normalized_q = normalize_search_text(q, strip_punctuation=False) if q is not None else None
+    promotion_ids, search_query = parse_promotion_search(promotion_id, q)
+    normalized_q = normalize_search_text(search_query, strip_punctuation=False) if search_query is not None else None
     normalized_sku = sku.strip() if sku is not None else None
     cache = get_cache_service()
     base_key = build_cache_key(route="products:list", params={
@@ -327,8 +330,9 @@ async def products_get(
         "sort": sort,
         "base_url": str(request.base_url),
     })
-    cache_key = await cache.versioned_key("catalog", base_key)
-    if current_user is None:
+    # Promotion dates and edits take effect immediately, independent of the catalog cache.
+    cache_key = await cache.versioned_key("catalog", base_key) if current_user is None and not promotion_ids else None
+    if cache_key is not None:
         cached_items = await cache.get_json(cache_key, key_prefix="products:list")
         if cached_items is not None: return [ProductWithVariantsRead.model_validate(item) for item in cached_items]
 
@@ -348,6 +352,7 @@ async def products_get(
         personal_discount_percent=discount_context.app_referral_percent,
         stock_reduction=stock_policy.global_reduction,
         stock_reduction_enabled=stock_policy.enabled,
+        **({"product_filter": await promotion_product_filter(db, promotion_ids)} if promotion_ids else {}),
     )
     review_stats = await get_product_review_stats(db, product_ids=[product.id for product in products])
     payload = serialize_products_with_variants(
@@ -357,7 +362,7 @@ async def products_get(
         discount_context=discount_context,
         stock_policy=stock_policy,
     )
-    if current_user is None: await cache.set_json(cache_key, [item.model_dump(mode="json") for item in payload], ttl_seconds=PRODUCT_LIST_CACHE_TTL_SECONDS, key_prefix="products:list")
+    if cache_key is not None: await cache.set_json(cache_key, [item.model_dump(mode="json") for item in payload], ttl_seconds=PRODUCT_LIST_CACHE_TTL_SECONDS, key_prefix="products:list")
     return payload
 
 
