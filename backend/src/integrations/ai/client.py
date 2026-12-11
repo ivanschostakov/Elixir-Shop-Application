@@ -25,6 +25,15 @@ _professor_client: "ProfessorClient | None" = None
 course_review_trace = logging.getLogger("openai.course_review.trace")
 
 
+def _format_course_review_response(body: str | None) -> str:
+    if body is not None:
+        try:
+            body = json.loads(body)
+        except json.JSONDecodeError:
+            pass
+    return json.dumps(body, ensure_ascii=False, indent=4)
+
+
 class ProfessorClient(AsyncClient):
     def __init__(self, api_key: str | None = OPENAI_API_KEY, proxy_url: str | None = OPENAI_PROXY_URL, **client_options):
         normalized_proxy_url = (proxy_url or "").strip() or None
@@ -375,21 +384,21 @@ class ProfessorClient(AsyncClient):
             response = await responses.create(**request)
         else:
             trace = uuid4().hex
-            course_review_trace.info("OpenAI course-review request | trace=%s | user_id=%s | body=%s",
-                                     trace, trace_user_id, json.dumps(request, ensure_ascii=False))
+            course_review_trace.info("OpenAI course-review request | trace=%s | user_id=%s | body=\n%s",
+                                     trace, trace_user_id, json.dumps({**request, "input": data}, ensure_ascii=False, indent=4))
             try:
                 raw = await responses.with_raw_response.create(**request)
             except APIStatusError as exc:
                 body = exc.response.text if exc.status_code not in {401, 403} else None
-                course_review_trace.info("OpenAI course-review response | trace=%s | user_id=%s | status=%s | body=%s",
-                                         trace, trace_user_id, exc.status_code, json.dumps(body, ensure_ascii=False))
+                course_review_trace.info("OpenAI course-review response | trace=%s | user_id=%s | status=%s | body=\n%s",
+                                         trace, trace_user_id, exc.status_code, _format_course_review_response(body))
                 raise
             except APIError as exc:
                 course_review_trace.info("OpenAI course-review failed | trace=%s | user_id=%s | error=%s",
                                          trace, trace_user_id, type(exc).__name__)
                 raise
-            course_review_trace.info("OpenAI course-review response | trace=%s | user_id=%s | status=%s | body=%s",
-                                     trace, trace_user_id, raw.status_code, json.dumps(raw.text, ensure_ascii=False))
+            course_review_trace.info("OpenAI course-review response | trace=%s | user_id=%s | status=%s | body=\n%s",
+                                     trace, trace_user_id, raw.status_code, _format_course_review_response(raw.text))
             response = raw.parse()
         return self._extract_v2_structured_output(self._extract_v2_text(response))
 

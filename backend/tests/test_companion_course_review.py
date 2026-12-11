@@ -162,9 +162,13 @@ def test_course_review_trace_logs_full_bodies_only_for_debug_request(caplog):
             assert await client.review_course_questionnaire(data, {}, trace_user_id=17) == {"focus": "goal"}
         request_log, response_log = [record.getMessage() for record in caplog.records]
         assert request_log.split(" | ")[1] == response_log.split(" | ")[1]
-        sent = json.loads(request_log.split(" | body=", 1)[1])
-        assert sent == client.raw.call_args.kwargs == client.normal.call_args.kwargs
-        assert json.loads(sent["input"]) == data
-        assert json.loads(json.loads(response_log.split(" | body=", 1)[1]))["provider_field"] == "full body"
+        request_body = request_log.split(" | body=\n", 1)[1]
+        response_body = response_log.split(" | body=\n", 1)[1]
+        sent = json.loads(request_body)
+        assert '\n    "input": {\n        "answers": {\n' in request_body
+        assert '\n    "provider_field": "full body"\n' in response_body
+        assert sent["input"] == data
+        assert {**sent, "input": json.dumps(data, ensure_ascii=False)} == client.raw.call_args.kwargs == client.normal.call_args.kwargs
+        assert json.loads(response_body)["provider_field"] == "full body"
 
     asyncio.run(run())
