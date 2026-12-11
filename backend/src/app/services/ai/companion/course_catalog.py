@@ -1,4 +1,6 @@
+import re
 from collections.abc import Sequence
+from html import unescape
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -6,6 +8,17 @@ from sqlalchemy.orm import selectinload
 
 from src.app.services.stock_visibility import get_stock_visibility_policy
 from src.database.models import Product, Variant
+from src.database.product_text import strip_product_code
+
+
+def course_product_evidence(description: str | None) -> str:
+    markup = strip_product_code(unescape(description or ""))
+    plain = re.sub(r"</?(?:p|div|li|h[1-6]|ul|ol|br)\b[^>]*>", " ", markup, flags=re.I)
+    plain = re.sub(r"<[a-zA-Z/!][^>]*>", "", plain)
+    text = " ".join(plain.split())
+    if len(text) <= 1200:
+        return text
+    return text[:1200].rsplit(" ", 1)[0]
 
 
 async def available_course_products(db: AsyncSession, *, ids: Sequence[int] | None = None) -> list[Product]:

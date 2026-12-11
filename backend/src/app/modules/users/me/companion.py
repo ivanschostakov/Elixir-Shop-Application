@@ -9,11 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import config
 from src.app.modules.auth.dependencies import get_current_user
 from src.app.services.ai.companion import service
-from src.app.services.ai.companion.course_catalog import available_course_products, course_product_links, saved_course_products
+from src.app.services.ai.companion.course_catalog import available_course_products, course_product_evidence, course_product_links, saved_course_products
 from src.app.services.ai.companion.course_preview import course_digest, course_plan_digest, read_course_preview, sign_course_preview
 from src.app.services.ai.companion.schemas import (
     Action, CourseDraft, CourseDraftContent, CourseDraftPresentation, CourseDraftRequest, CourseGoalSummary, CourseProductRead, CourseProgram,
-    CourseReview, CourseReviewRequest, CourseSelection, EntryData, Settings, StrictModel,
+    CourseReview, CourseReviewRequest, CourseSelection, CourseSelectionWithRationale, EntryData, Settings, StrictModel,
 )
 from src.app.services.ai.companion.food_suggestions import FoodSuggestionRead, MealSuggestionContext
 from src.app.services.ai.companion.workout_drafts import WorkoutDraftRead, WorkoutDraftRequest
@@ -246,24 +246,37 @@ async def course_review(payload: CourseReviewRequest, request: Request, user: Us
     await enforce_rate_limit(request, scope="mentor_course_review", limit=5, window_seconds=60, key=str(user.id))
     products = await available_course_products(db)
     candidates = course_model_products(products)
+    evidence = {}
+    if payload.include_rationale:
+        evidence = {row.id: course_product_evidence(row.description) for row in products}
+        for candidate in candidates:
+            candidate["description"] = evidence[candidate["id"]]
     catalog = {row.id: row for row in products}
+    result_schema = CourseSelectionWithRationale if payload.include_rationale else CourseSelection
     await db.commit()
     trace = user_id == config.AI_COURSE_REVIEW_TRACE_USER_ID and unix_time() < config.AI_COURSE_REVIEW_TRACE_UNTIL
     try:
-        result = CourseSelection.model_validate(await get_professor_client().review_course_questionnaire(
+        result = result_schema.model_validate(await get_professor_client().review_course_questionnaire(
             {**questionnaire, "catalog": candidates, "feedback": payload.feedback.strip(),
              "previous_product_ids": [item for item in payload.previous_product_ids if item in catalog]},
-            CourseSelection.model_json_schema(),
+            result_schema.model_json_schema(),
             **({"trace_user_id": user_id} if trace else {}),
         ))
     except (APIError, TimeoutError, ValidationError, ValueError):
         raise HTTPException(503, "ИИ пока не смог обработать анкету") from None
     result.catalog_plan.keep_products(set(catalog))
     ids = result.catalog_plan.product_ids
+    rationales = {}
+    if isinstance(result, CourseSelectionWithRationale):
+        for item in result.rationales:
+            excerpt = " ".join((item.excerpt or "").split())
+            if item.product_id in ids and len(excerpt) >= 16 and excerpt in evidence.get(item.product_id, ""):
+                rationales.setdefault(item.product_id, excerpt)
     selected = [catalog[item] for item in ids]
     return CourseReview(
         focus=result.focus, catalog_plan=result.catalog_plan,
-        products=[CourseProductRead(id=row.id, name=row.name, image_url=row.image_url) for row in selected],
+        products=[CourseProductRead(id=row.id, name=row.name, image_url=row.image_url,
+                                    rationale=rationales.get(row.id)) for row in selected],
         selection_token=sign_course_preview("selection", user_id, profile_id, questionnaire=course_digest(questionnaire), products=ids),
     )
 

@@ -5,7 +5,7 @@ import { useLanguage } from "@/providers/language-provider"
 import { mentorText as mt } from "@/i18n/mentor-translations"
 import { draftMentorCourse, getCompanionEvents, getCompanionHealthNotes, getCourseCatalog, reviewCourseQuestionnaire } from "@/services/api/companion"
 import type {
-    CompanionAction, CompanionEvent, CourseCatalogPlan, CourseCatalogProduct, CourseDraft, CourseHealthNotes,
+    CompanionAction, CompanionEvent, CourseCatalogProduct, CourseDraft, CourseHealthNotes,
     CourseProfileDetails, CourseProgram, CourseQuestionnaire, CourseReview,
 } from "@/services/api/companion"
 import { addFavouriteProduct, getFavouriteProductStatus, removeFavouriteProduct } from "@/services/api/favourites"
@@ -13,7 +13,7 @@ import { getErrorMessage } from "@/utils/errors"
 import type { useCompanion } from "./companion"
 import { CompanionActionCancelled } from "./companion-consent"
 import { calendarDate, companionCalendarDay, deviceCompanionTimezone, shiftCalendarDay } from "./companion-timezones"
-import { appointmentDraft, appointmentPlan, blankCourseAnswers, blankCourseProfile, courseAnswersForSex, courseDayLabel, courseProfileDetails, courseRhythmTime, courseTopics, courseWeek, hasCourseHealthAnswers, missingCourseProfile, nextCourseWeek } from "./mentor-course-data"
+import { appointmentDraft, appointmentPlan, blankCourseAnswers, blankCourseProfile, courseAnswersForSex, courseDayLabel, courseProfileDetails, courseRhythmTime, courseWeek, hasCourseHealthAnswers, missingCourseProfile, nextCourseWeek } from "./mentor-course-data"
 import { CourseAppointment, CourseAppointmentReview, CourseAppointmentSchedule, CourseToggle } from "./mentor-course-appointment"
 import { CourseDayEvent, CourseWeekStrip } from "./mentor-course-diary"
 import { CourseOverview, CoursePages, courseIntakeRowHeight } from "./mentor-course-overview"
@@ -185,7 +185,7 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, ba
         const questionnaire: CourseQuestionnaire = {
             profile_id: profile.id, language, sex: surveySex, answers: cleanedAnswers, medical: cleanedMedical, details,
         }
-        const result = await reviewCourseQuestionnaire(questionnaire)
+        const result = await reviewCourseQuestionnaire({ ...questionnaire, include_rationale: true })
         if (!mounted.current) return
         setSurvey({ questionnaire, result, notes }); setChecked([]); setDraftCourse(null)
         setProductFeedback(""); setDraftFeedback(""); go("recommendations")
@@ -193,7 +193,7 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, ba
     const reviseProducts = () => run(async () => {
         if (!survey) return
         const result = await reviewCourseQuestionnaire({
-            ...survey.questionnaire, feedback: productFeedback.trim(), previous_product_ids: survey.result.products.map(item => item.id),
+            ...survey.questionnaire, include_rationale: true, feedback: productFeedback.trim(), previous_product_ids: survey.result.products.map(item => item.id),
         })
         if (!mounted.current) return
         setSurvey({ ...survey, result }); setDraftCourse(null)
@@ -281,17 +281,18 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, ba
     const overview = (full = false) => program && <CourseOverview program={program} plan={plan?.data}
         products={selectedProducts ?? []} variantProducts={currentSelection?.variantProducts ?? {}} onProduct={openProduct}
         onDescription={() => go("overview")} full={full} />
-    const productCards = (items: CourseCatalogProduct[], placements?: CourseCatalogPlan["products"], canSelect = false) => items.map(item => {
-        const topic = placements?.find(placement => placement.product_id === item.id)?.topic
+    const productCards = (items: CourseCatalogProduct[], canSelect = false) => items.map(item => {
         const selected = checked.includes(item.id)
         return <CourseCard key={item.id} tone="outline">
             <View style={courseLayout.inline}>
                 {!!item.image_url && <Image source={{ uri: item.image_url }} style={styles.thumbnail} />}
                 <View style={courseLayout.flex}>
                     <CourseText type="heading">{item.name}</CourseText>
-                    {topic && <CourseText type="muted">{mt(courseTopics[topic])}</CourseText>}
                 </View>
             </View>
+            <CourseText type="muted">{item.rationale
+                ? mt("Почему в подборке · по описанию в каталоге") : mt("В каталоге не указано, как товар связан с вашей целью.")}</CourseText>
+            {!!item.rationale && <CourseText>{item.rationale}</CourseText>}
             {canSelect && <CourseButton type="choice" label={mt(selected ? "Выбрано" : "Выбрать товар")} selected={selected}
                 accessibilityLabel={mt(selected ? "Убрать из выбора {0}" : "Выбрать {0}", [item.name])} disabled={busy}
                 onPress={() => setChecked(ids => selected ? ids.filter(id => id !== item.id) : [...ids, item.id])} />}
@@ -340,7 +341,7 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, ba
             step = hasMedicalStep ? 4 : 3
             content = <>
                 <CourseText type="title">{mt("Выберите товары для курса")}</CourseText>
-                {survey.result.products.length ? productCards(survey.result.products, survey.result.catalog_plan.products, true)
+                {survey.result.products.length ? productCards(survey.result.products, true)
                     : <CourseText type="muted">{mt("Подходящих товаров пока нет")}</CourseText>}
                 {feedbackField(productFeedback, setProductFeedback)}
                 {button(productFeedback.trim() ? "Отправить комментарий" : "Обновить подборку", reviseProducts, "link")}
@@ -359,7 +360,7 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, ba
                 {draftProgram.presentation && <CourseOverview program={draftProgram} products={confirmedProducts} variantProducts={{}} full onProduct={openProduct} />}
                 {!!confirmedProducts.length && <>
                     <CourseText type="heading">{mt("Товары для курса")}</CourseText>
-                    {productCards(confirmedProducts, draftCourse.catalog_plan.products)}
+                    {productCards(confirmedProducts)}
                 </>}
                 {feedbackField(draftFeedback, setDraftFeedback)}
                 {button("Отправить комментарий", () => prepareDraft(true), "link", !draftFeedback.trim())}

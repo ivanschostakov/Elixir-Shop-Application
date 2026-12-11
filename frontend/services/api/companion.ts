@@ -12,7 +12,7 @@ export type CourseCatalogPlan = { topics: CourseTopic[]; products: { product_id:
 export type CourseTrackingPlan = { first_checkin: "record_baseline" | "set_week_goal"; weekly_review: "compare_checkins" | "review_obstacles" | "review_routine" }
 export type CoursePresentation = { description: string; purposes: { product_id: number; purpose: string | null }[] }
 export type CourseProgram = { answers: CourseAnswers; title: string; started_on: string | null; week_start: string | null; reminder_time: string | null; simple: boolean; review_focus?: CourseReviewFocus | null; catalog_plan?: CourseCatalogPlan | null; tracking_plan?: CourseTrackingPlan | null; presentation?: CoursePresentation | null }
-export type CourseCatalogProduct = { id: number; name: string; image_url: string; can_open?: boolean }
+export type CourseCatalogProduct = { id: number; name: string; image_url: string; can_open?: boolean; rationale?: string | null }
 type CourseSelection = { focus: Exclude<CourseReviewFocus, "doctor">; catalog_plan: CourseCatalogPlan }
 export type CourseReview = CourseSelection & { products: CourseCatalogProduct[]; selection_token: string }
 type CourseDraftContent = CourseSelection & { tracking_plan: CourseTrackingPlan; presentation?: CoursePresentation | null }
@@ -141,7 +141,7 @@ export type CourseQuestionnaire = {
     profile_id: number; sex: ProfileData["sex"]; answers: CourseAnswers; medical: CourseHealthNotes; language: "ru" | "en" | "kz";
     details: CourseProfileDetails
 }
-export const reviewCourseQuestionnaire = (payload: CourseQuestionnaire & { feedback?: string; previous_product_ids?: number[] }) =>
+export const reviewCourseQuestionnaire = (payload: CourseQuestionnaire & { feedback?: string; previous_product_ids?: number[]; include_rationale?: boolean }) =>
     apiPost<CourseReview, typeof payload>(`${endpoint}/course-review`, payload, proof)
 export const draftMentorCourse = (payload: {
     questionnaire: CourseQuestionnaire; selection_token: string; product_ids: number[]; feedback?: string; previous?: CourseDraftContent; include_presentation?: boolean;

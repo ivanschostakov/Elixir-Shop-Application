@@ -83,7 +83,7 @@ function courseFlow(initialState = {}) {
         },
     }
     const goals = [], drafts = [], writes = [], entries = [], reads = [], catalogReads = [], openedProducts = [], questions = []
-    const journal = { id: 25, name: "Paper journal", image_url: "" }
+    const journal = { id: 25, name: "Paper journal", image_url: "", rationale: "Подходит для ежедневных записей о привычках." }
     const bottle = { id: 26, name: "Water bottle", image_url: "" }
     const catalogPlan = ids => ({ topics: ["wellbeing"], products: ids.map(product_id => ({ product_id, topic: "wellbeing" })) })
     const { MentorCourseScreen } = loadTs("screens/chat/mentor-course.tsx", {
@@ -144,7 +144,7 @@ function courseFlow(initialState = {}) {
         cursor = 0
         const { type: Navigator, props } = MentorCourseScreen({ controller, active: true, onClose() { closeCount++ }, onChat(...args) { questions.push(args) },
             onProduct(id) { openedProducts.push(id) } }).props.children
-        const node = collect(Navigator(props)).find(item => item.type === type && (label === undefined || item.props.label === label))
+        const node = collect(Navigator(props)).find(item => item.type === type && (label === undefined || (type === "CourseText" ? item.props.children : item.props.label) === label))
         return node?.props
     }
     const find = (type, label) => {
@@ -158,7 +158,7 @@ function courseFlow(initialState = {}) {
 }
 
 test("users can revise product and course drafts, then confirm and see the saved program", async () => {
-    const { find, press, flush, goals, drafts, writes, catalogReads, openedProducts } = courseFlow()
+    const { find, findMaybe, press, flush, goals, drafts, writes, catalogReads, openedProducts } = courseFlow()
     const survey = find("CourseSurvey")
     assert.equal(survey.page, "goal")
     assert.deepEqual(goals, [])
@@ -175,6 +175,10 @@ test("users can revise product and course drafts, then confirm and see the saved
     assert.equal(goals.length, 1)
     assert.equal(goals[0].answers.goal, "Хочу спокойнее проводить вечера")
     assert.equal(find("CourseFrame").page, "recommendations")
+    assert.equal(goals[0].include_rationale, true)
+    assert.ok(find("CourseText", "Подходит для ежедневных записей о привычках."))
+    assert.ok(find("CourseText", "В каталоге не указано, как товар связан с вашей целью."))
+    assert.equal(findMaybe("CourseText", "Самочувствие"), undefined)
     assert.equal(find("CourseButton", "Подтвердить выбор").disabled, true)
     assert.deepEqual(writes, [])
     assert.deepEqual(drafts, [])

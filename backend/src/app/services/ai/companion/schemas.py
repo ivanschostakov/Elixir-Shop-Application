@@ -573,6 +573,7 @@ class CourseReviewRequest(StrictModel):
     details: CourseProfileDetails | None = None
     feedback: str = Field(default="", max_length=1500)
     previous_product_ids: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list, max_length=MAX_COURSE_PRODUCTS)
+    include_rationale: bool = False
 
     @model_validator(mode="after")
     def complete_health_answers(self):
@@ -588,10 +589,20 @@ class CourseSelection(StrictModel):
     catalog_plan: CourseCatalogPlan
 
 
+class CourseProductRationale(StrictModel):
+    product_id: int = Field(gt=0)
+    excerpt: str | None = Field(max_length=240)
+
+
+class CourseSelectionWithRationale(CourseSelection):
+    rationales: list[CourseProductRationale] = Field(max_length=MAX_COURSE_PRODUCTS)
+
+
 class CourseProductRead(StrictModel):
     id: int
     name: str
     image_url: str
+    rationale: str | None = None
 
 
 class CourseReview(CourseSelection):

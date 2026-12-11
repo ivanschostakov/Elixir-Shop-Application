@@ -172,3 +172,34 @@ def test_course_review_trace_logs_full_bodies_only_for_debug_request(caplog):
         assert json.loads(response_body)["provider_field"] == "full body"
 
     asyncio.run(run())
+
+
+def test_course_rationale_only_displays_an_excerpt_from_the_same_product(monkeypatch):
+    grounded = "Помогает вести ежедневные записи о привычках."
+    products = [
+        SimpleNamespace(id=23, name="Paper journal", image_url="", description=f"<style>p {{ color: red; }}</style><p>{grounded}</p>"),
+        SimpleNamespace(id=24, name="Bottle", image_url="", description="<p>Бутылка для воды&nbsp;с крышкой.</p>"),
+    ]
+    model = SimpleNamespace(review_course_questionnaire=AsyncMock(return_value={
+        "focus": "goal",
+        "catalog_plan": {"topics": ["habits"], "products": [
+            {"product_id": 23, "topic": "habits"}, {"product_id": 24, "topic": "habits"},
+        ]},
+        "rationales": [{"product_id": 23, "excerpt": grounded}, {"product_id": 24, "excerpt": grounded}],
+    }))
+    monkeypatch.setattr(ai, "get_professor_client", lambda: model)
+    monkeypatch.setattr(service, "require_mentor_ai_consent", AsyncMock())
+    monkeypatch.setattr(service, "profile_for", AsyncMock(return_value=SimpleNamespace(id=9, enabled=True, data={"sex": "male"})))
+    monkeypatch.setattr(rate_limit, "enforce_rate_limit", AsyncMock())
+    monkeypatch.setattr(companion, "available_course_products", AsyncMock(return_value=products))
+
+    async def run():
+        result = await course_review(questionnaire(include_rationale=True), SimpleNamespace(), SimpleNamespace(id=1),
+                                     SimpleNamespace(commit=AsyncMock()))
+        inputs, schema = model.review_course_questionnaire.call_args.args
+        assert [item["description"] for item in inputs["catalog"]] == [grounded, "Бутылка для воды с крышкой."]
+        assert "rationales" in schema["required"]
+        assert [item.id for item in result.products] == [23, 24]
+        assert [item.rationale for item in result.products] == [grounded, None]
+
+    asyncio.run(run())

@@ -23,6 +23,8 @@ export const mentorTranslations: Record<string, { en: string; kz: string }> = {
     "В программу пока не добавлены позиции.": { en: "No items added to the program yet.", kz: "Бағдарламаға әзірге ештеңе қосылмаған." },
     "Предыдущая страница": { en: "Previous page", kz: "Алдыңғы бет" },
     "Следующая страница": { en: "Next page", kz: "Келесі бет" },
+    "Почему в подборке · по описанию в каталоге": { en: "Why it was suggested · from the catalog", kz: "Ұсынылу себебі · каталог бойынша" },
+    "В каталоге не указано, как товар связан с вашей целью.": { en: "The catalog does not say how this product relates to your goal.", kz: "Каталогта бұл тауардың мақсатыңызға қандай қатысы бар екені көрсетілмеген." },
     "Подбор товаров": { en: "Product selection", kz: "Тауарларды іріктеу" },
     "Выберите товары для курса": { en: "Choose products for your course", kz: "Курсқа тауарларды таңдаңыз" },
     "Выбрать товар": { en: "Select product", kz: "Тауарды таңдау" },
