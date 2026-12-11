@@ -4,6 +4,7 @@ import { mentorText as mt } from "@/i18n/mentor-translations"
 import { useLanguage } from "@/providers/language-provider"
 import type { useCompanion } from "@/screens/chat/companion"
 import { CompanionActionCancelled } from "@/screens/chat/companion-consent"
+import type { CourseResume } from "@/screens/chat/mentor-course"
 import { MentorMainScreen, type MentorChatRenderer } from "@/screens/chat/mentor-main"
 import type { MentorTab } from "@/screens/chat/mentor-navigation"
 import { MentorOnboarding } from "@/screens/chat/mentor-onboarding"
@@ -19,9 +20,9 @@ import { getErrorMessage } from "@/utils/errors"
 
 type Controller = ReturnType<typeof useCompanion>
 
-export function MentorSetup({ controller: c, onClose, renderChat, visible = true, onDismiss, initialTab, onExitToShop, onProduct }: {
+export function MentorSetup({ controller: c, onClose, renderChat, visible = true, onDismiss, initialTab, onExitToShop, onProduct, courseResume }: {
     controller: Controller; onClose: () => void; renderChat: MentorChatRenderer; visible?: boolean; onDismiss?: () => void;
-    initialTab?: MentorTab; onExitToShop?: () => void; onProduct?: (id: number) => void
+    initialTab?: MentorTab; onExitToShop?: () => void; onProduct?: (id: number, resume: CourseResume) => void; courseResume?: CourseResume | null
 }) {
     useLanguage()
     const colors = useMentorPalette()
@@ -114,7 +115,7 @@ export function MentorSetup({ controller: c, onClose, renderChat, visible = true
     const stage = readyContent()
 
     function readyContent() {
-        if (view === "home") return <MentorMainScreen controller={{ ...c, state: currentState }} onClose={exitToShop} onContinue={openOptional} renderChat={renderChat} initialTab={initialTab} visible={visible} courseBack={courseBack} onProduct={onProduct} />
+        if (view === "home") return <MentorMainScreen controller={{ ...c, state: currentState }} onClose={exitToShop} onContinue={openOptional} renderChat={renderChat} initialTab={initialTab} visible={visible} courseBack={courseBack} onProduct={onProduct} courseResume={courseResume} />
         if (view === "nutrition") return <MentorNutritionResult state={currentState} onContinue={openOptional} onDecline={() => setView("home")} onBack={() => { submission.current = null; setView("form") }} onClose={close} />
         if (view === "optional") return <MentorOptionalOnboarding value={optional} onChange={changeOptional} step={optionalStep} onBack={() => { if (savingRef.current) return; submission.current = null; setError(""); if (optionalStep) setOptionalStep(optionalStep - 1); else setView("nutrition") }} onClose={close} onNext={saveOptional} saving={saving} editingLocked={saving && pendingOptionalStep.current === optionalStep} error={error} />
         return undefined

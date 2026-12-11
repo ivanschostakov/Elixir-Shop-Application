@@ -26,6 +26,8 @@ import * as DocumentPicker from "expo-document-picker"
 import * as ImagePicker from "expo-image-picker"
 import * as SecureStore from "expo-secure-store"
 import { useLocalSearchParams, useRouter } from "expo-router"
+import { useIsFocused } from "@react-navigation/native"
+import type { CourseResume } from "./mentor-course"
 
 import { EmptyState } from "@/components/content/empty-state"
 import { useApplyScreenTemplate } from "@/components/templates/screen-template.hooks"
@@ -188,6 +190,9 @@ function ChatScreenContent({ mentor }: { mentor?: EmbeddedMentor } = {}) {
     const companion = mentor?.controller ?? ownCompanion
     const [mentorOpen, setMentorOpen] = useState(false)
     const mentorDestination = useRef<"home" | number | null>(null)
+    const [mentorCourseResume, setMentorCourseResume] = useState<CourseResume | null>(null)
+    const shopReturn = useRef<{ left: boolean } | null>(null)
+    const routeFocused = useIsFocused()
     const [mentorVisited, setMentorVisited] = useState(false)
     const [mentorInitialTab, setMentorInitialTab] = useState<MentorTab>("nutrition")
     const resolveMentorChat = async () => mentorChat ? companion.resolveEnabled() : false
@@ -217,7 +222,25 @@ function ChatScreenContent({ mentor }: { mentor?: EmbeddedMentor } = {}) {
         if (mentorChat && screenActive && aiContentReady && composerDockHeight > 0) settleFollowingConversation()
     }, [mentorChat, screenActive, aiContentReady, composerDockHeight, settleFollowingConversation])
     const showConversation = useCallback(() => { followLatest() }, [followLatest])
-    const openMentor = useCallback(() => { mentorDestination.current = null; Keyboard.dismiss(); setMentorInitialTab("nutrition"); setMentorVisited(true); setMentorOpen(true) }, [])
+    const openMentor = useCallback(() => {
+        mentorDestination.current = null
+        shopReturn.current = null
+        setMentorCourseResume(null)
+        Keyboard.dismiss()
+        setMentorInitialTab("nutrition")
+        setMentorVisited(true)
+        setMentorOpen(true)
+    }, [])
+    useEffect(() => {
+        const pending = shopReturn.current
+        if (!pending) return
+        if (!routeFocused) pending.left = true
+        else if (pending.left) {
+            shopReturn.current = null
+            setMentorInitialTab("course")
+            setMentorOpen(true)
+        }
+    }, [routeFocused])
     const voiceStatusVisible = voiceRecording || voiceTranscribing
     const messageMediaWidth = Math.min(screenWidth * 0.68, MESSAGE_IMAGE_MAX_WIDTH)
     const messageTextWidth = Math.max(180, Math.min(screenWidth * 0.74, 330))
@@ -745,6 +768,11 @@ function ChatScreenContent({ mentor }: { mentor?: EmbeddedMentor } = {}) {
         closeMentor()
         if (Platform.OS !== "ios") requestAnimationFrame(finishMentorDismiss)
     }
+    const openMentorProduct = (productId: number, resume: CourseResume) => {
+        setMentorCourseResume(resume)
+        shopReturn.current = { left: false }
+        leaveMentorFor(productId)
+    }
     const handleBack = () => {
         if (mentor) mentor.onBack()
         else if (chatMode === "community" && topicNavigation) topicNavigation.onBack()
@@ -1051,7 +1079,8 @@ function ChatScreenContent({ mentor }: { mentor?: EmbeddedMentor } = {}) {
             {overlaysChatChrome ? <ChatEdgeBlur dark={isDark} topEdge style={[chatScreenStyles.dialogTopBlur, { height: headerHeight + 10 }]} /> : null}
             </ChatKeyboardLayout>
             {mentorAvailable && mentorVisited ? <MentorSetup controller={companion} visible={mentorOpen} onClose={closeMentor}
-                onExitToShop={() => leaveMentorFor("home")} onProduct={leaveMentorFor} onDismiss={finishMentorDismiss}
+                onExitToShop={() => leaveMentorFor("home")} onProduct={openMentorProduct} onDismiss={finishMentorDismiss}
+                courseResume={mentorCourseResume}
                 initialTab={mentorInitialTab} renderChat={props => <MentorChatScreen {...props} controller={companion} />} /> : null}
         </View>
     )

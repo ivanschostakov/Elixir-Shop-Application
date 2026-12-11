@@ -82,20 +82,23 @@ function courseFlow(initialState = {}) {
             slots[i] = { deps, cleanup: callback() }
         },
     }
-    const goals = [], drafts = [], writes = [], entries = [], reads = [], catalogReads = [], openedProducts = [], questions = []
-    const journal = { id: 25, name: "Paper journal", image_url: "", rationale: "Подходит для ежедневных записей о привычках." }
+    const goals = [], drafts = [], writes = [], entries = [], reads = [], catalogReads = [], openedProducts = [], questions = [], departures = []
+    let resume = null
+    const journal = { id: 25, name: "Paper journal", image_url: "", price_from: "790", usefulness_score: 93,
+        rationale_headline: "Ежедневные записи", rationale: "Подходит для ежедневных записей о привычках." }
     const bottle = { id: 26, name: "Water bottle", image_url: "" }
     const catalogPlan = ids => ({ topics: ["wellbeing"], products: ids.map(product_id => ({ product_id, topic: "wellbeing" })) })
     const { MentorCourseScreen } = loadTs("screens/chat/mentor-course.tsx", {
         react, "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
-        "react-native": { ...symbols("ActivityIndicator Image TextInput View"), StyleSheet: { create: styles => styles }, Keyboard: { dismiss() {} } },
+        "react-native": { ...symbols("ActivityIndicator Image TextInput View"), StyleSheet: { create: styles => styles }, Keyboard: { dismiss() {} }, Linking: {}, Alert: {} },
         "@/providers/language-provider": { useLanguage: () => ({ language: "ru" }) },
+        "@/components/content/product-content": { formatProductPrice: value => value == null ? null : value + " ₽" },
         "@/services/api/ai-data-consent": { ensureAiDataConsent: async () => {}, AiConsentDeclinedError: class extends Error {} },
         "@/services/api/companion": {
             reviewCourseQuestionnaire: async input => {
                 goals.push(input)
                 const products = input.feedback ? [journal] : [journal, bottle]
-                return { focus: "wellbeing", catalog_plan: catalogPlan(products.map(item => item.id)), products, selection_token: `selection-${goals.length}` }
+                return { focus: "wellbeing", catalog_plan: catalogPlan(products.map(item => item.id)), products, selection_token: `selection-${goals.length}`, suggested_product_id: 25 }
             },
             draftMentorCourse: async input => {
                 drafts.push(input)
@@ -138,12 +141,12 @@ function courseFlow(initialState = {}) {
         return this.state
     } }
     const collect = node => Array.isArray(node) ? node.flatMap(collect) : node?.props
-        ? [node, ...collect(node.props.children), ...collect(node.props.footer)] : []
+        ? [node, ...collect(node.props.children), ...collect(node.props.footer), ...collect(node.props.overlay)] : []
     let closeCount = 0
     const findMaybe = (type, label) => {
         cursor = 0
         const { type: Navigator, props } = MentorCourseScreen({ controller, active: true, onClose() { closeCount++ }, onChat(...args) { questions.push(args) },
-            onProduct(id) { openedProducts.push(id) } }).props.children
+            onProduct(id, snapshot) { openedProducts.push(id); departures.push(snapshot) }, resume }).props.children
         const node = collect(Navigator(props)).find(item => item.type === type && (label === undefined || (type === "CourseText" ? item.props.children : item.props.label) === label))
         return node?.props
     }
@@ -154,11 +157,12 @@ function courseFlow(initialState = {}) {
     }
     const press = label => find("CourseButton", label).onPress()
     const flush = () => new Promise(resolve => setImmediate(resolve))
-    return { find, findMaybe, press, flush, goals, drafts, writes, reads, catalogReads, openedProducts, questions, controller, closeCount: () => closeCount }
+    return { find, findMaybe, press, flush, goals, drafts, writes, reads, catalogReads, openedProducts, questions, controller,
+        returnFromProduct() { slots.length = 0; resume = departures.at(-1) }, closeCount: () => closeCount }
 }
 
 test("users can revise product and course drafts, then confirm and see the saved program", async () => {
-    const { find, findMaybe, press, flush, goals, drafts, writes, catalogReads, openedProducts } = courseFlow()
+    const { find, findMaybe, press, flush, goals, drafts, writes, catalogReads, openedProducts, returnFromProduct } = courseFlow()
     const survey = find("CourseSurvey")
     assert.equal(survey.page, "goal")
     assert.deepEqual(goals, [])
@@ -175,21 +179,31 @@ test("users can revise product and course drafts, then confirm and see the saved
     assert.equal(goals.length, 1)
     assert.equal(goals[0].answers.goal, "Хочу спокойнее проводить вечера")
     assert.equal(find("CourseFrame").page, "recommendations")
-    assert.equal(goals[0].include_rationale, true)
+    assert.equal(goals[0].include_ranking, true)
+    assert.equal(find("CourseFrame").title, "Ваш курс")
+    assert.ok(find("CourseText", "Ежедневные записи"))
+    assert.ok(find("CourseText", "От 790 ₽"))
     assert.ok(find("CourseText", "Подходит для ежедневных записей о привычках."))
-    assert.ok(find("CourseText", "В каталоге не указано, как товар связан с вашей целью."))
+    assert.ok(find("CourseText", "Связь с вашей целью пока не подтверждена."))
     assert.equal(findMaybe("CourseText", "Самочувствие"), undefined)
-    assert.equal(find("CourseButton", "Подтвердить выбор").disabled, true)
+    assert.equal(find("CourseButton", "Выбрать за меня").disabled, false)
     assert.deepEqual(writes, [])
     assert.deepEqual(drafts, [])
-    find("CourseField", "Что изменить?").onChangeText("Только бумажный дневник")
-    press("Отправить комментарий")
+    assert.equal(findMaybe("CourseField", "Что изменить в подборке?"), undefined)
+    press("Изменить подборку")
+    find("CourseField", "Что изменить в подборке?").onChangeText("Только бумажный дневник")
+    press("Применить")
     await flush()
     assert.equal(goals[1].feedback, "Только бумажный дневник")
     assert.deepEqual(goals[1].previous_product_ids, [25, 26])
+    press("Выбрать за меня")
+    assert.equal(find("CourseButton", "Подтвердить выбор").disabled, false)
     press("Открыть карточку")
     assert.deepEqual(openedProducts, [25])
-    press("Выбрать товар")
+    returnFromProduct()
+    assert.equal(find("CourseFrame").page, "recommendations")
+    assert.equal(find("CourseButton", "Подтвердить выбор").disabled, false)
+    assert.equal(goals.length, 2)
     press("Подтвердить выбор")
     await flush()
     assert.equal(find("CourseFrame").page, "draft")
@@ -197,8 +211,9 @@ test("users can revise product and course drafts, then confirm and see the saved
     assert.equal(drafts[0].selection_token, "selection-2")
     assert.equal(drafts[0].include_presentation, true)
     assert.deepEqual(writes, [])
-    find("CourseField", "Что изменить?").onChangeText("Хочу оценить регулярность")
-    press("Отправить комментарий")
+    press("Изменить курс")
+    find("CourseField", "Что изменить в курсе?").onChangeText("Хочу оценить регулярность")
+    press("Применить")
     await flush()
     assert.deepEqual(drafts[1].product_ids, [25])
     assert.equal(drafts[1].feedback, "Хочу оценить регулярность")

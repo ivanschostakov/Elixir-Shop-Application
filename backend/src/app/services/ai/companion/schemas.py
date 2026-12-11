@@ -574,6 +574,7 @@ class CourseReviewRequest(StrictModel):
     feedback: str = Field(default="", max_length=1500)
     previous_product_ids: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list, max_length=MAX_COURSE_PRODUCTS)
     include_rationale: bool = False
+    include_ranking: bool = False
 
     @model_validator(mode="after")
     def complete_health_answers(self):
@@ -598,16 +599,43 @@ class CourseSelectionWithRationale(CourseSelection):
     rationales: list[CourseProductRationale] = Field(max_length=MAX_COURSE_PRODUCTS)
 
 
+class CourseRankedRationale(CourseProductRationale):
+    headline: str | None = Field(max_length=72)
+    description: str | None = Field(max_length=340)
+    score: int = Field(ge=0, le=100)
+    source: Literal["catalog", "vector", "web"] | None
+
+
+class CourseRankedSelection(CourseSelection):
+    rationales: list[CourseRankedRationale] = Field(max_length=MAX_COURSE_PRODUCTS)
+
+
+class CourseExternalEvidence(StrictModel):
+    product_id: int = Field(gt=0)
+    text: str = Field(min_length=16, max_length=500)
+    source: Literal["vector", "web"]
+    reference: str = Field(min_length=1, max_length=600)
+
+
+class CourseExternalEvidenceResult(StrictModel):
+    evidence: list[CourseExternalEvidence] = Field(max_length=MAX_COURSE_PRODUCTS)
+
+
 class CourseProductRead(StrictModel):
     id: int
     name: str
     image_url: str
     rationale: str | None = None
+    rationale_headline: str | None = None
+    usefulness_score: int | None = None
+    price_from: Decimal | None = None
+    source_url: str | None = None
 
 
 class CourseReview(CourseSelection):
     products: list[CourseProductRead]
     selection_token: str
+    suggested_product_id: int | None = None
 
 
 class CourseDraftContent(CourseSelection):

@@ -203,3 +203,58 @@ def test_course_rationale_only_displays_an_excerpt_from_the_same_product(monkeyp
         assert [item.rationale for item in result.products] == [grounded, None]
 
     asyncio.run(run())
+
+def test_ranked_course_prefers_catalog_and_sorts_with_grounded_scores(monkeypatch):
+    products = [
+        SimpleNamespace(id=23, name="Journal", image_url="", description="Reusable notebook for daily habit notes.", variants=[]),
+        SimpleNamespace(id=24, name="Bottle", image_url="", description="Insulated bottle.", variants=[]),
+        SimpleNamespace(id=25, name="Container", image_url="", description="", variants=[]),
+    ]
+    initial = {
+        "focus": "goal", "catalog_plan": {"topics": ["habits"], "products": [
+            {"product_id": product.id, "topic": "habits"} for product in products
+        ]},
+        "rationales": [
+            {"product_id": 23, "excerpt": "Reusable notebook for daily habit notes.", "headline": "Habit notes",
+             "description": "Supports keeping a daily record.", "score": 82, "source": "catalog"},
+            {"product_id": 24, "excerpt": "Unsubstantiated product description.", "headline": "Unsupported",
+             "description": "Would be suppressed.", "score": 100, "source": "catalog"},
+        ],
+    }
+    followup = {
+        "focus": "goal", "catalog_plan": {"topics": ["habits"], "products": [{"product_id": 25, "topic": "habits"}]},
+        "rationales": [
+            {"product_id": 25, "excerpt": "Divided layout for advance preparation.", "headline": "Advance preparation",
+             "description": "Organize the next day in advance.", "score": 89, "source": "vector"},
+        ],
+    }
+    model = SimpleNamespace(
+        review_course_questionnaire=AsyncMock(side_effect=[initial, followup]),
+        lookup_course_product_evidence=AsyncMock(return_value={
+            "evidence": [{"product_id": 25, "text": "Divided layout for advance preparation.", "source": "vector", "reference": "file-one"},
+                         {"product_id": 25, "text": "Keeps contents separate for packing.", "source": "web", "reference": "https://example.org/source"}],
+        }),
+    )
+    monkeypatch.setattr(ai, "get_professor_client", lambda: model)
+    monkeypatch.setattr(service, "require_mentor_ai_consent", AsyncMock())
+    monkeypatch.setattr(service, "profile_for", AsyncMock(return_value=SimpleNamespace(id=9, enabled=True, data={"sex": "male"})))
+    monkeypatch.setattr(rate_limit, "enforce_rate_limit", AsyncMock())
+    monkeypatch.setattr(companion, "available_course_products", AsyncMock(return_value=products))
+    monkeypatch.setattr(companion, "course_product_prices", AsyncMock(return_value={23: "790.00", 24: "410.00", 25: "500.00"}))
+
+    async def run():
+        result = await course_review(questionnaire(include_ranking=True), SimpleNamespace(), SimpleNamespace(id=1),
+                                     SimpleNamespace(commit=AsyncMock()))
+        assert result.suggested_product_id == 25
+        assert [row.id for row in result.products] == [25, 23, 24]
+        assert result.catalog_plan.product_ids == [25, 23, 24]
+        assert [row.usefulness_score for row in result.products] == [89, 82, 0]
+        assert result.products[0].model_dump(mode="json")["price_from"] == "500.00"
+        assert result.products[0].rationale_headline == "Advance preparation"
+        assert result.products[2].rationale is None
+        outbound = model.lookup_course_product_evidence.call_args.args[0]
+        assert [item["id"] for item in outbound] == [24, 25]
+        assert {key for item in outbound for key in item} == {"id", "name", "description", "characteristics"}
+        assert model.review_course_questionnaire.call_args.args[0]["supplemental_sources"][0]["source"] == "vector"
+
+    asyncio.run(run())

@@ -18,21 +18,25 @@ export function CourseSurface({ children }: { children: ReactNode }) {
     return <Palette.Provider value={colors}><View style={[styles.screen, { backgroundColor: colors.surface }]}>{children}</View></Palette.Provider>
 }
 
-export function CourseFrame({ title, page, step, steps = 2, onBack, onSettings, footer, children }: {
-    title: string; page: string; step?: number; steps?: number; onBack: () => void; onSettings?: () => void; footer?: ReactNode; children: ReactNode
+export function CourseFrame({ title, page, step, steps = 2, onBack, onSettings, footer, overlay, children }: {
+    title: string; page: string; step?: number; steps?: number; onBack: () => void; onSettings?: () => void; footer?: ReactNode; overlay?: ReactNode; children: ReactNode
 }) {
     const colors = useCourseColors()
     return <AppFormLayout style={styles.frame} testID={"mentor-course-" + page}>
-        <MentorHomeHeader title={title} onBack={onBack} onSettings={onSettings} settingsLabel={mt("Настройки курса")} />
-        {!!step && <View style={styles.stepRow}>
-            <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: steps, now: step }} style={[styles.progressTrack, { backgroundColor: colors.soft }]}>
-                <View style={[styles.progress, { width: `${step * 100 / steps}%`, backgroundColor: colors.green }]} />
-            </View>
-            <Text style={[styles.step, { color: colors.muted }]}>{step}/{steps}</Text>
-        </View>}
-        {page === "home" ? <View style={[styles.body, styles.fixedBody]}>{children}</View> :
-        <ScrollView key={page} style={styles.scroll} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">{children}</ScrollView>}
-        {footer ? <View style={styles.footer}>{footer}</View> : null}
+        <View style={styles.screen} pointerEvents={overlay ? "none" : "auto"}
+            accessibilityElementsHidden={!!overlay} importantForAccessibility={overlay ? "no-hide-descendants" : "auto"}>
+            <MentorHomeHeader title={title} onBack={onBack} onSettings={onSettings} settingsLabel={mt("Настройки курса")} />
+            {!!step && <View style={styles.stepRow}>
+                <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: steps, now: step }} style={[styles.progressTrack, { backgroundColor: colors.soft }]}>
+                    <View style={[styles.progress, { width: `${step * 100 / steps}%`, backgroundColor: colors.green }]} />
+                </View>
+                <Text style={[styles.step, { color: colors.muted }]}>{step}/{steps}</Text>
+            </View>}
+            {page === "home" ? <View style={[styles.body, styles.fixedBody]}>{children}</View> :
+            <ScrollView key={page} style={styles.scroll} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">{children}</ScrollView>}
+            {footer ? <View style={styles.footer}>{footer}</View> : null}
+        </View>
+        {overlay}
     </AppFormLayout>
 }
 
