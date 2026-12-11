@@ -722,6 +722,68 @@ def test_course_confirmation_uses_the_available_products_in_the_approved_draft(m
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("outcome, has_plan, partial", [("approved", True, False), ("amended", True, False),
+    ("rejected", True, False), ("approved", False, False), ("amended", False, False), ("rejected", False, False),
+    ("approved", True, True), ("amended", True, True)])
+def test_course_intake_consultation_stages_the_plan_and_applies_the_decision_once(monkeypatch, outcome, has_plan, partial):
+    from unittest.mock import AsyncMock
+    from src.app.services.ai.companion.course_preview import course_plan_digest, sign_course_preview
+    from src.app.services.ai.companion.schemas import CourseProgram
+
+    now = datetime(2030, 1, 2, 10, tzinfo=timezone.utc)
+    monkeypatch.setattr(service, "now_utc", lambda: now)
+    monkeypatch.setattr(service, "require_mentor_ai_consent", AsyncMock())
+
+    async def run():
+        async with database() as (db, user):
+            profile = await enable(db, user)
+            program = CourseProgram.model_validate({
+                "title": "Track routine", "answers": {"goal": "Track routine", "restrictions": "no", "topics": ["wellbeing"]},
+                "review_focus": "wellbeing", "catalog_plan": {"topics": ["wellbeing"], "products": []},
+                "tracking_plan": {"first_checkin": "record_baseline", "weekly_review": "review_routine"},
+                "intake_proposal": {"source_title": "Fixture protocol", "source_url": "https://example.test/protocol",
+                    "plan": {"name": "Fixture plan", "source": "ai_recommended_plan", "timezone": "UTC", "items": [
+                        {"name": "Fixture", "stages": [{"start_date": "2030-01-03", "end_date": "2030-01-03", "amount": 1,
+                                                          "unit": "tablet", "route": "oral", "times": ["12:00"]}]}]}},
+            })
+            proposed_plan = program.intake_proposal.plan
+            if not has_plan:
+                program.intake_proposal.plan = None
+            if partial:
+                program.intake_proposal.missing_products = ["Unresolved fixture"]
+            digest = course_plan_digest(program.answers, program.review_focus, program.catalog_plan, program.tracking_plan,
+                                        program.presentation, program.intake_proposal)
+            assert digest != course_plan_digest(program.answers, program.review_focus, program.catalog_plan, program.tracking_plan)
+            token = sign_course_preview("course", user.id, profile.id, version=profile.version, plan=digest)
+            await act(db, user, "course_program", expected_version=profile.version, course_program=program, action_token=token)
+            assert await service.current_plan(db, user.id) is None
+            assert not (await db.scalars(select(AICompanionEvent))).all()
+            assert not (await db.scalars(select(AICompanionReminder).where(AICompanionReminder.kind == "course"))).all()
+            modified = None
+            if outcome == "amended":
+                modified = proposed_plan.model_dump(mode="json")
+                modified["items"][0]["stages"][0]["times"] = ["15:00"]
+            action = Action(kind="course_intake_review", request_key=str(uuid4()), expected_version=profile.version,
+                            intake_decision={"outcome": outcome, "note": "Recorded after consultation"},
+                            plan=modified, plan_reminders=True)
+            if outcome == "approved" and (not has_plan or partial):
+                with pytest.raises(HTTPException, match="Внесите расписание"):
+                    await service.apply_action(db, user.id, action)
+                assert await service.current_plan(db, user.id) is None
+                return
+            first = await service.apply_action(db, user.id, action)
+            await db.commit()
+            assert await service.apply_action(db, user.id, action) == first
+            events = (await db.scalars(select(AICompanionEvent))).all()
+            reminders = (await db.scalars(select(AICompanionReminder).where(AICompanionReminder.kind == "course"))).all()
+            assert profile.course_program["intake_decision"]["outcome"] == outcome
+            assert len(events) == len(reminders) == (0 if outcome == "rejected" else 1)
+            if events:
+                assert events[0].scheduled_at.hour == (15 if outcome == "amended" else 12)
+                assert (await service.current_plan(db, user.id)).data["source"] == "user_supplied_plan"
+    asyncio.run(run())
+
+
 def test_course_help_is_private_read_only_and_idempotent(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock

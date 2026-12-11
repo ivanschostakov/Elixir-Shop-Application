@@ -12,6 +12,7 @@ from src.app.services.ai.companion import service
 from src.app.services.ai.companion.course_catalog import (
     available_course_products, course_category_index, course_product_cards, course_product_links, saved_course_products,
 )
+from src.app.services.ai.companion.course_intake import CourseIntakeUnavailable, propose_course_intakes
 from src.app.services.ai.companion.course_ranking import rank_course_products
 from src.app.services.ai.companion.course_preview import course_digest, course_plan_digest, read_course_preview, sign_course_preview
 from src.app.services.ai.companion.schemas import (
@@ -343,9 +344,10 @@ async def course_draft(payload: CourseDraftRequest, request: Request, user: User
             note.product_id: note.rationale for note in payload.candidate_context
             if signed_rationales.get(str(note.product_id)) == course_digest(note.rationale)
         }
+        cards = await course_product_cards(db, products)
         candidates = {item["id"]: {
             **item, "goal_relevance": scores[str(item["id"])], "ranked_rationale": verified_rationales.get(item["id"]),
-        } for item in (await course_product_cards(db, products)).values()}
+        } for item in cards.values()}
         product_ids = set(candidates)
         selection_input = {"candidate_products": list(candidates.values())}
     else:
@@ -355,7 +357,8 @@ async def course_draft(payload: CourseDraftRequest, request: Request, user: User
         products = await available_course_products(db, ids=payload.product_ids, include_details=True)
         if len(products) != len(product_ids):
             raise HTTPException(409, "Наличие товаров изменилось. Получите новую подборку.")
-        selection_input = {"selected_products": list((await course_product_cards(db, products)).values())}
+        cards = await course_product_cards(db, products)
+        selection_input = {"selected_products": list(cards.values())}
     if payload.auto_select:
         draft_schema = CourseAutoDraftPresentation if payload.include_presentation else CourseAutoDraftContent
     else:
@@ -372,8 +375,9 @@ async def course_draft(payload: CourseDraftRequest, request: Request, user: User
     await enforce_rate_limit(request, scope="mentor_course_draft", limit=5, window_seconds=60, key=str(user_id))
     await db.commit()
     explanation_by_id = {}
+    client = get_professor_client()
     try:
-        raw = await get_professor_client().draft_mentor_course(
+        raw = await client.draft_mentor_course(
             {**questionnaire, **selection_input, "feedback": payload.feedback.strip(),
              "previous": payload.previous.model_dump(mode="json") if payload.previous else None,
              **({"recorded_purposes": purposes} if payload.include_presentation else {})},
@@ -408,14 +412,24 @@ async def course_draft(payload: CourseDraftRequest, request: Request, user: User
         if payload.auto_select:
             raise HTTPException(422, "ИИ не смог обосновать выбор. Повторите автовыбор или выберите товары вручную.") from None
         raise HTTPException(503, "ИИ пока не смог подготовить курс. Попробуйте ещё раз.") from None
+    intake_proposal = None
+    if payload.include_intake_proposal and result_ids:
+        local_zone = Settings.model_validate(profile.settings).timezone
+        start = datetime.now(timezone_info(local_zone)).date() + timedelta(days=1)
+        try:
+            intake_proposal = await propose_course_intakes(client, [cards[item] for item in result.catalog_plan.product_ids],
+                                                           start, local_zone, language=questionnaire["language"])
+        except CourseIntakeUnavailable as error:
+            raise HTTPException(422, str(error)) from error
     digest = course_plan_digest(
         payload.questionnaire.answers.model_copy(update=questionnaire["answers"]),
-        result.focus, result.catalog_plan, result.tracking_plan, presentation,
+        result.focus, result.catalog_plan, result.tracking_plan, presentation, intake_proposal,
     )
     return CourseDraft(
         **result.model_dump(exclude={"choice_explanations"}),
         choice_explanations=[CourseDraftChoice(product_id=item, explanation=explanation_by_id[item])
                              for item in result.catalog_plan.product_ids if item in explanation_by_id],
+        intake_proposal=intake_proposal,
         preview_token=sign_course_preview("course", user_id, profile_id, version=version, plan=digest),
     )
 

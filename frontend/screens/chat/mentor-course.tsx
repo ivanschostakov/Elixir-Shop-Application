@@ -6,7 +6,7 @@ import { formatProductPrice } from "@/components/content/product-content"
 import { mentorText as mt } from "@/i18n/mentor-translations"
 import { draftMentorCourse, getCompanionEvents, getCompanionHealthNotes, getCourseCatalog, reviewCourseQuestionnaire } from "@/services/api/companion"
 import type {
-    CompanionAction, CompanionEvent, CourseCatalogProduct, CourseDraft, CourseDraftChoice, CourseHealthNotes,
+    CompanionAction, CompanionEvent, CourseCatalogProduct, CourseDraft, CourseDraftChoice, CourseHealthNotes, CourseIntakeProposal,
     CourseProfileDetails, CourseProgram, CourseQuestionnaire, CourseReview,
 } from "@/services/api/companion"
 import { addFavouriteProduct, getFavouriteProductStatus, removeFavouriteProduct } from "@/services/api/favourites"
@@ -25,7 +25,7 @@ import { MentorQuestionIcon } from "./mentor-question-icon"
 import { CourseMedicalStep } from "./mentor-health-notes"
 
 type Controller = ReturnType<typeof useCompanion>
-type Page = "home" | "goal" | "health" | "medical" | "profile" | "overview" | "settings" | "reminder" | "recommendations" | "draft" | "appointment" | "confirm" | "schedule" | "product"
+type Page = "home" | "goal" | "health" | "medical" | "profile" | "overview" | "settings" | "reminder" | "recommendations" | "draft" | "intake" | "appointment" | "confirm" | "schedule" | "product"
 type Mode = "program" | "appointment"
 type ScreenProps = { controller: Controller; active: boolean; onClose: () => void; onChat: (text: string, course?: MentorCourseQuestion) => void; onProduct?: (id: number, resume: CourseResume) => void; resume?: CourseResume | null; backRequest?: RefObject<(() => void) | null> }
 type Snapshot = { key: string; events: CompanionEvent[] }
@@ -99,6 +99,7 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, re
     const [draftCourse, setDraftCourse] = useState<CourseDraft | null>(restored?.draftCourse ?? null)
     const [productFeedback, setProductFeedback] = useState(restored?.productFeedback ?? "")
     const [draftFeedback, setDraftFeedback] = useState(restored?.draftFeedback ?? "")
+    const [intakeNote, setIntakeNote] = useState("")
     const [feedbackDialog, setFeedbackDialog] = useState<"products" | "draft" | null>(null)
     const [pending, setPending] = useState(false)
     const [failure, setFailure] = useState("")
@@ -226,7 +227,8 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, re
             focus: draftCourse.focus, catalog_plan: draftCourse.catalog_plan, tracking_plan: draftCourse.tracking_plan, presentation: draftCourse.presentation,
         } : undefined
         const result = await draftMentorCourse({
-            include_presentation: true, questionnaire: survey.questionnaire, selection_token: survey.result.selection_token,
+            include_presentation: true, include_intake_proposal: true,
+            questionnaire: survey.questionnaire, selection_token: survey.result.selection_token,
             product_ids: autoSelect ? [] : survey.result.products.filter(item => checked.includes(item.id)).map(item => item.id),
             ...(autoSelect ? {
                 auto_select: true,
@@ -250,15 +252,28 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, re
         reminder_time: program?.reminder_time ?? null, simple: program?.simple ?? false,
         review_focus: draftCourse.focus, catalog_plan: draftCourse.catalog_plan, tracking_plan: draftCourse.tracking_plan,
         ...(draftCourse.presentation ? { presentation: draftCourse.presentation } : {}),
+        ...(draftCourse.intake_proposal ? { intake_proposal: draftCourse.intake_proposal } : {}),
     } : null
     const approveDraft = () => run(async () => {
         if (!draftProgram || !survey || !draftCourse) return
         const value = draftProgram.started_on ? draftProgram : nextCourseWeek(draftProgram, today)
         await storeProgram(value, survey.questionnaire.details, survey.notes, draftCourse.preview_token)
         if (mounted.current) {
-            setSurvey(null); setDraftCourse(null); setViewMode("program"); setStack(["home"])
+            setSurvey(null); setDraftCourse(null); setViewMode("program")
+            setIntakeNote(""); setStack(draftProgram.intake_proposal ? ["home", "intake"] : ["home"])
         }
     })
+    const recordIntakeDecision = (outcome: "approved" | "rejected") => run(async () => {
+        await c.perform({ kind: "course_intake_review", expected_version: profile?.version,
+            intake_decision: { outcome, note: intakeNote.trim() } })
+        if (mounted.current) {
+            setIntakeNote("")
+            if (outcome === "approved") { setViewMode("appointment"); home() }
+        }
+    })
+    const editIntakes = (proposal: CourseIntakeProposal) => c.setEditor({ page: "plan", intakeNote: intakeNote.trim(),
+        proposal: { kind: "plan", summary: mt("Расписание после консультации"),
+            plan: proposal.plan ?? { name: program?.title ?? mt("Цель курса"), timezone: deviceCompanionTimezone(), items: [] } } })
     const bookAppointment = () => {
         if (plan && plan.data.items.some(item => item.stages.some(stage => stage.unit !== "event"))) { c.setEditor({ page: "plan" }); return }
         const simple = plan && plan.data.items.length === 1 && plan.data.items[0].stages.length === 1
@@ -313,6 +328,30 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, re
     const overview = (full = false) => program && <CourseOverview program={program} plan={plan?.data}
         products={selectedProducts ?? []} variantProducts={currentSelection?.variantProducts ?? {}} onProduct={openProduct}
         onDescription={() => go("overview")} full={full} />
+    const intakeSourceLink = (url: string, title?: string | null) => <Pressable accessibilityRole="link" onPress={() => {
+        void Linking.openURL(url).catch(error => setFailure(getErrorMessage(error)))
+    }}><CourseText type="accent">{title || mt("Источник")}</CourseText></Pressable>
+    const intakePreview = (proposal: CourseIntakeProposal) => <>
+        <CourseText type="heading">{mt("Черновик расписания приёмов")}</CourseText>
+        {proposal.plan ? <CourseAppointmentSchedule plan={proposal.plan} />
+            : <CourseText type="muted">{mt("Расписание заполняется после консультации.")}</CourseText>}
+        {proposal.source_url && intakeSourceLink(proposal.source_url, proposal.source_title)}
+        {!!proposal.missing_products?.length && <>
+            <CourseText type="heading">{mt("Уточнить схему у врача")}</CourseText>
+            <CourseText>{proposal.missing_products.join(", ")}</CourseText>
+        </>}
+        {!!proposal.references?.length && <>
+            <CourseText type="heading">{mt("Материалы для консультации")}</CourseText>
+            {proposal.references.map((item, index) => <CourseCard key={index}>
+                <CourseText type="heading">{item.product_name || item.source_title}</CourseText>
+                {!!item.excerpt && <CourseText>{item.excerpt}</CourseText>}
+                {item.suggested_times && <CourseText type="muted">{mt("Время в черновике предварительное. Уточните его у врача.")}</CourseText>}
+                {item.source_url ? intakeSourceLink(item.source_url, item.source_title)
+                    : item.product_name && item.source_title !== item.product_name && !!item.source_title
+                        && <CourseText type="muted">{item.source_title}</CourseText>}
+            </CourseCard>)}
+        </>}
+    </>
     const productCards = (items: CourseCatalogProduct[], canSelect = false, explanations: CourseDraftChoice[] = []) => items.map(item => {
         const selected = checked.includes(item.id)
         const explanation = explanations.find(choice => choice.product_id === item.id)?.explanation
@@ -419,9 +458,42 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, re
                     <CourseText type="heading">{mt("Товары для курса")}</CourseText>
                     {productCards(confirmedProducts, false, draftCourse.choice_explanations)}
                 </>}
+                {draftCourse.intake_proposal ? <>
+                    <CourseText type="muted">{mt("Покажите черновик врачу до начала приёмов.")}</CourseText>
+                    {intakePreview(draftCourse.intake_proposal)}
+                </> : confirmedProducts.length > 0 && <>
+                    <CourseText type="heading">{mt("Расписание приёмов")}</CourseText>
+                    <CourseText type="muted">{mt("Для выбранных вариантов нет проверенной схемы приёмов.")}</CourseText>
+                </>}
                 {button("Изменить курс", () => { setFailure(""); setFeedbackDialog("draft") }, "link")}
             </>
-            footer = button("Подтвердить курс", approveDraft)
+            footer = button(draftCourse.intake_proposal ? "Сохранить для консультации" : "Подтвердить курс", approveDraft)
+            break
+        }
+        case "intake": {
+            const proposal = program?.intake_proposal
+            if (!proposal) break
+            const canApprove = !!proposal.plan && !proposal.missing_products?.length
+            title = mt("Решение после консультации")
+            const decision = program.intake_decision
+            content = <>
+                {decision ? <>
+                    <CourseText type="heading">{mt({ approved: "Врач одобрил", amended: "Врач исправил", rejected: "Врач отклонил" }[decision.outcome])}</CourseText>
+                    <CourseText>{decision.note}</CourseText>
+                </> : <>
+                    <CourseText type="muted">{mt("Покажите черновик врачу до начала приёмов.")}</CourseText>
+                    {intakePreview(proposal)}
+                    <CourseField label={mt("Комментарий врача")} value={intakeNote} onChangeText={setIntakeNote}
+                        multiline maxLength={500} editable={!busy} />
+                    {plan && canApprove && <CourseText type="muted">{mt("Одобрение заменит будущие события действующего расписания.")}</CourseText>}
+                </>}
+            </>
+            if (!decision) footer = <>
+                {canApprove && button("Врач одобрил", () => recordIntakeDecision("approved"), "primary", !intakeNote.trim())}
+                {button(proposal.plan ? "Исправить после консультации" : "Внести расписание после консультации",
+                    () => editIntakes(proposal), canApprove ? "link" : "primary", !intakeNote.trim())}
+                {button("Врач отклонил", () => recordIntakeDecision("rejected"), "link", !intakeNote.trim())}
+            </>
             break
         }
         case "profile":
@@ -503,7 +575,10 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, re
                     <CourseText type="heading">{mt("Приёмы пептидов")}</CourseText>
                     {dayEvents.length ? <CoursePages key={day} items={dayEvents} rowHeight={courseIntakeRowHeight} render={eventRow} />
                         : recent && <CourseText type="muted">{mt(plan ? "На этот день нет событий." : "Расписание ещё не записано")}</CourseText>}
-                </> : overview()}
+                </> : <>
+                    {program.intake_proposal && button("Решение после консультации", () => go("intake"), "link")}
+                    {overview()}
+                </>}
             </>
             break
     }

@@ -262,6 +262,8 @@ class CourseProgram(StrictModel):
     catalog_plan: CourseCatalogPlan | None = None
     tracking_plan: CourseTrackingPlan | None = None
     presentation: CoursePresentation | None = None
+    intake_proposal: "CourseIntakeProposal | None" = None
+    intake_decision: "CourseIntakeDecision | None" = None
     _title = field_validator("title")(CourseGoalSummary.two_words.__func__)
 
     @model_validator(mode="after")
@@ -445,6 +447,27 @@ class PlanData(StrictModel):
     items: list[CourseItem] = Field(min_length=1, max_length=12)
     source: Literal["user_supplied_plan", "ai_recommended_plan"] = "user_supplied_plan"
     _zone = field_validator("timezone")(Settings.valid_timezone.__func__)
+
+
+class CourseIntakeReference(StrictModel):
+    product_name: str | None = Field(default=None, min_length=1, max_length=200)
+    excerpt: str | None = Field(default=None, min_length=16, max_length=500)
+    source_title: str | None = Field(default=None, max_length=500)
+    source_url: str | None = Field(default=None, pattern=r"^https://[^\s]+$", max_length=1000, exclude_if=lambda value: value is None)
+    suggested_times: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
+class CourseIntakeProposal(StrictModel):
+    plan: PlanData | None = None
+    source_title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)] | None = None
+    source_url: str | None = Field(default=None, pattern=r"^https://[^\s]+$", max_length=1000)
+    references: list[CourseIntakeReference] = Field(default_factory=list, max_length=MAX_COURSE_PRODUCTS)
+    missing_products: list[str] = Field(default_factory=list, max_length=MAX_COURSE_PRODUCTS, exclude_if=lambda value: not value)
+
+
+class CourseIntakeDecision(StrictModel):
+    outcome: Literal["approved", "amended", "rejected"]
+    note: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 
 
 class EntryData(StrictModel):
@@ -692,6 +715,7 @@ class CourseDraftRequest(StrictModel):
     feedback: str = Field(default="", max_length=1500)
     previous: CourseDraftRevision | None = None
     include_presentation: bool = False
+    include_intake_proposal: bool = False
     auto_select: bool = False
     candidate_context: list[CourseDraftCandidateContext] = Field(default_factory=list, max_length=MAX_COURSE_PRODUCTS)
 
@@ -712,13 +736,14 @@ class CourseDraftRequest(StrictModel):
 class CourseDraft(CourseDraftRevision):
     preview_token: str
     choice_explanations: list[CourseDraftChoice] = Field(default_factory=list, max_length=3)
+    intake_proposal: CourseIntakeProposal | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Action(StrictModel):
     meal_estimate_request: str | None = Field(default=None, min_length=8, max_length=64)
     request_key: str = Field(min_length=8, max_length=64)
     record_now: bool = False
-    kind: Literal["enable", "disable", "onboard", "onboarding_details", "profile", "settings", "plan", "plan_status", "workout_plan", "entry", "delete_entry", "event", "confirm", "cancel", "nutrition", "dialogue_confirm", "dialogue_cancel", "dialogue_undo", "dialogue_edit", "course_program", "health_notes"]
+    kind: Literal["enable", "disable", "onboard", "onboarding_details", "profile", "settings", "plan", "plan_status", "workout_plan", "entry", "delete_entry", "event", "confirm", "cancel", "nutrition", "dialogue_confirm", "dialogue_cancel", "dialogue_undo", "dialogue_edit", "course_program", "course_intake_review", "health_notes"]
     expected_version: int | None = Field(default=None, ge=1)
     resource_id: int | None = Field(default=None, gt=0)
     profile: ProfileData | None = None
@@ -728,6 +753,7 @@ class Action(StrictModel):
     plan: PlanData | None = None
     course_program: CourseProgram | None = None
     course_profile: CourseProfileDetails | None = None
+    intake_decision: CourseIntakeDecision | None = None
     health_notes: HealthNotes | None = None
     health_notes_consent: Literal["health-notes-v1"] | None = None
     plan_reminders: bool | None = None
@@ -751,4 +777,8 @@ class Action(StrictModel):
             raise ValueError("Анализы и историю здоровья можно изменить в профиле")
         if self.health_notes_consent is not None and self.health_notes is None:
             raise ValueError("Нет медицинских записей для сохранения")
+        if (self.kind == "course_intake_review") != (self.intake_decision is not None):
+            raise ValueError("Решение по расписанию сохраняется отдельно")
+        if self.intake_decision is not None and (self.intake_decision.outcome == "amended") != (self.plan is not None):
+            raise ValueError("Для исправления приложите обновлённое расписание")
         return self

@@ -104,6 +104,7 @@ function courseFlow(initialState = {}) {
                 drafts.push(input)
                 const productIds = input.auto_select ? [25, 26] : input.product_ids
                 return { focus: "wellbeing", catalog_plan: catalogPlan(productIds), preview_token: `preview-${drafts.length}`,
+                    ...(initialState.intakeProposal ? { intake_proposal: initialState.intakeProposal } : {}),
                     ...(input.auto_select ? { choice_explanations: [
                         { product_id: 25, explanation: "Дневник фиксирует регулярность привычки." },
                         { product_id: 26, explanation: "Бутылка помогает отмерять выпитую воду." },
@@ -142,7 +143,9 @@ function courseFlow(initialState = {}) {
         writes.push(action)
         const previous = this.state.profile
         if (action.kind === "entry") entries.push({ id: 1, version: 1, occurred_at: action.entry.occurred_at, data: action.entry })
-        this.state = { ...this.state, entries: [...entries], profile: { ...previous, version: previous.version + 1, course_program: action.course_program ?? previous.course_program } }
+        const course = action.course_program ?? previous.course_program
+        const course_program = action.kind === "course_intake_review" ? { ...course, intake_decision: action.intake_decision } : course
+        this.state = { ...this.state, entries: [...entries], profile: { ...previous, version: previous.version + 1, course_program } }
         return this.state
     } }
     const collect = node => Array.isArray(node) ? node.flatMap(collect) : node?.props
@@ -386,4 +389,43 @@ test("choose for me opens the AI draft with multiple selected products and saves
     flow.press("Подтвердить курс")
     await flow.flush()
     assert.deepEqual(flow.writes[0].course_program.catalog_plan.products.map(item => item.product_id), [25, 26])
+})
+
+for (const partial of [false, true]) test(`an intake draft is saved for consultation (partial: ${partial})`, async () => {
+    const intakeProposal = { plan: { name: "Fixture schedule", timezone: "UTC", items: [] },
+        source_title: "Fixture source", source_url: "https://example.test/source",
+        ...(partial ? { missing_products: ["Unresolved fixture"] } : {}) }
+    const flow = courseFlow({ intakeProposal })
+    const survey = flow.find("CourseSurvey")
+    survey.change({ ...survey.answers, goal: "Планировать привычки" })
+    flow.press("Далее")
+    const health = flow.find("CourseSurvey")
+    health.change({ ...health.answers, restrictions: "no" })
+    flow.press("Продолжить к подбору")
+    await flow.flush()
+    flow.press("Выбрать за меня")
+    await flow.flush()
+    assert.equal(flow.drafts[0].include_intake_proposal, true)
+    assert.deepEqual(flow.find("CourseAppointmentSchedule").plan, intakeProposal.plan)
+    assert.deepEqual(flow.writes, [])
+    flow.press("Сохранить для консультации")
+    await flow.flush()
+    assert.equal(flow.find("CourseFrame").page, "intake")
+    assert.equal(flow.writes.length, 1)
+    assert.equal(flow.writes[0].kind, "course_program")
+    assert.deepEqual(flow.writes[0].course_program.intake_proposal, intakeProposal)
+    if (partial) {
+        assert.ok(flow.find("CourseText", "Unresolved fixture"))
+        assert.equal(flow.findMaybe("CourseButton", "Врач одобрил"), undefined)
+        assert.equal(flow.find("CourseButton", "Исправить после консультации").disabled, true)
+        flow.find("CourseField", "Комментарий врача").onChangeText("Уточнили расписание")
+        assert.equal(flow.find("CourseButton", "Исправить после консультации").disabled, false)
+        return
+    }
+    assert.equal(flow.find("CourseButton", "Врач одобрил").disabled, true)
+    flow.find("CourseField", "Комментарий врача").onChangeText("Согласовано на консультации")
+    flow.press("Врач одобрил")
+    await flow.flush()
+    assert.equal(flow.writes[1].kind, "course_intake_review")
+    assert.deepEqual(flow.writes[1].intake_decision, { outcome: "approved", note: "Согласовано на консультации" })
 })

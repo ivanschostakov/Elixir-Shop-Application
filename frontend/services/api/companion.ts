@@ -11,13 +11,21 @@ export type CourseReviewFocus = "goal" | "wellbeing" | "doctor"
 export type CourseCatalogPlan = { topics: CourseTopic[]; products: { product_id: number; topic: CourseTopic }[] }
 export type CourseTrackingPlan = { first_checkin: "record_baseline" | "set_week_goal"; weekly_review: "compare_checkins" | "review_obstacles" | "review_routine" }
 export type CoursePresentation = { description: string; purposes: { product_id: number; purpose: string | null }[] }
-export type CourseProgram = { answers: CourseAnswers; title: string; started_on: string | null; week_start: string | null; reminder_time: string | null; simple: boolean; review_focus?: CourseReviewFocus | null; catalog_plan?: CourseCatalogPlan | null; tracking_plan?: CourseTrackingPlan | null; presentation?: CoursePresentation | null }
+export type CourseIntakeProposal = {
+    plan?: PlanData | null
+    source_title?: string | null
+    source_url?: string | null
+    references?: { product_name?: string | null; excerpt?: string | null; source_title?: string | null; source_url?: string | null; suggested_times?: boolean }[]
+    missing_products?: string[]
+}
+export type CourseIntakeDecision = { outcome: "approved" | "amended" | "rejected"; note: string }
+export type CourseProgram = { answers: CourseAnswers; title: string; started_on: string | null; week_start: string | null; reminder_time: string | null; simple: boolean; review_focus?: CourseReviewFocus | null; catalog_plan?: CourseCatalogPlan | null; tracking_plan?: CourseTrackingPlan | null; presentation?: CoursePresentation | null; intake_proposal?: CourseIntakeProposal | null; intake_decision?: CourseIntakeDecision | null }
 export type CourseCatalogProduct = { id: number; name: string; image_url: string; can_open?: boolean; rationale?: string | null; rationale_headline?: string | null; usefulness_score?: number | null; price_from?: Numeric | null; source_url?: string | null }
 type CourseSelection = { focus: Exclude<CourseReviewFocus, "doctor">; catalog_plan: CourseCatalogPlan }
 export type CourseReview = CourseSelection & { products: CourseCatalogProduct[]; selection_token: string; suggested_product_id?: number | null }
 type CourseDraftContent = CourseSelection & { tracking_plan: CourseTrackingPlan; presentation?: CoursePresentation | null }
 export type CourseDraftChoice = { product_id: number; explanation: string }
-export type CourseDraft = CourseDraftContent & { preview_token: string; choice_explanations?: CourseDraftChoice[] }
+export type CourseDraft = CourseDraftContent & { preview_token: string; choice_explanations?: CourseDraftChoice[]; intake_proposal?: CourseIntakeProposal | null }
 export type Nutrition = { kcal: Numeric; protein: Numeric; fat: Numeric; carbs: Numeric }
 export type ProfileData = {
     goal?: "weight_loss" | "weight_gain" | "custom" | "maintain" | "course"; custom_goal?: string; workout_plan?: WorkoutPlan | null; age?: number | null; sex?: "male" | "female" | null
@@ -93,11 +101,12 @@ export type HealthNotes = CourseHealthNotes & { lab_results: string; medical_his
 export type CompanionAction = {
     meal_estimate_request?: string
     record_now?: boolean
-    request_key?: string; kind: "enable" | "disable" | "onboard" | "onboarding_details" | "profile" | "settings" | "plan" | "plan_status" | "entry" | "delete_entry" | "event" | "confirm" | "cancel" | "nutrition" | "dialogue_confirm" | "dialogue_cancel" | "dialogue_edit" | "dialogue_undo" | "workout_plan" | "course_program" | "health_notes"
+    request_key?: string; kind: "enable" | "disable" | "onboard" | "onboarding_details" | "profile" | "settings" | "plan" | "plan_status" | "entry" | "delete_entry" | "event" | "confirm" | "cancel" | "nutrition" | "dialogue_confirm" | "dialogue_cancel" | "dialogue_edit" | "dialogue_undo" | "workout_plan" | "course_program" | "course_intake_review" | "health_notes"
     onboarding?: { goal: "weight_loss" | "weight_gain" | "maintain" | "custom"; custom_goal: string; age: number; sex: "male" | "female"; height_cm: Numeric; current_weight_kg: Numeric; target_weight_kg: Numeric; activity: "low" | "light" | "moderate" | "high" }
     onboarding_details?: { next_step: number; lifestyle?: string; preferences?: string; restrictions?: string; training_experience?: string; training_conditions?: string }
     workout_plan?: WorkoutPlan | null
     course_program?: CourseProgram; course_profile?: CourseProfileDetails; plan_reminders?: boolean
+    intake_decision?: CourseIntakeDecision
     health_notes?: Partial<HealthNotes> | null; health_notes_consent?: "health-notes-v1"
     expected_version?: number; resource_id?: number; profile?: ProfileData; settings?: CompanionSettings; plan?: PlanData
     entry?: EntryData; nutrition?: Nutrition; nutrition_rule_version?: string; status?: string; message_id?: number; action_id?: string; action_token?: string
@@ -146,7 +155,7 @@ export const reviewCourseQuestionnaire = (payload: CourseQuestionnaire & { feedb
     apiPost<CourseReview, typeof payload>(`${endpoint}/course-review`, payload, proof)
 export const draftMentorCourse = async (payload: {
     questionnaire: CourseQuestionnaire; selection_token: string; product_ids: number[]; feedback?: string;
-    previous?: CourseDraftContent; include_presentation?: boolean; auto_select?: boolean;
+    previous?: CourseDraftContent; include_presentation?: boolean; include_intake_proposal?: boolean; auto_select?: boolean;
     candidate_context?: { product_id: number; rationale: string }[];
 }) => {
     try {

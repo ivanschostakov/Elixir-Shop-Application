@@ -1,4 +1,6 @@
 import asyncio
+import json
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -10,6 +12,7 @@ from src.app.modules.users.me import companion
 from src.app.modules.users.me.companion import course_draft, course_review, service
 from src.app.services import rate_limit
 from src.app.services.ai.companion import course_catalog
+from src.app.services.ai.companion.course_intake import CourseIntakeUnavailable, REVIEWED_PROTOCOL_KIND, propose_course_intakes
 from src.app.services.ai.companion.schemas import Action, CourseDraftRequest, CourseReviewRequest
 from src.app.services.stock_visibility import StockVisibilityPolicy
 from src.integrations import ai
@@ -37,6 +40,131 @@ def questionnaire(**changes):
         "goal": "Set a goal", "restrictions": "yes", "pregnancy": "yes", "topics": ["wellbeing"],
     }, "medical": {"doctor_restrictions": "Discuss with doctor"}}
     return CourseReviewRequest.model_validate({**values, **changes})
+
+
+@pytest.mark.parametrize("kind, sku, expected", [(REVIEWED_PROTOCOL_KIND, "VAR-1", True), ("article", "VAR-1", False),
+                                                  (REVIEWED_PROTOCOL_KIND, "OTHER", False)])
+def test_intake_draft_distinguishes_reviewed_protocols_from_reference_material(kind, sku, expected):
+    protocol = {"title": "Fixture protocol", "source_url": "https://example.test/protocol", "eligibility": "Fixture only",
+                "items": [{"product_sku": "PRODUCT-1", "variant_sku": sku, "stages": [{
+                    "start_day": 0, "end_day": 2, "amount": 1, "unit": "tablet", "interval_days": 2,
+                    "times": ["12:00"], "route": "oral",
+                }]}]}
+    excerpt = "The report documents the studied population."
+    search = AsyncMock(return_value=SimpleNamespace(data=[SimpleNamespace(file_id="fixture-file", filename="Fixture.docx",
+        attributes={"kind": kind}, content=[SimpleNamespace(text=json.dumps(protocol)), SimpleNamespace(text=excerpt)])]))
+    extract = AsyncMock(return_value={"items": []})
+    client = SimpleNamespace(with_options=lambda **_: SimpleNamespace(vector_stores=SimpleNamespace(search=search)),
+                             extract_course_intakes=extract)
+    cards = [{"id": 1, "name": "Fixture", "sku": "PRODUCT-1", "variants": [{"id": 2, "sku": "VAR-1", "available": True}]}]
+    if expected:
+        result = asyncio.run(propose_course_intakes(client, cards, date(2030, 1, 3), "UTC"))
+    else:
+        with pytest.raises(CourseIntakeUnavailable, match="Недостаточно данных по позициям: Fixture"):
+            asyncio.run(propose_course_intakes(client, cards, date(2030, 1, 3), "UTC"))
+    assert search.call_args.kwargs["query"] == "Fixture"
+    assert "filters" not in search.call_args.kwargs
+    if expected:
+        assert result.plan.source == "ai_recommended_plan"
+        assert result.plan.items[0].variant_id == 2
+        assert result.plan.items[0].stages[0].end_date == date(2030, 1, 5)
+        assert result.references[0].source_url == protocol["source_url"]
+        extract.assert_not_awaited()
+    else:
+        assert extract.await_count == 2
+        assert extract.await_args.kwargs == {"web": True}
+
+
+@pytest.mark.parametrize("invalid", [None, "amount", "quote", "variant", "time", "source", "web_unavailable"])
+def test_course_draft_extracts_independent_schedules_from_catalog_and_documents(invalid):
+    usage = "Fixture A: take 1 tablet orally every two days for five days."
+    leaflet = "Fixture B: take 2 capsules orally at 20:30 daily for three days."
+    cards = [
+        {"id": 1, "name": "Fixture A", "sku": "A", "usage": usage,
+         "variants": [{"id": 11, "name": "Tablets", "sku": None, "available": True}]},
+        {"id": 2, "name": "Fixture B", "sku": "B",
+         "variants": [{"id": 22, "name": "Capsules", "sku": None, "available": True},
+                      {"id": 23, "name": "Unavailable", "sku": None, "available": False}]},
+    ]
+    async def search_product(*args, query, **kwargs):
+        if query == "Fixture A":
+            raise TimeoutError()
+        return SimpleNamespace(data=[SimpleNamespace(file_id="file-b", filename="Leaflet B.pdf",
+            attributes={}, content=[SimpleNamespace(text=leaflet)])])
+
+    search = AsyncMock(side_effect=search_product)
+    stage_b = {"start_day": 0, "end_day": 2, "amount": 2, "unit": "capsule", "interval_days": 1,
+               "times": ["20:30"], "suggested_times": False, "route": "oral"}
+    row = {"product_id": 2, "variant_id": 22, "source_id": 1, "excerpt": leaflet, "stages": [dict(stage_b)]}
+    if invalid == "amount": row["stages"][0]["amount"] = 5
+    if invalid == "time": row["stages"][0]["times"] = ["12:30"]
+    if invalid == "quote": row["excerpt"] = "An excerpt that does not exist."
+    if invalid == "variant": row["variant_id"] = 23
+    if invalid in {"source", "web_unavailable"}: row["source_id"] = 9
+    source_url = "https://dailymed.nlm.nih.gov/fixture-b"
+
+    async def extract_schedule(data, schema, *, web=False):
+        if web:
+            assert [product["id"] for product in data["products"]] == [2]
+            assert "sources" not in data["products"][0]
+            if invalid == "web_unavailable":
+                raise TimeoutError()
+            return {"items": [{"product_id": 2, "variant_id": 22, "excerpt": leaflet,
+                               "source_url": source_url, "stages": [stage_b]}]}
+        return {"items": [row, {"product_id": 1, "variant_id": 11, "source_id": 1,
+            "excerpt": usage, "stages": [{"start_day": 0, "end_day": 4, "amount": 1, "unit": "tablet", "interval_days": 2,
+                                         "times": ["08:00"], "suggested_times": True, "route": "oral"}]}]}
+
+    extract = AsyncMock(side_effect=extract_schedule)
+    client = SimpleNamespace(with_options=lambda **_: SimpleNamespace(vector_stores=SimpleNamespace(search=search)),
+                             extract_course_intakes=extract)
+    if invalid == "web_unavailable":
+        with pytest.raises(CourseIntakeUnavailable, match="Недостаточно данных по позициям: Fixture B"):
+            asyncio.run(propose_course_intakes(client, cards, date(2030, 1, 3), "UTC", language="en"))
+        return
+    result = asyncio.run(propose_course_intakes(client, cards, date(2030, 1, 3), "UTC", language="en"))
+    assert {call.kwargs["query"] for call in search.await_args_list} == {"Fixture A", "Fixture B"}
+    assert [variant["id"] for variant in extract.await_args_list[0].args[0]["products"][1]["variants"]] == [22]
+    assert result.plan.name == "Course schedule"
+    stage = result.plan.items[0].stages[0]
+    assert (stage.start_date, stage.end_date, stage.interval_days) == (date(2030, 1, 3), date(2030, 1, 7), 2)
+    assert stage.times[0].isoformat() == "08:00:00"
+    assert result.references[0].excerpt == usage
+    assert result.references[0].suggested_times
+    assert [item.variant_id for item in result.plan.items] == [11, 22]
+    assert result.plan.items[1].stages[0].times[0].isoformat() == "20:30:00"
+    assert result.references[1].excerpt == leaflet
+    assert result.references[1].source_url == (source_url if invalid else None)
+    assert extract.await_count == (2 if invalid else 1)
+    assert result.missing_products == []
+
+
+def test_web_intake_cites_only_sources_returned_by_the_search_tool():
+    from src.integrations.ai.client import ProfessorClient
+
+    returned = "https://dailymed.nlm.nih.gov/fixture"
+    missing = "https://dailymed.nlm.nih.gov/invented"
+    disallowed = "https://dailymed.nlm.nih.gov.example.test/fixture"
+    create = AsyncMock(return_value=SimpleNamespace(
+        output_text=json.dumps({"items": [{"source_url": url} for url in (returned, missing, disallowed)]}),
+        output=[SimpleNamespace(type="web_search_call", action=SimpleNamespace(
+            sources=[SimpleNamespace(url=url) for url in (returned, disallowed)],
+        ))],
+    ))
+
+    class StubClient(ProfessorClient):
+        def __init__(self):
+            pass
+
+        def with_options(self, **kwargs):
+            return SimpleNamespace(responses=SimpleNamespace(create=create))
+
+    result = asyncio.run(StubClient().extract_course_intakes({"products": [{"id": 1}]}, {}, web=True))
+    assert result == {"items": [{"source_url": returned}]}
+    sent = create.await_args.kwargs
+    assert sent["tool_choice"] == "required"
+    assert sent["tools"][0]["type"] == "web_search"
+    assert "dailymed.nlm.nih.gov" in sent["tools"][0]["filters"]["allowed_domains"]
 
 
 @pytest.mark.parametrize("note", ["", "   "])
@@ -154,6 +282,29 @@ def test_course_draft_and_revision_use_only_confirmed_products(monkeypatch, incl
             await course_draft(CourseDraftRequest(**arguments, product_ids=[24]), request, user, db)
         assert model.draft_mentor_course.await_count == 2
     asyncio.run(run())
+
+
+def test_course_draft_endpoint_does_not_sign_a_partial_schedule(monkeypatch):
+    from src.app.services.ai.companion.course_preview import course_digest, sign_course_preview
+
+    survey = questionnaire()
+    sanitized = {"answers": survey.answers.model_dump(mode="json"), "language": "ru"}
+    profile = SimpleNamespace(id=9, version=1, settings={})
+    monkeypatch.setattr(companion, "course_questionnaire", AsyncMock(return_value=(profile, sanitized)))
+    monkeypatch.setattr(rate_limit, "enforce_rate_limit", AsyncMock())
+    product = catalog_product(24, "Fixture product")
+    monkeypatch.setattr(companion, "available_course_products", AsyncMock(return_value=[product]))
+    monkeypatch.setattr(ai, "get_professor_client", lambda: SimpleNamespace(draft_mentor_course=AsyncMock(return_value={
+        "focus": "wellbeing", "catalog_plan": {"topics": ["wellbeing"], "products": [{"product_id": 24, "topic": "wellbeing"}]},
+        "tracking_plan": {"first_checkin": "record_baseline", "weekly_review": "review_routine"},
+    })))
+    monkeypatch.setattr(companion, "propose_course_intakes", AsyncMock(side_effect=CourseIntakeUnavailable("Нет полной схемы")))
+    payload = CourseDraftRequest(questionnaire=survey, product_ids=[24], include_intake_proposal=True,
+        selection_token=sign_course_preview("selection", 1, 9, questionnaire=course_digest(sanitized), products=[24]))
+
+    with pytest.raises(HTTPException, match="Нет полной схемы") as err:
+        asyncio.run(course_draft(payload, SimpleNamespace(), SimpleNamespace(id=1), SimpleNamespace(commit=AsyncMock())))
+    assert err.value.status_code == 422
 
 
 def test_course_review_trace_logs_full_bodies_only_for_debug_request(caplog):

@@ -3,10 +3,11 @@ import { StyleSheet, Switch, View } from "react-native"
 import { mentorText as mt } from "@/i18n/mentor-translations"
 import type { PlanData } from "@/services/api/companion"
 import { shiftCalendarDay } from "./companion-timezones"
-import { courseDayLabel, courseRangeLabel, courseWeekdays, type AppointmentDraft } from "./mentor-course-data"
+import { courseDayLabel, courseRangeLabel, courseRouteLabels, courseWeekdays, type AppointmentDraft } from "./mentor-course-data"
 import { CourseCalendar } from "./mentor-course-diary"
 import { CourseButton, CourseCard, CourseField, CourseRow, CourseText, courseLayout, useCourseColors } from "./mentor-course-ui"
 import { MentorReminderTime } from "./mentor-reminder-time"
+import { mentorUnitLabel } from "./mentor-data"
 
 export function CourseToggle({ label, value, change, disabled }: { label: string; value: boolean; change: (value: boolean) => void; disabled?: boolean }) {
     const c = useCourseColors()
@@ -51,11 +52,15 @@ export function CourseAppointmentSchedule({ plan }: { plan: PlanData }) {
             {item.stages.map((stage, j) => {
                 const when = [
                     stage.weekdays.map(day => mt(courseWeekdays[day])).join(", "),
+                    !stage.weekdays.length && stage.interval_days > 1 ? mt("Каждые {0} дн.", [stage.interval_days]) : null,
                     stage.times.map(time => time.slice(0, 5)).join(", "),
                 ].filter(Boolean).join(" · ")
+                const intake = stage.unit === "event" ? null : [`${stage.amount} ${mentorUnitLabel(stage.unit)}`,
+                    stage.route && courseRouteLabels()[stage.route]].filter(Boolean).join(" · ")
                 return <View key={j} style={styles.scheduleStage}>
                     <CourseText>{courseRangeLabel(stage.start_date, stage.end_date)}</CourseText>
                     {when ? <CourseText type="muted">{when}</CourseText> : null}
+                    {!!intake && <CourseText type="muted">{intake}</CourseText>}
                 </View>
             })}
         </View>)}

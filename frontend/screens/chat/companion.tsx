@@ -32,7 +32,7 @@ import { MentorProfileSummary } from "@/screens/chat/mentor-profile-summary"
 import { MentorHealthNotes } from "@/screens/chat/mentor-health-notes"
 
 type Page = "meal_group" | "water" | "food_help" | "meal_reminders" | "home" | "consent" | "profile" | "plan" | "meal" | "weight" | "wellbeing" | "nutrition" | "settings" | "journal" | "events" | "summary" | "supply" | "health_notes"
-type Editor = { page: Page; estimate?: EntryData; estimateRequest?: string; proposal?: Proposal; entry?: CompanionEntry; date?: string; mealType?: import("@/services/api/companion").MealType; mealKey?: string; parentMeal?: boolean; helpMode?: "suggest" | "product"; entryKind?: EntryData["kind"] }
+type Editor = { page: Page; estimate?: EntryData; estimateRequest?: string; proposal?: Proposal; intakeNote?: string; entry?: CompanionEntry; date?: string; mealType?: import("@/services/api/companion").MealType; mealKey?: string; parentMeal?: boolean; helpMode?: "suggest" | "product"; entryKind?: EntryData["kind"] }
 type Controller = ReturnType<typeof useCompanion>
 const unitLabels: Record<Unit, string> = { get mg() { return mt("мг") }, get mcg() { return mt("мкг") }, get g() { return mt("г") }, get ml() { return mt("мл") }, get capsule() { return mt("капсул") }, get tablet() { return mt("таблеток") }, get IU() { return mt("МЕ") } }
 const settingsDefault: CompanionSettings = { timezone: "UTC", nutrition_auto_eligible: false, course_reminders: false, daily_time: null, weight_time: null, weekly_time: null, weekly_day: 6, supply_reminders: false, supply_days: 7 }
@@ -393,12 +393,24 @@ function ManualForm({ controller: c, onSave, onChanged, onContinue }: { controll
             <Field label={mt("Комментарий")} multiline value={entry.note} onChange={note => setEntry({ ...entry, note })} />
             <Button label={editor.entry ? mt("Сохранить исправление") : mt("Подтвердить запись")} primary disabled={c.busy} onPress={saveEntry} />
         </> : null}
-        {page === "plan" ? <><Copy>{mt("Перенесите готовую схему. Каждый этап задаётся отдельно. При обновлении старые отметки сохранятся, будущие события заменятся. Укажите фактический остаток на момент обновления.")}</Copy><Field label={mt("Название курса")} value={plan.name} onChange={name => setPlan({ ...plan, name })} /><Copy>{plan.timezone === deviceCompanionTimezone() ? mt("Время определяется по телефону автоматически.") : mt("Исходная схема записана в {0}. Её время не сдвигается при поездке; события в дневнике показаны по времени телефона.", [plan.timezone])}</Copy><PlanFields plan={plan} onChange={setPlan} /><Button label={mt("Подтвердить и сохранить курс")} primary disabled={c.busy || !plan.items.length} onPress={() => save({ kind: "plan", plan })} /></> : null}
+        {page === "plan" ? <>
+            <Copy>{mt("Перенесите готовую схему. Каждый этап задаётся отдельно. При обновлении старые отметки сохранятся, будущие события заменятся. Укажите фактический остаток на момент обновления.")}</Copy>
+            <Field label={mt("Название курса")} value={plan.name} onChange={name => setPlan({ ...plan, name })} />
+            <Copy>{plan.timezone === deviceCompanionTimezone() ? mt("Время определяется по телефону автоматически.") : mt("Исходная схема записана в {0}. Её время не сдвигается при поездке; события в дневнике показаны по времени телефона.", [plan.timezone])}</Copy>
+            <PlanFields plan={plan} onChange={setPlan} showDates={!!editor.intakeNote} />
+            <Button label={mt(editor.intakeNote ? "Сохранить расписание после консультации" : "Подтвердить и сохранить курс")} primary
+                disabled={c.busy || !plan.items.length} onPress={() => save(editor.intakeNote ? {
+                    kind: "course_intake_review", plan, expected_version: profileEditVersion.current,
+                    intake_decision: { outcome: "amended", note: editor.intakeNote },
+                } : { kind: "plan", plan })} />
+        </> : null}
     </>
 }
 
-function PlanFields({ plan, onChange }: { plan: PlanData; onChange: (plan: PlanData) => void }) {
+function PlanFields({ plan, onChange, showDates = false }: { plan: PlanData; onChange: (plan: PlanData) => void; showDates?: boolean }) {
     useLanguage()
+    const [datePicker, setDatePicker] = useState<{ item: number; stage: number; field: "start_date" | "end_date" } | null>(null)
+    const dateLabels = { start_date: mt("Дата начала"), end_date: mt("Дата окончания") }
     const blankStage = (start = calendarDate()): Stage => ({ start_date: start, end_date: "", amount: "", unit: "mg", interval_days: 1, weekdays: [], times: [""] })
     const itemChange = (i: number, patch: Partial<PlanData["items"][number]>) => onChange({ ...plan, items: plan.items.map((item, n) => n === i ? { ...item, ...patch } : item) })
     return <>{plan.items.map((item, i) => <View key={i} style={styles.card}>
@@ -410,9 +422,23 @@ function PlanFields({ plan, onChange }: { plan: PlanData; onChange: (plan: PlanD
         <Field label={mt("Фактический остаток сейчас, в единицах содержимого упаковки (не число упаковок)")} value={item.home_amount} numeric onChange={text => itemChange(i, { home_amount: text.trim() ? text.replace(",", ".") : null })} />
         {item.stages.map((stage, j) => {
             const change = (patch: Partial<Stage>) => itemChange(i, { stages: item.stages.map((s, n) => n === j ? { ...s, ...patch } : s) })
+            const dateField = datePicker?.item === i && datePicker.stage === j ? datePicker.field : null
             return <View key={j} style={styles.card}>
                 <Copy>{mt("Этап ")}{j + 1}</Copy>
-                <Field label={mt("Длительность этапа, дней")} value={stage.end_date && stage.start_date ? Math.round((Date.parse(`${stage.end_date}T12:00:00Z`) - Date.parse(`${stage.start_date}T12:00:00Z`)) / 86400000) + 1 : ""} numeric onChange={text => { const days = Number(text); change({ end_date: Number.isInteger(days) && days > 0 && days <= 731 ? shiftCalendarDay(stage.start_date || calendarDate(), days - 1) : "" }) }} />
+                {showDates ? <>
+                    {(["start_date", "end_date"] as const).map(field => <Button key={field} selected={dateField === field}
+                        label={[dateLabels[field], stage[field] && mentorDateLabel(new Date(stage[field] + "T12:00:00"),
+                            { day: "numeric", month: "short", year: "numeric" })].filter(Boolean).join(" · ")}
+                        onPress={() => setDatePicker(dateField === field ? null : { item: i, stage: j, field })} />)}
+                    {dateField && <AppCalendar key={dateField} current={stage[dateField] || stage.start_date}
+                        minDate={dateField === "end_date" ? stage.start_date : undefined}
+                        maxDate={dateField === "end_date" ? shiftCalendarDay(stage.start_date, 730) : undefined}
+                        onDayPress={({ dateString }) => {
+                            change(dateField === "start_date" ? { start_date: dateString, end_date: stage.end_date < dateString ? dateString : stage.end_date }
+                                : { end_date: dateString })
+                            setDatePicker(null)
+                        }} />}
+                </> : <Field label={mt("Длительность этапа, дней")} value={stage.end_date && stage.start_date ? Math.round((Date.parse(`${stage.end_date}T12:00:00Z`) - Date.parse(`${stage.start_date}T12:00:00Z`)) / 86400000) + 1 : ""} numeric onChange={text => { const days = Number(text); change({ end_date: Number.isInteger(days) && days > 0 && days <= 731 ? shiftCalendarDay(stage.start_date || calendarDate(), days - 1) : "" }) }} />}
                 {stage.unit !== "event" && <><Field label={mt("Количество на одно событие — из вашей схемы")} value={stage.amount} numeric onChange={text => change({ amount: text.replace(",", ".") })} />
                     <Choices options={unitLabels} value={stage.unit} onChange={unit => change({ unit })} />
                     <Copy>{mt("Способ применения")}</Copy>

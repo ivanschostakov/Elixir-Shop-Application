@@ -2,7 +2,7 @@ import { Alert, Pressable, StyleSheet, Text, View } from "react-native"
 import { LocaleConfig } from "react-native-calendars"
 import { useLanguage } from "@/providers/language-provider"
 import type { CompanionEvent } from "@/services/api/companion"
-import { mentorText as mt, mentorNumber } from "@/i18n/mentor-translations"
+import { mentorText as mt } from "@/i18n/mentor-translations"
 import { AppCalendar } from "@/components/platform/app-calendar"
 import { formatCompanionDate, shiftCalendarDay } from "./companion-timezones"
 import { courseDayLabel, courseRangeLabel, courseRouteLabels, courseWeek, courseWeekdays } from "./mentor-course-data"
@@ -53,7 +53,7 @@ export function CourseDayEvent({ event, clock, onMark, onSkip, onHelp, busy }: {
 }) {
     const c = useCourseColors()
     const time = formatCompanionDate(event.scheduled_at, clock).match(/\d{1,2}:\d{2}/)?.[0]
-    const dose = event.data.unit === "event" ? null : mentorNumber(Number(event.data.amount)) + " " + mentorUnitLabel(event.data.unit)
+    const dose = event.data.unit === "event" ? null : `${event.data.amount} ${mentorUnitLabel(event.data.unit)}`
     const route = event.data.route && courseRouteLabels()[event.data.route]
     const pending = event.status === "pending"
     const future = pending && Date.parse(event.scheduled_at) > Date.now()

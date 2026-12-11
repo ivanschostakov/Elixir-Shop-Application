@@ -18,7 +18,7 @@ from .course_catalog import available_course_products
 from .course_preview import course_plan_digest, read_course_preview
 from .domain import calculate_nutrition, convert_amount, package_count, parse_package, schedule_events
 from .nutrition import calculate_onboarding_nutrition
-from .schemas import Action, CourseCatalogPlan, CourseTrackingPlan, EntryData, Nutrition, PlanData, ProfileData, Proposal, Settings
+from .schemas import Action, CourseCatalogPlan, CourseProgram, CourseTrackingPlan, EntryData, Nutrition, PlanData, ProfileData, Proposal, Settings
 from .timezones import normalize_timezone, timezone_info
 
 MENTOR_AI_CONSENT_VERSION = "mentor-ai-v1"
@@ -312,6 +312,33 @@ async def prepare_plan(db, plan, existing=None):
     return value
 
 
+async def activate_course_plan(db, user_id, profile, plan, reminders=None, *, after_consultation=False):
+    previous = await current_plan(db, user_id)
+    plan = await prepare_plan(db, plan, previous)
+    try:
+        events = schedule_events(plan)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+    now = now_utc()
+    if after_consultation and (not events or events[0]["scheduled_at"] < now):
+        raise HTTPException(422, "Уточните дату начала курса. Первый приём должен быть в будущем.")
+    if reminders is not None:
+        profile.settings = {**profile.settings, "course_reminders": reminders}
+    if previous:
+        previous.is_current = False
+        await db.execute(update(AICompanionEvent).where(AICompanionEvent.plan_id == previous.id, AICompanionEvent.status == "pending",
+                                                        AICompanionEvent.scheduled_at >= now).values(status="cancelled"))
+        await db.flush()
+    is_revision = previous is not None and previous.status in {"active", "paused"}
+    row = AICompanionPlan(user_id=user_id, course_key=previous.course_key if is_revision else str(uuid4()),
+                          version=previous.version + 1 if is_revision else 1, status="active", data=plan.model_dump(mode="json"))
+    db.add(row)
+    await db.flush()
+    for event in events:
+        if not is_revision or event["scheduled_at"] >= now:
+            db.add(AICompanionEvent(user_id=user_id, plan_id=row.id, **event))
+
+
 async def supply_for(db, user_id, days=30):
     from src.database.models import Product, Variant
     row = await current_plan(db, user_id)
@@ -390,7 +417,7 @@ def action_fingerprint(action):
     exclude = {"consent_version": True, "adult_confirmed": True} if action.kind.startswith("dialogue_") or action.kind == "onboard" else {}
     if action.meal_estimate_request is None:
         exclude["meal_estimate_request"] = True
-    for name in ("course_program", "course_profile", "plan_reminders", "health_notes", "health_notes_consent"):
+    for name in ("course_program", "course_profile", "plan_reminders", "health_notes", "health_notes_consent", "intake_decision"):
         if getattr(action, name) is None:
             exclude[name] = True
     if action.entry:
@@ -408,7 +435,8 @@ def action_fingerprint(action):
         exclude["workout_plan"] = {"moves": True}
     if action.course_program:
         exclude["course_program"] = {
-            field: True for field in ("review_focus", "catalog_plan", "tracking_plan", "presentation") if getattr(action.course_program, field) is None
+            field: True for field in ("review_focus", "catalog_plan", "tracking_plan", "presentation", "intake_proposal", "intake_decision")
+            if getattr(action.course_program, field) is None
         }
     if action.plan:
         exclude["plan"] = {"items": {
@@ -497,7 +525,9 @@ async def apply_action(db: AsyncSession, user_id: int, action: Action, *, allow_
         if photo_notice.status == "pending":
             photo_notice.status = "cancelled"
     profile.version += 1
-    if action.kind in {"enable", "settings", "plan", "plan_status", "disable", "confirm", "event"} or action.kind == "onboarding_details" and action.settings is not None:
+    if action.kind in {"enable", "settings", "plan", "plan_status", "disable", "confirm", "event"} or (
+        action.kind == "course_intake_review" and action.intake_decision.outcome != "rejected"
+    ) or action.kind == "onboarding_details" and action.settings is not None:
         await sync_course_reminders(db, profile)
     result = {"ok": True, "profile_version": profile.version}
     db.add(AICompanionOperation(user_id=user_id, request_key=action.request_key, fingerprint=fingerprint, result=result))
@@ -506,7 +536,7 @@ async def apply_action(db: AsyncSession, user_id: int, action: Action, *, allow_
 
 
 async def apply_payload(db, user_id, profile, action, source_message_id=None):
-    if action.kind in {"onboard", "onboarding_details", "profile", "settings", "plan", "plan_status", "nutrition", "workout_plan", "course_program", "health_notes"}:
+    if action.kind in {"onboard", "onboarding_details", "profile", "settings", "plan", "plan_status", "nutrition", "workout_plan", "course_program", "course_intake_review", "health_notes"}:
         require_version(profile.version, action.expected_version)
     if action.kind == "onboard":
         if action.onboarding is None:
@@ -642,11 +672,24 @@ async def apply_payload(db, user_id, profile, action, source_message_id=None):
             program.presentation = CoursePresentation.model_validate(previous["presentation"])
         presentation = program.presentation.model_dump(mode="json") if program.presentation else None
         same_draft = same_draft and presentation == previous.get("presentation")
+        if action.action_token:
+            if program.intake_decision is not None:
+                raise HTTPException(422, "Сохраните решение по расписанию после консультации")
+        elif same_draft:
+            saved_program = CourseProgram.model_validate(previous) if previous else None
+            for field in ("intake_proposal", "intake_decision"):
+                saved = getattr(saved_program, field, None)
+                if field in program.model_fields_set and getattr(program, field) != saved:
+                    raise HTTPException(409, "Расписание изменилось. Откройте курс заново.")
+                setattr(program, field, saved)
+        elif program.intake_proposal is not None or program.intake_decision is not None:
+            raise HTTPException(409, "Получите новый черновик расписания")
         if action.action_token or ((program.tracking_plan is not None or program.presentation is not None) and not same_draft):
             await require_mentor_ai_consent(db, user_id)
             preview = read_course_preview(action.action_token or "", "course", user_id, profile.id)
             if (program.catalog_plan is None or program.tracking_plan is None or preview["version"] != profile.version
-                    or preview["plan"] != course_plan_digest(program.answers, program.review_focus, program.catalog_plan, program.tracking_plan, program.presentation)):
+                    or preview["plan"] != course_plan_digest(program.answers, program.review_focus, program.catalog_plan,
+                                                             program.tracking_plan, program.presentation, program.intake_proposal)):
                 raise HTTPException(409, "Черновик курса изменился. Получите новый черновик.")
             products = await available_course_products(db, ids=program.catalog_plan.product_ids)
             if len(products) != len(program.catalog_plan.product_ids):
@@ -655,26 +698,25 @@ async def apply_payload(db, user_id, profile, action, source_message_id=None):
             products = await available_course_products(db, ids=program.catalog_plan.product_ids)
             program.catalog_plan.keep_products({product.id for product in products})
         profile.course_program = program.model_dump(mode="json")
+    elif action.kind == "course_intake_review":
+        program = CourseProgram.model_validate(profile.course_program) if profile.course_program else None
+        if program is None or program.intake_proposal is None or program.intake_decision is not None:
+            raise HTTPException(409, "Нет расписания, ожидающего решения после консультации")
+        decision = action.intake_decision
+        if decision.outcome == "approved" and program.intake_proposal.missing_products:
+            raise HTTPException(422, "Внесите расписание, согласованное во время консультации")
+        if decision.outcome != "rejected":
+            plan = action.plan or program.intake_proposal.plan
+            if plan is None:
+                raise HTTPException(422, "Внесите расписание, согласованное во время консультации")
+            await activate_course_plan(db, user_id, profile, plan.model_copy(update={"source": "user_supplied_plan"}),
+                                       action.plan_reminders, after_consultation=True)
+        program.intake_decision = decision
+        profile.course_program = program.model_dump(mode="json")
     elif action.kind == "plan":
         if action.plan is None:
             raise HTTPException(422, "Нет плана")
-        previous = await current_plan(db, user_id)
-        plan = await prepare_plan(db, action.plan, previous)
-        events = schedule_events(plan)
-        if action.plan_reminders is not None:
-            profile.settings = {**profile.settings, "course_reminders": action.plan_reminders}
-        if previous:
-            previous.is_current = False
-            await db.execute(update(AICompanionEvent).where(AICompanionEvent.plan_id == previous.id, AICompanionEvent.status == "pending", AICompanionEvent.scheduled_at >= now_utc()).values(status="cancelled"))
-            await db.flush()
-        is_revision = previous is not None and previous.status in {"active", "paused"}
-        row = AICompanionPlan(user_id=user_id, course_key=previous.course_key if is_revision else str(uuid4()), version=previous.version + 1 if is_revision else 1, status="active", data=plan.model_dump(mode="json"))
-        db.add(row)
-        await db.flush()
-        for event in events:
-            if is_revision and event["scheduled_at"] < now_utc():
-                continue
-            db.add(AICompanionEvent(user_id=user_id, plan_id=row.id, **event))
+        await activate_course_plan(db, user_id, profile, action.plan, action.plan_reminders)
     elif action.kind == "plan_status":
         plan = await current_plan(db, user_id)
         if plan is None or action.status not in {"active", "paused", "completed"}:

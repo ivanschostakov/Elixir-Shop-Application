@@ -31,11 +31,12 @@ def read_course_preview(token: str, kind: str, user_id: int, profile_id: int) ->
     raise HTTPException(409, "Подборка устарела. Получите новое предложение.")
 
 
-def course_plan_digest(answers, focus, catalog_plan, tracking_plan, presentation=None) -> str:
+def course_plan_digest(answers, focus, catalog_plan, tracking_plan, presentation=None, intake_proposal=None) -> str:
     return course_digest({
         "answers": answers.model_dump(mode="json"),
         "focus": focus,
         "catalog_plan": catalog_plan.model_dump(mode="json"),
         "tracking_plan": tracking_plan.model_dump(mode="json"),
         **({"presentation": presentation.model_dump(mode="json")} if presentation is not None else {}),
+        **({"intake_proposal": intake_proposal.model_dump(mode="json")} if intake_proposal is not None else {}),
     })
