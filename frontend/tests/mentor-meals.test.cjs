@@ -36,6 +36,7 @@ test("a late refresh cannot overwrite the complete state returned after a succes
         "@/components/platform/app-calendar": {}, "@/screens/chat/mentor-calendar-header": {},
         "@/screens/chat/companion-review-range": {}, "react-native-safe-area-context": {},
         "@/screens/chat/mentor-weight-editor": {}, "@/screens/chat/mentor-profile-summary": {}, "@/screens/chat/mentor-notification-setting": {},
+        "@/screens/chat/mentor-health-notes": {},
         react, "@react-navigation/native": { useIsFocused: () => true },
         "@/screens/chat/mentor-wellbeing-form": { MentorWellbeingEditor: "WellbeingEditor" },
         "@/components/platform/app-form-layout": { AppFormLayout: "KeyboardAvoidingView" },

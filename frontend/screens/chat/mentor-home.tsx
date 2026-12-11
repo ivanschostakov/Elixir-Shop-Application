@@ -19,7 +19,7 @@ type Props = {
     onMealGroup?: (type: MealType, key?: string) => void; onWater?: () => void; onFoodHelp?: (mode: "suggest" | "product") => void
 }
 
-export function MentorHomeHeader({ onBack, onSettings, title, backLabel }: { onBack: () => void; onSettings?: () => void; title?: string; backLabel?: string }) {
+export function MentorHomeHeader({ onBack, onSettings, title, backLabel, settingsLabel }: { onBack: () => void; onSettings?: () => void; title?: string; backLabel?: string; settingsLabel?: string }) {
     const colors = useMentorPalette()
     const { isDark } = useTheme()
     const label = backLabel ?? (title ? mt("Назад") : mt("На главную магазина"))
@@ -27,7 +27,7 @@ export function MentorHomeHeader({ onBack, onSettings, title, backLabel }: { onB
         <AppIconButton action="back" dark={isDark} label={label} onPress={onBack} appearance="plain" color={colors.text} style={styles.iconButton} />
         {title ? <Text accessibilityRole="header" style={[styles.headerTitle, { color: colors.text }]}>{title}</Text> :
             <View style={styles.brand}><MentorQuestionIcon name="leaf" size={27} color={colors.green} /><Text accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit style={[styles.brandName, { color: colors.text }]}>{mt("Наставник")}</Text></View>}
-        {onSettings ? <AppIconButton action="settings" dark={isDark} label={mt("Настройки наставника")} onPress={onSettings} backgroundColor={colors.soft} color={colors.green} style={styles.iconButton} /> : <View style={styles.iconButton} />}
+        {onSettings ? <AppIconButton action="settings" dark={isDark} label={settingsLabel ?? mt("Настройки наставника")} onPress={onSettings} backgroundColor={colors.soft} color={colors.green} style={styles.iconButton} /> : <View style={styles.iconButton} />}
     </View>
 }
 

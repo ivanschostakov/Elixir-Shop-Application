@@ -20,7 +20,7 @@ function Details({ title, rows }: { title: string; rows: [string, string | undef
     </View>
 }
 
-export function MentorProfileSummary({ state, onEdit, onContinue, children }: { state: CompanionState; onEdit: () => void; onContinue?: () => void; children: ReactNode }) {
+export function MentorProfileSummary({ state, onEdit, onContinue, onHealthNotes, children }: { state: CompanionState; onEdit: () => void; onContinue?: () => void; onHealthNotes?: () => void; children: ReactNode }) {
     const colors = useMentorPalette()
     const [manage, setManage] = useState(false)
     const data = state.profile!.data
@@ -43,6 +43,10 @@ export function MentorProfileSummary({ state, onEdit, onContinue, children }: { 
             [mt("Активность"), data.activity ? mt(activityLabels[data.activity]) : undefined],
         ]} />
         <Details title={mt("Питание")} rows={[[mt("Предпочтения"), data.preferences], [mt("Ограничения"), data.restrictions]]} />
+        {onHealthNotes ? <Pressable accessibilityRole="button" onPress={onHealthNotes} style={styles.link}>
+            <Text style={[styles.linkText, { color: colors.green }]}>{mt("Медицинские записи")}</Text>
+            <MentorQuestionIcon name="chevronRight" color={colors.green} size={17} />
+        </Pressable> : null}
         {onContinue ? <Pressable accessibilityRole="button" onPress={onContinue} style={styles.link}><Text style={[styles.linkText, { color: colors.green }]}>{mt("Продолжить заполнение")}</Text></Pressable> : null}
         <Pressable accessibilityRole="button" accessibilityState={{ expanded: manage }} onPress={() => setManage(!manage)} style={styles.link}>
             <Text style={[styles.label, { color: colors.muted }]}>{mt("Управление данными")}</Text><MentorQuestionIcon name={manage ? "chevronDown" : "chevronRight"} color={colors.muted} size={17} />

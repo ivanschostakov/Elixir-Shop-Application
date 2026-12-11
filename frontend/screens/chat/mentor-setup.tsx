@@ -12,6 +12,7 @@ import { MentorOptionalOnboarding } from "@/screens/chat/mentor-onboarding-optio
 import { MentorNutritionResult } from "@/screens/chat/mentor-nutrition-result"
 import { MentorStageTransition } from "@/screens/chat/mentor-onboarding-layout"
 import { useMentorPalette } from "@/screens/chat/mentor-ui"
+import { useMentorEntryConsent } from "@/screens/chat/mentor-entry-consent"
 import { requestKey, type CompanionAction, type CompanionState } from "@/services/api/companion"
 import { syncPushNotifications } from "@/services/notifications/order-status-notifications"
 import { getErrorMessage } from "@/utils/errors"
@@ -21,6 +22,7 @@ type Controller = ReturnType<typeof useCompanion>
 export function MentorSetup({ controller: c, onClose, renderChat, visible = true, onDismiss, initialTab, onExitToShop }: { controller: Controller; onClose: () => void; renderChat: MentorChatRenderer; visible?: boolean; onDismiss?: () => void; initialTab?: MentorTab; onExitToShop?: () => void }) {
     useLanguage()
     const colors = useMentorPalette()
+    const consentAllowed = useMentorEntryConsent(visible, c.adoptState, onClose)
     const [view, setView] = useState<"form" | "nutrition" | "optional" | "home">(() => mentorProfileComplete(c.state) ? "home" : "form")
     const [form, setForm] = useState<MentorForm>(() => mentorFormFromState(c.state))
     const [optional, setOptional] = useState<MentorOptionalForm>(() => mentorOptionalFormFromState(c.state))
@@ -125,10 +127,10 @@ export function MentorSetup({ controller: c, onClose, renderChat, visible = true
         </>}
         <Pressable accessibilityRole="button" onPress={close} style={styles.back}><Text style={{ color: colors.green }}>{mt("Назад")}</Text></Pressable>
     </View>
-    return <MentorOnboarding visible={visible} contentSafeTop={view !== "home"} contentSafeBottom={view !== "home"} onDismiss={onDismiss} value={form} onChange={change} onClose={() => {
+    return <MentorOnboarding visible={visible && consentAllowed} contentSafeTop={view !== "home"} contentSafeBottom={view !== "home"} onDismiss={onDismiss} value={form} onChange={change} onClose={() => {
         if (courseBack.current) courseBack.current()
         else close()
-    }} onSave={save} saving={saving} error={error}>{content}</MentorOnboarding>
+    }} onSave={save} saving={saving} error={error}>{consentAllowed ? content : <View />}</MentorOnboarding>
 }
 
 const styles = StyleSheet.create({

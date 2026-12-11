@@ -2,8 +2,10 @@ import { createContext, useContext, type ReactNode } from "react"
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type TextInputProps } from "react-native"
 import Svg, { Path } from "react-native-svg"
 import { AppFormLayout } from "@/components/platform/app-form-layout"
+import { AppSegmentedControl } from "@/components/platform/app-segmented-control"
 import { useTheme } from "@/providers/theme-provider"
 import { mentorText as mt } from "@/i18n/mentor-translations"
+import { MentorHomeHeader } from "./mentor-home"
 import { MentorQuestionIcon, type MentorQuestionIconName } from "./mentor-question-icon"
 
 const light = { surface: "#FFFFFF", text: "#151515", muted: "#626262", soft: "#F3F3F1", border: "#E4E5E3", green: "#3C7658", accent: "#326A4E", pale: "#E7F0E9", warning: "#FFF4E2", warningText: "#73501D" }
@@ -16,18 +18,18 @@ export function CourseSurface({ children }: { children: ReactNode }) {
     return <Palette.Provider value={colors}><View style={[styles.screen, { backgroundColor: colors.surface }]}>{children}</View></Palette.Provider>
 }
 
-export function CourseFrame({ title, page, step, onBack, onSettings, footer, children }: {
-    title: string; page: string; step?: number; onBack: () => void; onSettings?: () => void; footer?: ReactNode; children: ReactNode
+export function CourseFrame({ title, page, step, steps = 2, onBack, onSettings, footer, children }: {
+    title: string; page: string; step?: number; steps?: number; onBack: () => void; onSettings?: () => void; footer?: ReactNode; children: ReactNode
 }) {
     const colors = useCourseColors()
     return <AppFormLayout style={styles.frame} testID={"mentor-course-" + page}>
-        <View style={styles.header}>
-            <CourseIconButton icon="back" label={mt("Назад")} onPress={onBack} />
-            <Text accessibilityRole="header" style={[styles.headerTitle, { color: colors.text }]}>{title}</Text>
-            {step ? <Text style={[styles.step, { color: colors.muted }]}>{step}/3</Text> : onSettings
-                ? <CourseIconButton icon="settings" label={mt("Настройки")} onPress={onSettings} /> : <View style={styles.iconPlaceholder} />}
-        </View>
-        {!!step && <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 3, now: step }} style={[styles.progressTrack, { backgroundColor: colors.soft }]}><View style={[styles.progress, { width: `${step * 100 / 3}%`, backgroundColor: colors.green }]} /></View>}
+        <MentorHomeHeader title={title} onBack={onBack} onSettings={onSettings} settingsLabel={mt("Настройки курса")} />
+        {!!step && <View style={styles.stepRow}>
+            <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: steps, now: step }} style={[styles.progressTrack, { backgroundColor: colors.soft }]}>
+                <View style={[styles.progress, { width: `${step * 100 / steps}%`, backgroundColor: colors.green }]} />
+            </View>
+            <Text style={[styles.step, { color: colors.muted }]}>{step}/{steps}</Text>
+        </View>}
         <ScrollView key={page} style={styles.scroll} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">{children}</ScrollView>
         {footer ? <View style={styles.footer}>{footer}</View> : null}
     </AppFormLayout>
@@ -39,20 +41,43 @@ export function CourseText({ children, type = "body" }: { children: ReactNode; t
     return <Text accessibilityRole={type === "title" || type === "heading" || type === "hero" ? "header" : undefined} style={[styles.text, type === "body" ? undefined : styles[type], { color }]}>{children}</Text>
 }
 
-export function CourseButton({ label, onPress, type = "primary", disabled = false, selected }: {
-    label: string; onPress: () => void; type?: "primary" | "link" | "inverse" | "choice"; disabled?: boolean; selected?: boolean
+export function CourseButton({ label, accessibilityLabel, onPress, type = "primary", disabled = false, selected }: {
+    label: string; accessibilityLabel?: string; onPress: () => void; type?: "primary" | "link" | "inverse" | "choice"; disabled?: boolean; selected?: boolean
 }) {
     const c = useCourseColors()
     const bg = type === "primary" ? c.green : type === "inverse" ? "#FFFFFF" : type === "choice" ? (selected ? c.pale : c.soft) : "transparent"
-    return <Pressable accessibilityRole="button" accessibilityState={{ disabled, selected }} disabled={disabled} onPress={onPress}
+    return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled, selected }} disabled={disabled} onPress={onPress}
         style={({ pressed }) => [styles.button, type === "link" && styles.link, { backgroundColor: bg, opacity: disabled ? .48 : pressed ? .76 : 1 }]}>
         <Text style={[styles.buttonText, { color: type === "primary" ? "#FFFFFF" : type === "inverse" ? light.accent : c.accent }]}>{label}</Text>
     </Pressable>
 }
 
-export function CourseIconButton({ icon, label, onPress }: { icon: MentorQuestionIconName; label: string; onPress: () => void }) {
+export function CourseIconButton({ icon, label, onPress, disabled = false }: { icon: MentorQuestionIconName; label: string; onPress: () => void; disabled?: boolean }) {
     const c = useCourseColors()
-    return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={[styles.iconButton, { borderColor: c.border }]}><MentorQuestionIcon name={icon} size={19} color={c.text} /></Pressable>
+    return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
+        style={({ pressed }) => [styles.iconButton, { opacity: disabled ? 0.45 : pressed ? 0.7 : 1 }]}>
+        <MentorQuestionIcon name={icon} size={23} color={c.accent} />
+    </Pressable>
+}
+
+export function CourseModeControl({ value, onChange, disabled }: {
+    value: "appointment" | "program"; onChange: (mode: "appointment" | "program") => void; disabled?: boolean
+}) {
+    const { isDark } = useTheme()
+    const c = useCourseColors()
+    return <View style={styles.modeRow}>
+        <AppSegmentedControl options={[
+            { value: "appointment", label: mt("Расписание") },
+            { value: "program", label: mt("Моя программа") },
+        ]} value={value} onChange={onChange} disabled={disabled} nativeDark={isDark}
+            styles={{
+                modeSwitcher: [styles.modeSwitcher, { backgroundColor: c.soft }],
+                modeIndicator: [styles.modeIndicator, { backgroundColor: c.pale }],
+                modeButton: styles.modeButton,
+                modeText: [styles.modeText, { color: c.muted }],
+                modeTextActive: { color: c.accent },
+            }} />
+    </View>
 }
 
 export function CourseSparkle({ color }: { color: string }) {
@@ -74,10 +99,10 @@ export function CourseRow({ label, value, onPress, icon }: { label: string; valu
     return onPress ? <Pressable accessibilityRole="button" onPress={onPress} style={style}>{content}</Pressable> : <View style={style}>{content}</View>
 }
 
-export function CourseField({ label, ...props }: TextInputProps & { label: string }) {
+export function CourseField({ label, accessibilityLabel = label, ...props }: TextInputProps & { label: string }) {
     const c = useCourseColors()
     return <View style={styles.field}><CourseText type="heading">{label}</CourseText>
-        <TextInput {...props} accessibilityLabel={label} placeholderTextColor={c.muted} selectionColor={c.accent}
+        <TextInput {...props} accessibilityLabel={accessibilityLabel} placeholderTextColor={c.muted} selectionColor={c.accent}
             style={[styles.input, props.multiline && styles.multiline, { color: c.text, borderColor: c.border }, props.style]} /></View>
 }
 
@@ -92,23 +117,26 @@ export const courseLayout = StyleSheet.create({
 const styles = StyleSheet.create({
     screen: { flex: 1, width: "100%", minHeight: 0 },
     frame: { flex: 1, width: "100%", maxWidth: 560, alignSelf: "center", minHeight: 0 },
-    header: { paddingHorizontal: 16, minHeight: 58, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 },
-    headerTitle: { fontSize: 21, fontWeight: "800", textAlign: "center", flex: 1 },
-    iconPlaceholder: { width: 42 },
-    iconButton: { width: 42, height: 42, borderWidth: 1, borderRadius: 21, alignItems: "center", justifyContent: "center" },
-    step: { minWidth: 42, textAlign: "center", fontWeight: "600", fontSize: 14 },
-    progressTrack: { height: 4, borderRadius: 2, marginHorizontal: 16, marginBottom: 5 },
+    iconButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+    stepRow: { flexDirection: "row", alignItems: "center", gap: 12, marginHorizontal: 22, marginBottom: 6 },
+    step: { fontWeight: "600", fontSize: 14 },
+    progressTrack: { flex: 1, height: 4, borderRadius: 2 },
     progress: { height: 4, borderRadius: 2 },
+    modeRow: { minHeight: 44, flexDirection: "row" },
+    modeSwitcher: { flex: 1, flexDirection: "row", borderRadius: 9, minHeight: 44, padding: 3 },
+    modeIndicator: { position: "absolute", top: 3, bottom: 3, left: 3, borderRadius: 7 },
+    modeButton: { minWidth: 0, alignItems: "center", justifyContent: "center", paddingHorizontal: 6 },
+    modeText: { fontSize: 15, lineHeight: 21, fontWeight: "600" },
     scroll: { flex: 1, minHeight: 0 },
-    body: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 12, gap: 13, flexGrow: 1 },
-    footer: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 8, gap: 1 },
+    body: { paddingHorizontal: 22, paddingTop: 10, paddingBottom: 14, gap: 14, flexGrow: 1 },
+    footer: { paddingHorizontal: 22, paddingTop: 5, paddingBottom: 12, gap: 4 },
     text: { fontSize: 16, lineHeight: 22, flexShrink: 1 },
-    title: { fontSize: 31, lineHeight: 36, fontWeight: "900", letterSpacing: -0.6 },
+    title: { fontSize: 30, lineHeight: 36, fontWeight: "800" },
     heading: { fontSize: 17, lineHeight: 22, fontWeight: "800" },
     muted: { fontSize: 15, lineHeight: 21 },
     accent: { fontWeight: "800", fontSize: 16 },
     inverse: { fontSize: 16, fontWeight: "600" },
-    hero: { fontSize: 30, lineHeight: 34, fontWeight: "900", letterSpacing: -0.45 },
+    hero: { fontSize: 30, lineHeight: 34, fontWeight: "900" },
     card: { borderRadius: 19, padding: 15, gap: 8 },
     button: { minHeight: 47, paddingHorizontal: 11, paddingVertical: 10, justifyContent: "center", alignItems: "center", borderRadius: 13 },
     link: { minHeight: 40, paddingVertical: 6 },

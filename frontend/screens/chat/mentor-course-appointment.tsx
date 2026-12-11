@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Switch, View } from "react-native"
+import { StyleSheet, Switch, View } from "react-native"
 import { mentorText as mt } from "@/i18n/mentor-translations"
 import type { PlanData } from "@/services/api/companion"
 import { shiftCalendarDay } from "./companion-timezones"
@@ -43,10 +43,26 @@ export function CourseAppointmentReview({ draft, change, busy }: { draft: Appoin
 }
 
 export function CourseAppointmentSchedule({ plan }: { plan: PlanData }) {
-    return <><CourseText type="title">{mt("Расписание")}</CourseText><CourseText type="muted">{plan.name}</CourseText>
-        {plan.items.map((item, i) => <CourseCard key={i} tone="outline"><CourseText type="heading">{item.name}</CourseText>
-            {item.stages.map((stage, j) => <CourseRow key={j} label={courseRangeLabel(stage.start_date, stage.end_date)}
-                value={(stage.weekdays.length ? stage.weekdays.map(day => mt(courseWeekdays[day])).join(", ") + " · " : "") + stage.times.map(time => time.slice(0, 5)).join(", ")} />)}
-        </CourseCard>)}
-    </>
+    const c = useCourseColors()
+    return <View style={courseLayout.group}>
+        {(plan.items.length !== 1 || plan.items[0].name !== plan.name) ? <CourseText type="muted">{plan.name}</CourseText> : null}
+        {plan.items.map((item, i) => <View key={i} style={[styles.scheduleItem, { borderColor: c.border }]}>
+            <CourseText type="heading">{item.name}</CourseText>
+            {item.stages.map((stage, j) => {
+                const when = [
+                    stage.weekdays.map(day => mt(courseWeekdays[day])).join(", "),
+                    stage.times.map(time => time.slice(0, 5)).join(", "),
+                ].filter(Boolean).join(" · ")
+                return <View key={j} style={styles.scheduleStage}>
+                    <CourseText>{courseRangeLabel(stage.start_date, stage.end_date)}</CourseText>
+                    {when ? <CourseText type="muted">{when}</CourseText> : null}
+                </View>
+            })}
+        </View>)}
+    </View>
 }
+
+const styles = StyleSheet.create({
+    scheduleItem: { paddingVertical: 10, gap: 6, borderBottomWidth: StyleSheet.hairlineWidth },
+    scheduleStage: { gap: 2 },
+})

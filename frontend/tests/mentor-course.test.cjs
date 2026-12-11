@@ -19,6 +19,28 @@ test("free-form course goals stay intact and health answers retain skipped as a 
     assert.equal(next.week_start, "2026-12-15")
 })
 
+test("gender-specific health questions require explicit answers only for a female profile", () => {
+    const answers = { ...data.blankCourseAnswers(), restrictions: "no", pregnancy: "yes" }
+    assert.equal(data.hasCourseHealthAnswers(answers, "female"), false)
+    assert.equal(data.hasCourseHealthAnswers({ ...answers, breastfeeding: "no" }, "female"), true)
+    for (const sex of ["male", null, undefined]) {
+        assert.deepEqual(data.visibleCourseHealthQuestions(sex).map(([key]) => key), ["restrictions"])
+        assert.equal(data.hasCourseHealthAnswers(answers, sex), true)
+        assert.equal(data.courseAnswersForSex(answers, sex).pregnancy, "skip")
+        assert.equal(data.hasCourseHealthAnswers(data.blankCourseAnswers(), sex), false)
+    }
+})
+
+test("only missing profile values are collected and weight is not confused with the weight goal", () => {
+    const state = { profile: { data: { age: 35, height_cm: "175", sex: "male", target_weight_kg: 70 } } }
+    const missing = data.missingCourseProfile(state)
+    const draft = { ...data.blankCourseProfile(), sex: "female", age: "36", weight_kg: "72,5", activity: "light" }
+    assert.deepEqual(data.courseProfileDetails(missing, draft), { weight_kg: 72.5, activity: "light" })
+    assert.equal(data.courseProfileDetails(missing, { ...draft, weight_kg: "0" }), null)
+    state.mentor = { latest_weight: { data: { weight_kg: "74" } } }
+    assert.deepEqual(data.courseProfileDetails(data.missingCourseProfile(state), draft), { activity: "light" })
+})
+
 test("manual appointment creates only events and rejects ranges without a scheduled day", () => {
     const initial = data.appointmentDraft(undefined, "2026-12-07", false)
     assert.equal(data.appointmentPlan(initial, "America/Chicago"), null)
@@ -44,7 +66,7 @@ test("course diary finds only the course check-in on the selected local day", ()
     assert.equal(data.courseWeek("2026-12-13"), "2026-12-07")
 })
 
-test("course flow sends just the goal to AI and saves a dated check-in", async () => {
+function courseFlow(initialState = {}) {
     let cursor = 0
     const slots = [], jsx = (type, props) => ({ type, props })
     const symbols = names => Object.fromEntries(names.split(" ").map(name => [name, name]))
@@ -62,15 +84,17 @@ test("course flow sends just the goal to AI and saves a dated check-in", async (
             slots[i] = { deps, cleanup: callback() }
         },
     }
-    const goals = [], writes = [], entries = []
+    const goals = [], writes = [], entries = [], reads = []
     const { MentorCourseScreen } = loadTs("screens/chat/mentor-course.tsx", {
         react, "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
         "react-native": { ...symbols("ActivityIndicator Image TextInput View"), StyleSheet: { create: styles => styles }, Keyboard: { dismiss() {} } },
         "expo-clipboard": {}, "@/providers/language-provider": { useLanguage: () => ({ language: "ru" }) },
         "@/services/api/ai-data-consent": { ensureAiDataConsent: async () => {}, AiConsentDeclinedError: class extends Error {} },
         "@/services/api/companion": {
-            summarizeCourseGoal: async (...input) => { goals.push(input); return { title: "Спокойные вечера" } },
+            reviewCourseQuestionnaire: async input => { goals.push(input); return { focus: input.answers.restrictions === "yes" ? "doctor" : "wellbeing" } },
+            getCompanionHealthNotes: async () => ({ notes: {}, profile_id: 1, version: 1 }),
             getCompanionEntries: async () => ({ entries: [...entries] }),
+            getCompanionEvents: async (...range) => { reads.push(range); return { events: [] } },
         },
         "@/services/api/favourites": {}, "@/utils/errors": { getErrorMessage: error => error.message },
         "./companion-consent": { CompanionActionCancelled: class extends Error {} },
@@ -78,39 +102,59 @@ test("course flow sends just the goal to AI and saves a dated check-in", async (
         "./mentor-course-appointment": symbols("CourseAppointment CourseAppointmentReview CourseAppointmentSchedule CourseToggle"),
         "./mentor-course-diary": symbols("CourseCalendar CourseCheckinForm CourseCheckinSaved CourseDayEvent CourseHistory CourseWeekStrip"),
         "./mentor-course-survey": symbols("CourseProgramDetails CourseSurvey"),
-        "./mentor-course-ui": { ...symbols("CourseButton CourseCard CourseFrame CourseIconButton CourseRow CourseSparkle CourseSurface CourseText"), useCourseColors: () => ({}), courseLayout: {} },
+        "./mentor-health-notes": symbols("CourseMedicalStep"),
+        "./mentor-course-ui": { ...symbols("CourseButton CourseCard CourseFrame CourseIconButton CourseModeControl CourseRow CourseSparkle CourseSurface CourseText"), useCourseColors: () => ({}), courseLayout: {} },
         "./mentor-reminder-time": symbols("MentorReminderTime"), "./mentor-question-icon": symbols("MentorQuestionIcon"),
     })
-    const controller = { clock: "America/Chicago|360|2026-12-08", state: { profile: { id: 1, version: 1, enabled: true } }, async perform(action) {
+    const controller = { clock: "America/Chicago|360|2026-12-08", state: {
+        profile: { id: 1, version: 1, enabled: true, settings: {}, data: { sex: "male", age: 35, height_cm: 175, activity: "light" } },
+        mentor: { latest_weight: { data: { weight_kg: 74 } } }, ...initialState,
+    }, async perform(action) {
         writes.push(action)
         const previous = this.state.profile
         if (action.kind === "entry") entries.push({ id: 1, version: 1, occurred_at: action.entry.occurred_at, data: action.entry })
-        this.state = { entries: [...entries], profile: { ...previous, version: previous.version + 1, course_program: action.course_program ?? previous.course_program } }
+        this.state = { ...this.state, entries: [...entries], profile: { ...previous, version: previous.version + 1, course_program: action.course_program ?? previous.course_program } }
     } }
     const collect = node => Array.isArray(node) ? node.flatMap(collect) : node?.props
         ? [node, ...collect(node.props.children), ...collect(node.props.footer)] : []
-    const find = (type, label) => {
+    let closeCount = 0
+    const findMaybe = (type, label) => {
         cursor = 0
-        const { type: Navigator, props } = MentorCourseScreen({ controller, active: true, onClose() {}, onChat() {} }).props.children
+        const { type: Navigator, props } = MentorCourseScreen({ controller, active: true, onClose() { closeCount++ }, onChat() {} }).props.children
         const node = collect(Navigator(props)).find(item => item.type === type && (label === undefined || item.props.label === label))
-        assert.ok(node, label ?? type)
-        return node.props
+        return node?.props
+    }
+    const find = (type, label) => {
+        const props = findMaybe(type, label)
+        assert.ok(props, label ?? type)
+        return props
     }
     const press = label => find("CourseButton", label).onPress()
     const flush = () => new Promise(resolve => setImmediate(resolve))
+    return { find, findMaybe, press, flush, goals, writes, reads, controller, closeCount: () => closeCount }
+}
 
-    press("Пройти опрос")
+test("course flow submits its questionnaire once and saves a dated check-in", async () => {
+    const { find, press, flush, goals, writes } = courseFlow()
     const survey = find("CourseSurvey")
+    assert.equal(survey.page, "goal")
+    assert.deepEqual(goals, [])
+    assert.deepEqual(writes, [])
+    assert.deepEqual(Object.values(survey.missing), [false, false, false, false, false])
     survey.change({ ...survey.answers, goal: "Хочу спокойнее проводить вечера", obstacle: "Забываю" })
     press("Далее")
-    assert.equal(find("CourseSurvey").page, "health")
-    press("Далее")
-    const rhythm = find("CourseSurvey")
-    rhythm.change({ ...rhythm.answers, topics: ["wellbeing"] })
-    press("Проверить ответы")
+    const health = find("CourseSurvey")
+    assert.equal(health.page, "health")
+    assert.equal(find("CourseButton", "Продолжить к подбору").disabled, true)
+    health.change({ ...health.answers, restrictions: "no" })
+    press("Продолжить к подбору")
     await flush()
-    assert.deepEqual(goals, [["Хочу спокойнее проводить вечера", "ru"]])
-    assert.equal(find("CourseProgramDetails").program.title, "Спокойные вечера")
+    assert.equal(goals.length, 1)
+    assert.equal(goals[0].answers.goal, "Хочу спокойнее проводить вечера")
+    assert.deepEqual(writes[0].course_profile, {})
+    assert.equal(writes[0].course_program.answers.rhythm, "none")
+    assert.equal(writes[0].course_program.reminder_time, null)
+    assert.equal(find("CourseProgramDetails").program.review_focus, "wellbeing")
     press("Посмотреть программу")
     press("Начать неделю")
     await flush()
@@ -122,4 +166,78 @@ test("course flow sends just the goal to AI and saves a dated check-in", async (
     await flush()
     assert.equal(writes[2].entry.wellbeing, 5)
     assert.equal(find("CourseCheckinSaved").entry.id, 1)
+})
+
+test("a missing sex is collected before health questions and all female answers must be filled", async () => {
+    const flow = courseFlow({ profile: { id: 1, enabled: true, version: 1, settings: {}, data: { age: 36, height_cm: 167, activity: "light" } } })
+    const first = flow.find("CourseSurvey")
+    assert.equal(first.missing.sex, true)
+    first.change({ ...first.answers, goal: "Больше энергии" })
+    assert.equal(flow.find("CourseButton", "Далее").disabled, true)
+    first.changeDraft({ ...first.draft, sex: "female" })
+    flow.press("Далее")
+    const health = flow.find("CourseSurvey")
+    assert.equal(health.sex, "female")
+    health.change({ ...health.answers, restrictions: "no", pregnancy: "no" })
+    assert.equal(flow.find("CourseButton", "Продолжить к подбору").disabled, true)
+    const updated = flow.find("CourseSurvey")
+    updated.change({ ...updated.answers, breastfeeding: "no" })
+    flow.press("Продолжить к подбору")
+    await flow.flush()
+    assert.deepEqual(flow.writes[0].course_profile, { sex: "female" })
+})
+
+test("doctor restrictions require a description and one tap sends the scope-limited answers and saves the survey", async () => {
+    const flow = courseFlow({ health_notes_available: true })
+    const first = flow.find("CourseSurvey")
+    first.change({ ...first.answers, goal: "Больше энергии" })
+    flow.press("Далее")
+    assert.equal(flow.find("CourseButton", "Далее").disabled, true)
+    const health = flow.find("CourseSurvey")
+    await flow.flush()
+    health.change({ ...health.answers, restrictions: "yes" })
+    assert.equal(flow.find("CourseButton", "Далее").disabled, true)
+    flow.find("CourseSurvey").changeRestrictions("   ")
+    assert.equal(flow.find("CourseButton", "Далее").disabled, true)
+    flow.find("CourseSurvey").changeRestrictions("Тестовое ограничение")
+    flow.press("Далее")
+    assert.equal(flow.find("CourseFrame").step, 3)
+    const medical = flow.find("CourseMedicalStep")
+    medical.onChange({ ...medical.draft, allergies: "test only" })
+    flow.press("Продолжить к подбору")
+    await flow.flush()
+    assert.equal(flow.goals.length, 1)
+    assert.equal(flow.goals[0].answers.goal, "Больше энергии")
+    assert.equal(flow.goals[0].medical.doctor_restrictions, "Тестовое ограничение")
+    assert.equal(flow.goals[0].medical.allergies, "test only")
+    assert.equal(flow.writes.length, 1)
+    assert.equal(flow.writes[0].kind, "course_program")
+    assert.deepEqual(flow.writes[0].health_notes, { allergies: "test only", doctor_restrictions: "Тестовое ограничение" })
+    assert.ok(!Object.hasOwn(flow.writes[0].course_program.answers, "allergies"))
+})
+
+test("an old appointment does not bypass the questionnaire or appear before it is saved", async () => {
+    const draft = { ...data.appointmentDraft(undefined, "2026-12-08", false), name: "Recorded schedule", days: [0, 3], end: "2026-12-31" }
+    const plan = { id: 5, status: "active", data: data.appointmentPlan(draft, "America/Chicago") }
+    assert.ok(plan.data)
+    const flow = courseFlow({ plan })
+    assert.equal(flow.find("CourseSurvey").page, "goal")
+    assert.equal(flow.findMaybe("CourseAppointmentSchedule"), undefined)
+    assert.equal(flow.findMaybe("CourseWeekStrip"), undefined)
+    assert.equal(flow.find("CourseFrame").onSettings, undefined)
+    flow.find("CourseFrame").onBack()
+    assert.equal(flow.closeCount(), 1)
+    assert.deepEqual(flow.writes, [])
+    assert.deepEqual(flow.reads, [])
+    const answers = data.blankCourseAnswers()
+    flow.controller.state.profile.course_program = { answers, title: "Saved answers", started_on: null }
+    assert.equal(flow.find("CourseFrame").page, "home")
+    assert.equal(flow.find("CourseAppointmentSchedule").plan, plan.data)
+    assert.ok(flow.find("CourseWeekStrip"))
+    assert.equal(flow.findMaybe("CourseRow", "Расписание"), undefined)
+    assert.equal(flow.findMaybe("CourseButton", "Календарь"), undefined)
+    assert.equal(flow.reads.length, 1)
+    flow.find("CourseIconButton", "Изменить расписание").onPress()
+    assert.ok(flow.find("CourseAppointment"))
+    await flow.flush()
 })

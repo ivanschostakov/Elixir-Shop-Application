@@ -7,7 +7,8 @@ export type CourseAnswer = "yes" | "no" | "skip"
 export type CourseTopic = "wellbeing" | "sleep" | "habits"
 export type CourseRhythm = "morning" | "evening" | "none"
 export type CourseAnswers = { goal: string; obstacle: string; pregnancy: CourseAnswer; breastfeeding: CourseAnswer; restrictions: CourseAnswer; rhythm: CourseRhythm; topics: CourseTopic[] }
-export type CourseProgram = { answers: CourseAnswers; title: string; started_on: string | null; week_start: string | null; reminder_time: string | null; simple: boolean }
+export type CourseReviewFocus = "goal" | "wellbeing" | "doctor"
+export type CourseProgram = { answers: CourseAnswers; title: string; started_on: string | null; week_start: string | null; reminder_time: string | null; simple: boolean; review_focus?: CourseReviewFocus | null }
 export type CourseCatalogProduct = { id: number; name: string; image_url: string }
 export type Nutrition = { kcal: Numeric; protein: Numeric; fat: Numeric; carbs: Numeric }
 export type ProfileData = {
@@ -64,6 +65,7 @@ export type CompanionState = {
     open_workouts?: CompanionEntry[]
     mentor?: MentorDashboard | null
     dialogue_protocol?: 1 | 2
+    health_notes_available?: boolean
     available: boolean; consent_version: string; consent_required?: boolean
     profile?: { id: number; enabled: boolean; version: number; data: ProfileData; settings: CompanionSettings; course_program?: CourseProgram | null } | null
     plan?: { id: number; version: number; status: string; data: PlanData } | null
@@ -76,14 +78,18 @@ export type MentorDashboard = {
     today: { date: string; water?: { consumed_ml: number; target_ml: number }; course: { scheduled: number; done: number; skipped: number; pending: number }; workouts: { scheduled: number; completed: number; in_progress: number }; tasks: MentorTask[]; nutrition: { consumed: Nutrition; target: Nutrition | null; remaining: Nutrition | null; missing_meal_due_at?: string | null } }
     week: { from_date: string; to_date: string; summary: Summary & ProgressTotals }
 }
+export type CourseProfileDetails = Pick<ProfileData, "age" | "sex" | "height_cm" | "activity"> & { weight_kg?: Numeric }
+export type CourseHealthNotes = { doctor_restrictions: string; allergies: string; medicines: string; conditions: string }
+export type HealthNotes = CourseHealthNotes & { lab_results: string; medical_history: string }
 export type CompanionAction = {
     meal_estimate_request?: string
     record_now?: boolean
-    request_key?: string; kind: "enable" | "disable" | "onboard" | "onboarding_details" | "profile" | "settings" | "plan" | "plan_status" | "entry" | "delete_entry" | "event" | "confirm" | "cancel" | "nutrition" | "dialogue_confirm" | "dialogue_cancel" | "dialogue_edit" | "dialogue_undo" | "workout_plan" | "course_program"
+    request_key?: string; kind: "enable" | "disable" | "onboard" | "onboarding_details" | "profile" | "settings" | "plan" | "plan_status" | "entry" | "delete_entry" | "event" | "confirm" | "cancel" | "nutrition" | "dialogue_confirm" | "dialogue_cancel" | "dialogue_edit" | "dialogue_undo" | "workout_plan" | "course_program" | "health_notes"
     onboarding?: { goal: "weight_loss" | "weight_gain" | "maintain" | "custom"; custom_goal: string; age: number; sex: "male" | "female"; height_cm: Numeric; current_weight_kg: Numeric; target_weight_kg: Numeric; activity: "low" | "light" | "moderate" | "high" }
     onboarding_details?: { next_step: number; lifestyle?: string; preferences?: string; restrictions?: string; training_experience?: string; training_conditions?: string }
     workout_plan?: WorkoutPlan | null
-    course_program?: CourseProgram; plan_reminders?: boolean
+    course_program?: CourseProgram; course_profile?: CourseProfileDetails; plan_reminders?: boolean
+    health_notes?: Partial<HealthNotes> | null; health_notes_consent?: "health-notes-v1"
     expected_version?: number; resource_id?: number; profile?: ProfileData; settings?: CompanionSettings; plan?: PlanData
     entry?: EntryData; nutrition?: Nutrition; nutrition_rule_version?: string; status?: string; message_id?: number; action_id?: string; action_token?: string
     consent_version?: string; adult_confirmed?: boolean
@@ -117,6 +123,17 @@ export async function getCompanionAvailability(): Promise<CompanionState> {
     }
 }
 export const getCompanion = () => apiGet<CompanionState>(endpoint, undefined, proof)
+export const getCompanionHealthNotes = (source: "course" | "profile") =>
+    apiGet<{ notes: Partial<HealthNotes>; version: number; profile_id: number }>(`${endpoint}/health-notes`, { source }, proof)
+export const getMentorAiConsent = () => apiGet<{ version: string; granted: boolean }>(`${endpoint}/mentor-consent`, undefined, proof)
+export const grantMentorAiConsent = (version: string) => apiPost<{ state: CompanionState; granted: boolean }, { version: string; adult_confirmed: boolean }>(
+    `${endpoint}/mentor-consent`, { version, adult_confirmed: true }, proof,
+)
+export const reviewCourseQuestionnaire = (payload: {
+    profile_id: number; sex: ProfileData["sex"]; answers: CourseAnswers; medical: Partial<CourseHealthNotes>; language: "ru" | "en" | "kz";
+}) => apiPost<{ focus: CourseReviewFocus }, typeof payload>(
+    `${endpoint}/course-review`, payload, proof,
+)
 export const summarizeCourseGoal = (goal: string, language: "ru" | "en" | "kz") =>
     apiPost<{ title: string }, { goal: string; language: typeof language }>(`${endpoint}/course-goal`, { goal, language }, proof)
 export const getCourseCatalog = () => apiGet<{ products: CourseCatalogProduct[] }>(`${endpoint}/course-catalog`, undefined, proof)

@@ -18,10 +18,10 @@ export function CourseWeekStrip({ day, today, events, activeFrom, onDay }: {
     return <View style={styles.week}>
         <View style={courseLayout.split}>
             <CourseIconButton icon="back" label={mt("Предыдущая неделя")} onPress={() => onDay(shiftCalendarDay(day, -7))} />
-            <CourseText type="heading">{courseRangeLabel(start, shiftCalendarDay(start, 6))}</CourseText>
+            <Text style={[styles.weekLabel, { color: c.text }]}>{courseRangeLabel(start, shiftCalendarDay(start, 6))}</Text>
             <CourseIconButton icon="chevronRight" label={mt("Следующая неделя")} onPress={() => onDay(shiftCalendarDay(day, 7))} />
         </View>
-        <View style={courseLayout.inline}>{courseWeekdays.map((name, i) => {
+        <View style={styles.weekDays}>{courseWeekdays.map((name, i) => {
             const date = shiftCalendarDay(start, i)
             const selected = date === day
             const dot = events.has(date) || !!activeFrom && date >= activeFrom && date === today
@@ -94,7 +94,7 @@ export function CourseHistory({ entries, events, clock, onEntry }: { entries: Co
         ...(!checkinsOnly ? events.filter(e => e.status !== "pending").map(event => ({ key: "event-" + event.id, instant: event.scheduled_at,
             label: event.data.name, value: courseDayLabel(companionCalendarDay(event.scheduled_at, clock)) + " · " + mt(event.status === "done" ? "Выполнено" : "Пропущено"), onPress: undefined })) : []),
     ].sort((a, b) => Date.parse(b.instant) - Date.parse(a.instant))
-    return <><CourseText type="title">{mt("История")}</CourseText>
+    return <>
         <View style={courseLayout.choiceRow}><CourseButton type="choice" label={mt("Все")} selected={!checkinsOnly} onPress={() => filter(false)} />
             <CourseButton type="choice" label={mt("Отметки")} selected={checkinsOnly} onPress={() => filter(true)} /></View>
         {!rows.length && <CourseText type="muted">{mt("Записей пока нет.")}</CourseText>}
@@ -123,9 +123,11 @@ export function CourseCheckinSaved({ entry, day, program }: { entry: CompanionEn
 
 const styles = StyleSheet.create({
     week: { gap: 7 },
+    weekLabel: { flex: 1, minWidth: 0, textAlign: "center", fontSize: 16, lineHeight: 22, fontWeight: "600" },
+    weekDays: { flexDirection: "row", alignItems: "center" },
     day: { minWidth: 0, minHeight: 52, flex: 1, alignItems: "center", gap: 3 },
     dayLabel: { fontSize: 12, fontWeight: "600" },
-    dayNumber: { width: 33, height: 33, borderRadius: 17, alignItems: "center", justifyContent: "center" },
+    dayNumber: { width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center" },
     date: { fontSize: 16, fontWeight: "800" },
     dot: { width: 4, height: 4, borderRadius: 2 },
 })

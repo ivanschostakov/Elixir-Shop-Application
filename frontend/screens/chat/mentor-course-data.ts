@@ -1,19 +1,59 @@
 import { mentorText as mt, mentorDateLabel } from "@/i18n/mentor-translations"
-import type { CompanionEntry, CourseAnswers, CourseProgram, CourseRhythm, CourseTopic, PlanData } from "@/services/api/companion"
+import type { CompanionEntry, CompanionState, CourseAnswers, CourseProfileDetails, CourseProgram, CourseRhythm, CourseTopic, PlanData, ProfileData } from "@/services/api/companion"
 import { companionCalendarDay, shiftCalendarDay } from "./companion-timezones"
 
-export const healthQuestions = [
+const healthQuestions = [
     ["pregnancy", "Беременность или её планирование?"],
     ["breastfeeding", "Грудное вскармливание?"],
     ["restrictions", "Есть ограничения от врача?"],
 ] as const
 export const courseTopics: Record<CourseTopic, string> = { wellbeing: "Самочувствие", sleep: "Сон", habits: "Привычки" }
-export const courseRhythms: Record<CourseRhythm, string> = { morning: "Утром", evening: "Вечером", none: "Без напоминаний" }
 export const courseWeekdays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 export const courseMoods = [{ value: 5, label: "Спокойно" }, { value: 3, label: "Как обычно" }, { value: 1, label: "Напряжённо" }] as const
 
+export type CourseProfileDraft = {
+    sex: ProfileData["sex"]; age: string; height_cm: string; weight_kg: string; activity: ProfileData["activity"]
+}
+export const blankCourseProfile = (): CourseProfileDraft => ({ sex: null, age: "", height_cm: "", weight_kg: "", activity: null })
+
+export function missingCourseProfile(state: CompanionState | null | undefined) {
+    const profile = state?.profile?.data
+    return {
+        sex: profile?.sex == null, age: profile?.age == null, height_cm: profile?.height_cm == null,
+        weight_kg: state?.mentor?.latest_weight?.data.weight_kg == null && !state?.entries?.some(entry => entry.kind === "weight" && entry.data.weight_kg != null),
+        activity: profile?.activity == null,
+    }
+}
+
+export function courseProfileDetails(missing: ReturnType<typeof missingCourseProfile>, draft: CourseProfileDraft): CourseProfileDetails | null {
+    const numeric = (raw: string) => /^\d+(?:[.,]\d{1,2})?$/.test(raw.trim()) ? Number(raw.replace(",", ".")) : NaN
+    const age = numeric(draft.age), height = numeric(draft.height_cm), weight = numeric(draft.weight_kg)
+    if ((missing.sex && !draft.sex) || (missing.activity && !draft.activity)
+        || (missing.age && (!Number.isInteger(age) || age < 18 || age > 120))
+        || (missing.height_cm && !(height >= 50 && height <= 260))
+        || (missing.weight_kg && !(weight > 0 && weight <= 500))) return null
+    return {
+        ...(missing.sex ? { sex: draft.sex } : {}), ...(missing.age ? { age } : {}),
+        ...(missing.height_cm ? { height_cm: height } : {}), ...(missing.weight_kg ? { weight_kg: weight } : {}),
+        ...(missing.activity ? { activity: draft.activity } : {}),
+    }
+}
+
 export function blankCourseAnswers(): CourseAnswers {
-    return { goal: "", obstacle: "", pregnancy: "skip", breastfeeding: "skip", restrictions: "skip", rhythm: "none", topics: [] }
+    return { goal: "", obstacle: "", pregnancy: "skip", breastfeeding: "skip", restrictions: "skip", rhythm: "none", topics: ["wellbeing"] }
+}
+
+export function visibleCourseHealthQuestions(sex: ProfileData["sex"]) {
+    return sex === "female" ? healthQuestions : healthQuestions.filter(([key]) => key === "restrictions")
+}
+
+export function hasCourseHealthAnswers(answers: CourseAnswers, sex: ProfileData["sex"]) {
+    return visibleCourseHealthQuestions(sex).every(([key]) => answers[key] === "yes" || answers[key] === "no")
+}
+
+export function courseAnswersForSex(answers: CourseAnswers, sex: ProfileData["sex"]): CourseAnswers {
+    // The wire format uses skip for questions that were not asked.
+    return sex === "female" ? answers : { ...answers, pregnancy: "skip", breastfeeding: "skip" }
 }
 
 export function courseHealthQuestions(answers: CourseAnswers) {

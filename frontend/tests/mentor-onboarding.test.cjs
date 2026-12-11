@@ -43,13 +43,49 @@ function harness(file, overrides = {}) {
         "@/screens/chat/mentor-onboarding-optional": { MentorOptionalOnboarding: "OptionalOnboarding" },
         "@/screens/chat/mentor-nutrition-result": { MentorNutritionResult: "NutritionResult" },
         "@/screens/chat/mentor-main": { MentorMainScreen: "MentorMainScreen" },
+        "@/screens/chat/mentor-entry-consent": { useMentorEntryConsent: () => true },
         "@/screens/chat/companion-consent": { CompanionActionCancelled: class extends Error {} },
         "@/services/api/companion": { requestKey: () => "stable-onboarding-key" },
         "@/services/notifications/order-status-notifications": { syncPushNotifications: async () => "push-token" },
         "@/utils/errors": { getErrorMessage: error => error.message }, ...overrides,
     })
-    return { animations, render(name, props) { cursor = 0; const tree = module[name](props); effects.splice(0).forEach(run => run()); return tree } }
+    return { animations, render(name, ...args) { cursor = 0; const tree = module[name](...args); effects.splice(0).forEach(run => run()); return tree } }
 }
+
+test("first Mentor entry uses one native consent, leaves on refusal and does not prompt again after acceptance", async () => {
+    const alerts = [], actions = []
+    let granted = false
+    const h = harness("screens/chat/mentor-entry-consent.ts", {
+        "react-native": { Alert: { alert: (_title, _message, buttons) => alerts.push(buttons) } },
+        "@/services/auth/session": { getAuthTokens: () => ({ sessionId: 1 }) },
+        "@/services/api/companion": {
+            getMentorAiConsent: async () => ({ version: "mentor-ai-v1", granted }),
+            grantMentorAiConsent: async version => { actions.push(version); granted = true; return { granted, state: state() } },
+        },
+    })
+    let opened = 0, refused = 0
+    const render = visible => h.render("useMentorEntryConsent", visible, () => { opened++ }, () => { refused++ })
+    const flush = () => new Promise(resolve => setImmediate(resolve))
+    assert.equal(render(true), false)
+    await flush()
+    assert.equal(alerts.length, 1)
+    alerts[0][0].onPress()
+    assert.equal(refused, 1)
+    assert.deepEqual(actions, [])
+    render(false)
+    assert.equal(render(true), false)
+    await flush()
+    alerts[1][1].onPress()
+    await flush()
+    assert.equal(opened, 1)
+    assert.equal(render(true), true)
+    assert.deepEqual(actions, ["mentor-ai-v1"])
+    render(false)
+    render(true)
+    await flush()
+    assert.equal(render(true), true)
+    assert.equal(alerts.length, 2)
+})
 
 test("required steps include goal weight, accept decimal commas, and omit optional fields and timezone", () => {
     for (const step of [0, 1, 2, 3, 4]) assert.equal(data.mentorStepError(complete, step), "")

@@ -28,8 +28,9 @@ import { MentorWellbeingEditor } from "@/screens/chat/mentor-wellbeing-form"
 
 import { MentorNotificationSetting } from "@/screens/chat/mentor-notification-setting"
 import { MentorProfileSummary } from "@/screens/chat/mentor-profile-summary"
+import { MentorHealthNotes } from "@/screens/chat/mentor-health-notes"
 
-type Page = "meal_group" | "water" | "food_help" | "meal_reminders" | "home" | "consent" | "profile" | "plan" | "meal" | "weight" | "wellbeing" | "nutrition" | "settings" | "journal" | "events" | "summary" | "supply"
+type Page = "meal_group" | "water" | "food_help" | "meal_reminders" | "home" | "consent" | "profile" | "plan" | "meal" | "weight" | "wellbeing" | "nutrition" | "settings" | "journal" | "events" | "summary" | "supply" | "health_notes"
 type Editor = { page: Page; estimate?: EntryData; estimateRequest?: string; proposal?: Proposal; entry?: CompanionEntry; date?: string; mealType?: import("@/services/api/companion").MealType; mealKey?: string; parentMeal?: boolean; helpMode?: "suggest" | "product"; entryKind?: EntryData["kind"] }
 type Controller = ReturnType<typeof useCompanion>
 const unitLabels: Record<Unit, string> = { get mg() { return mt("мг") }, get mcg() { return mt("мкг") }, get g() { return mt("г") }, get ml() { return mt("мл") }, get capsule() { return mt("капсул") }, get tablet() { return mt("таблеток") }, get IU() { return mt("МЕ") } }
@@ -42,6 +43,7 @@ const editorTitles: Record<Page, string> = {
     get home() { return mt("Мой наставник") }, get consent() { return mt("Начнём знакомство") }, get profile() { return mt("Мой профиль") }, get plan() { return mt("Мой курс") },
     get meal() { return mt("Добавить еду") }, get weight() { return mt("Добавить вес") }, get wellbeing() { return mt("Самочувствие") }, get nutrition() { return mt("Настроить питание") },
     get settings() { return mt("Уведомления") }, get journal() { return mt("Мой дневник") }, get events() { return mt("События курса") }, get summary() { return mt("Мои результаты") }, get supply() { return mt("Запас курса") },
+    get health_notes() { return mt("Медицинские записи") },
 }
 
 export function useCompanion(enabled = true) {
@@ -61,6 +63,10 @@ export function useCompanion(enabled = true) {
     const questionHandled = useCallback((id: string) => setMentorQuestion(current => current?.id === id ? null : current), [])
     const [mentorPage, setMentorPage] = useState<MentorPage | null>("today")
     const refreshSequence = useRef(0)
+    const adoptState = useCallback((next: CompanionState) => {
+        refreshSequence.current++
+        setState({ ...next, received_at: Date.now() }); setInitialized(true); setError("")
+    }, [])
     const refresh = useCallback(async () => {
         if (!enabled || Platform.OS === "web") return
         if (busyRef.current) return
@@ -121,7 +127,7 @@ export function useCompanion(enabled = true) {
     const attempt = async (operation: () => Promise<unknown>) => {
         try { await operation() } catch (e) { if (!(e instanceof CompanionActionCancelled)) setError(getErrorMessage(e)) }
     }
-    return { state, initialized, setState, clock, wellbeingRevision, enabled: !!state?.profile?.enabled, resolveEnabled, resolveProtocol: () => 2 as const, busy, error, setError, editor, setEditor, mentorQuestion, askMentor, questionHandled, mentorPage, setMentorPage, refresh, perform, attempt }
+    return { state, initialized, setState, adoptState, clock, wellbeingRevision, enabled: !!state?.profile?.enabled, resolveEnabled, resolveProtocol: () => 2 as const, busy, error, setError, editor, setEditor, mentorQuestion, askMentor, questionHandled, mentorPage, setMentorPage, refresh, perform, attempt }
 }
 
 function Copy({ children }: { children: React.ReactNode }) {
@@ -268,6 +274,7 @@ function CompanionContent({ controller: c, onChanged, onContinue }: { controller
     const save = async (action: CompanionAction) => { await c.perform(action); c.setEditor(state.dialogue_protocol === 2 ? null : { page: "home" }); await onChanged() }
     if (page === "consent") return <ConsentForm controller={c} onSave={save} />
     if (page === "settings") return <MentorNotificationSetting controller={c} />
+    if (page === "health_notes") return <MentorHealthNotes busy={c.busy} onSave={action => void c.attempt(() => save(action))} />
     if (["profile", "meal", "nutrition", "plan"].includes(page)) return <ManualForm controller={c} onSave={save} onChanged={onChanged} onContinue={onContinue} />
     if (page === "summary" || page === "journal" || page === "events" || page === "supply") return <ReviewPanel controller={c} onChanged={onChanged} />
     return <>
@@ -339,7 +346,7 @@ function ManualForm({ controller: c, onSave, onChanged, onContinue }: { controll
         profileEditVersion.current = profile.version
         setPerson(profile.data)
         setEditingProfile(true)
-    }} onContinue={onContinue}>
+    }} onContinue={onContinue} onHealthNotes={c.state?.health_notes_available && profile.enabled ? () => { c.setError(""); c.setEditor({ page: "health_notes" }) } : undefined}>
             <Button label={mt("Выключить сопровождение")} disabled={c.busy} onPress={() => Alert.alert(mt("Выключить?"), mt("Напоминания прекратятся; дневник сохранится. Обычный чат начнёт новый контекст."), [{ text: mt("Отмена") }, { text: mt("Выключить"), onPress: () => void c.attempt(async () => { await c.perform({ kind: "disable", expected_version: profile.version }); c.setEditor(null); await c.refresh() }) }])} />
             <Button label={mt("Удалить данные сопровождения")} danger disabled={c.busy} onPress={() => Alert.alert(mt("Удалить без восстановления?"), mt("Будут удалены профиль, курс, дневник и сообщения сопровождения. Удаление копий диалогов и файлов у OpenAI будет поставлено в очередь с повторными попытками."), [{ text: mt("Отмена") }, { text: mt("Удалить"), style: "destructive", onPress: () => void c.attempt(async () => { await eraseCompanion(); c.setEditor(null); await onChanged() }) }])} />
     </MentorProfileSummary>
