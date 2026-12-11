@@ -526,11 +526,20 @@ class ProfessorClient(AsyncClient):
             "Return one purpose entry for every selected product ID. Paraphrase only that product's explicitly "
             "recorded purpose; if there is none, use null. Catalog copy is not a source of indications."
         ) if "recorded_purposes" in data else ""
+        product_selection = (
+            "Choose one or more distinct product IDs only from candidate_products using documented goal relevance "
+            "and the user's stated objective. Choose one best option when candidates have overlapping roles; "
+            "include several only if they address distinct, documented aspects of the goal independently. "
+            "List alternatives for review, with no instruction to take them or to combine them. "
+            "A ranking score does not establish safety or suitability. Consider user-reported restrictions "
+            "as reasons to omit uncertain items. Return an empty list if none are appropriate to present. "
+        ) if "candidate_products" in data else (
+            "Include every selected product exactly once by ID. Never add an unselected item. "
+        )
         response = await self.with_options(max_retries=0, timeout=18).responses.create(
             model=self._resolve_model_name(BotModel.FREE),
             instructions=(
-                "Design a seven-day self-tracking course using the goal, questionnaire, and confirmed product selection. "
-                "Include every selected product exactly once by ID. Never add an unselected item. "
+                "Design a seven-day self-tracking course using the goal and questionnaire. " + product_selection +
                 "Choose and order daily topics: wellbeing, sleep, and habits. Assign each item one of the chosen topics. "
                 "Choose whether to record a baseline or set a measurable first-week goal. "
                 "Choose whether to compare check-ins, review obstacles, or review consistency at the end of the week. "

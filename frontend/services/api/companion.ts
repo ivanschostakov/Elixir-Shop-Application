@@ -144,7 +144,7 @@ export type CourseQuestionnaire = {
 export const reviewCourseQuestionnaire = (payload: CourseQuestionnaire & { feedback?: string; previous_product_ids?: number[]; include_rationale?: boolean; include_ranking?: boolean }) =>
     apiPost<CourseReview, typeof payload>(`${endpoint}/course-review`, payload, proof)
 export const draftMentorCourse = (payload: {
-    questionnaire: CourseQuestionnaire; selection_token: string; product_ids: number[]; feedback?: string; previous?: CourseDraftContent; include_presentation?: boolean;
+    questionnaire: CourseQuestionnaire; selection_token: string; product_ids: number[]; feedback?: string; previous?: CourseDraftContent; include_presentation?: boolean; auto_select?: boolean;
 }) => apiPost<CourseDraft, typeof payload>(`${endpoint}/course-draft`, payload, proof)
 export const summarizeCourseGoal = (goal: string, language: "ru" | "en" | "kz") =>
     apiPost<{ title: string }, { goal: string; language: typeof language }>(`${endpoint}/course-goal`, { goal, language }, proof)

@@ -283,3 +283,46 @@ def test_course_ranking_retries_a_paraphrased_catalog_quote_before_external_sear
         model.lookup_course_product_evidence.assert_not_awaited()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(("returned", "error"), [([23, 24], None), ([25], 503), ([], 422)])
+def test_auto_draft_uses_only_scored_products_from_signed_selection(monkeypatch, returned, error):
+    from src.app.services.ai.companion.course_preview import course_digest, read_course_preview, sign_course_preview
+
+    survey = questionnaire(medical={}, answers={"goal": "Track habits", "restrictions": "no", "topics": ["habits"]})
+    sanitized = {"answers": survey.answers.model_dump(mode="json"), "language": "ru", "medical": {}, "profile": {"sex": "male"}}
+    profile = SimpleNamespace(id=9, version=2)
+    monkeypatch.setattr(companion, "course_questionnaire", AsyncMock(return_value=(profile, sanitized)))
+    monkeypatch.setattr(rate_limit, "enforce_rate_limit", AsyncMock())
+    products = [SimpleNamespace(id=id_, name=f"Product {id_}", description="<p>Track habits.</p>") for id_ in (23, 24)]
+    available = AsyncMock(return_value=products)
+    monkeypatch.setattr(companion, "available_course_products", available)
+    model = SimpleNamespace(draft_mentor_course=AsyncMock(return_value={
+        "focus": "goal", "catalog_plan": {"topics": ["habits"], "products": [
+            {"product_id": item, "topic": "habits"} for item in returned
+        ]},
+        "tracking_plan": {"first_checkin": "record_baseline", "weekly_review": "review_routine"},
+    }))
+    monkeypatch.setattr(ai, "get_professor_client", lambda: model)
+    token = sign_course_preview("selection", 1, 9, questionnaire=course_digest(sanitized), products=[23, 24, 25],
+                                automatic_scores={"23": 86, "24": 72})
+    payload = CourseDraftRequest(questionnaire=survey, selection_token=token, product_ids=[], auto_select=True)
+
+    async def run():
+        request, user, db = SimpleNamespace(), SimpleNamespace(id=1), SimpleNamespace(commit=AsyncMock())
+        if error:
+            with pytest.raises(HTTPException) as exc:
+                await course_draft(payload, request, user, db)
+            assert exc.value.status_code == error
+        else:
+            result = await course_draft(payload, request, user, db)
+            assert result.catalog_plan.product_ids == returned
+            claims = read_course_preview(result.preview_token, "course", 1, 9)
+            assert claims["version"] == 2 and claims["plan"]
+        assert available.call_args.kwargs["ids"] == [23, 24]
+        sent = model.draft_mentor_course.call_args.args[0]
+        assert "selected_products" not in sent
+        assert [item["goal_relevance"] for item in sent["candidate_products"]] == [86, 72]
+        assert sent["candidate_products"][0]["description"] == "Track habits."
+
+    asyncio.run(run())

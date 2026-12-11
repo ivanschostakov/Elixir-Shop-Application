@@ -220,18 +220,20 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, re
         setChecked(current => current.filter(id => result.products.some(item => item.id === id)))
         setProductFeedback(""); setDraftFeedback(""); setFeedbackDialog(null); Keyboard.dismiss()
     })
-    const prepareDraft = (revise = false) => run(async () => {
+    const prepareDraft = (revise = false, autoSelect = false) => run(async () => {
         if (!survey) return
         const previous = revise && draftCourse ? {
             focus: draftCourse.focus, catalog_plan: draftCourse.catalog_plan, tracking_plan: draftCourse.tracking_plan, presentation: draftCourse.presentation,
         } : undefined
         const result = await draftMentorCourse({
             include_presentation: true, questionnaire: survey.questionnaire, selection_token: survey.result.selection_token,
-            product_ids: survey.result.products.filter(item => checked.includes(item.id)).map(item => item.id),
+            product_ids: autoSelect ? [] : survey.result.products.filter(item => checked.includes(item.id)).map(item => item.id),
+            ...(autoSelect ? { auto_select: true } : {}),
             ...(previous ? { feedback: draftFeedback.trim(), previous } : {}),
         })
         if (!mounted.current) return
         setDraftCourse(result); setDraftFeedback(""); setFeedbackDialog(null); Keyboard.dismiss()
+        if (autoSelect) setChecked(result.catalog_plan.products.map(item => item.product_id))
         if (!revise) go("draft")
     })
     const draftProgram: CourseProgram | null = draftCourse && survey ? {
@@ -304,14 +306,6 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, re
     const overview = (full = false) => program && <CourseOverview program={program} plan={plan?.data}
         products={selectedProducts ?? []} variantProducts={currentSelection?.variantProducts ?? {}} onProduct={openProduct}
         onDescription={() => go("overview")} full={full} />
-    const chooseForMe = () => {
-        const id = survey?.result.suggested_product_id
-        if (id != null && survey?.result.products.some(item => item.id === id)) {
-            setChecked([id])
-        } else {
-            Alert.alert(mt("Выберите позицию вручную"), mt("Недостаточно данных для автоматического выбора."))
-        }
-    }
     const productCards = (items: CourseCatalogProduct[], canSelect = false) => items.map(item => {
         const selected = checked.includes(item.id)
         const price = formatProductPrice(item.price_from)
@@ -401,7 +395,7 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, re
                 {button("Изменить подборку", () => { setFailure(""); setFeedbackDialog("products") }, "link")}
             </>
             footer = survey.result.products.length && !checked.length
-                ? button("Выбрать за меня", chooseForMe)
+                ? button("Выбрать за меня", () => prepareDraft(false, true))
                 : button(survey.result.products.length ? "Подтвердить выбор" : "Продолжить без товаров", () => prepareDraft())
             break
         case "draft": {

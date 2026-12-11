@@ -276,13 +276,15 @@ async def course_review(payload: CourseReviewRequest, request: Request, user: Us
     ids = result.catalog_plan.product_ids
     rows = {}
     suggested_product_id = None
+    automatic_scores = {}
     if isinstance(result, CourseRankedSelection):
         ranked, sources = await rank_course_products(client, result, data, trace=trace)
         scores = {product_id: ranked[product_id].score if product_id in ranked else 0 for product_id in ids}
         ids.sort(key=scores.__getitem__, reverse=True)
         order = {product_id: i for i, product_id in enumerate(ids)}
         result.catalog_plan.products.sort(key=lambda product: order[product.product_id])
-        suggested_product_id = next((product_id for product_id in ids if scores[product_id] > 0), None)
+        automatic_scores = {str(product_id): scores[product_id] for product_id in ids if scores[product_id] > 0}
+        suggested_product_id = next((product_id for product_id in ids if str(product_id) in automatic_scores), None)
         for product_id in ids:
             assessment = ranked.get(product_id)
             source = sources.get(product_id)
@@ -302,7 +304,10 @@ async def course_review(payload: CourseReviewRequest, request: Request, user: Us
     return CourseReview(
         focus=result.focus, catalog_plan=result.catalog_plan,
         products=[CourseProductRead(id=row.id, name=row.name, image_url=row.image_url, **rows.get(row.id, {})) for row in selected],
-        selection_token=sign_course_preview("selection", user_id, profile_id, questionnaire=course_digest(questionnaire), products=ids),
+        selection_token=sign_course_preview(
+            "selection", user_id, profile_id, questionnaire=course_digest(questionnaire), products=ids,
+            **({"automatic_scores": automatic_scores} if payload.include_ranking else {}),
+        ),
         suggested_product_id=suggested_product_id,
     )
 
@@ -318,13 +323,31 @@ async def course_draft(payload: CourseDraftRequest, request: Request, user: User
     selection = read_course_preview(payload.selection_token, "selection", user_id, profile_id)
     if selection["questionnaire"] != course_digest(questionnaire):
         raise HTTPException(409, "Анкета изменилась. Получите новую подборку.")
-    product_ids = set(payload.product_ids)
-    if not product_ids.issubset(selection["products"]) or bool(product_ids) != bool(selection["products"]):
-        raise HTTPException(422, "Подтвердите товары из подборки.")
-    products = await available_course_products(db, ids=payload.product_ids)
-    if len(products) != len(product_ids):
-        raise HTTPException(409, "Наличие товаров изменилось. Получите новую подборку.")
-    candidates = course_model_products(products)
+    if payload.auto_select:
+        if "automatic_scores" not in selection:
+            raise HTTPException(409, "Подборка устарела. Получите новую подборку для автовыбора.")
+        scores = selection["automatic_scores"]
+        eligible_ids = [item for item in selection["products"] if scores.get(str(item), 0) > 0]
+        if not eligible_ids:
+            raise HTTPException(422, "В подборке недостаточно данных для автовыбора. Выберите товары вручную.")
+        products = await available_course_products(db, ids=eligible_ids)
+        if not products:
+            raise HTTPException(409, "Наличие товаров изменилось. Получите новую подборку.")
+        candidates = [
+            {"id": row.id, "name": row.name, "description": course_product_evidence(row.description),
+             "goal_relevance": scores[str(row.id)]}
+            for row in products
+        ]
+        product_ids = {row.id for row in products}
+        selection_input = {"candidate_products": candidates}
+    else:
+        product_ids = set(payload.product_ids)
+        if not product_ids.issubset(selection["products"]) or bool(product_ids) != bool(selection["products"]):
+            raise HTTPException(422, "Подтвердите товары из подборки.")
+        products = await available_course_products(db, ids=payload.product_ids)
+        if len(products) != len(product_ids):
+            raise HTTPException(409, "Наличие товаров изменилось. Получите новую подборку.")
+        selection_input = {"selected_products": course_model_products(products)}
     draft_schema = CourseDraftPresentation if payload.include_presentation else CourseDraftContent
     purposes = {}
     if payload.include_presentation:
@@ -339,23 +362,29 @@ async def course_draft(payload: CourseDraftRequest, request: Request, user: User
     await db.commit()
     try:
         result = draft_schema.model_validate(await get_professor_client().draft_mentor_course(
-            {**questionnaire, "selected_products": candidates, "feedback": payload.feedback.strip(),
+            {**questionnaire, **selection_input, "feedback": payload.feedback.strip(),
              "previous": payload.previous.model_dump(mode="json") if payload.previous else None,
              **({"recorded_purposes": purposes} if payload.include_presentation else {})},
             draft_schema.model_json_schema(),
         ))
-        if set(result.catalog_plan.product_ids) != product_ids:
+        result_ids = set(result.catalog_plan.product_ids)
+        if payload.auto_select:
+            if not result_ids.issubset(product_ids):
+                raise ValueError("Draft contains products outside the shortlist")
+        elif result_ids != product_ids:
             raise ValueError("Draft does not match the confirmed products")
         presentation = getattr(result, "presentation", None)
         if presentation is not None:
             reported = [item.product_id for item in presentation.purposes]
-            if set(reported) != product_ids or len(reported) != len(product_ids):
+            if set(reported) != result_ids or len(reported) != len(result_ids):
                 raise ValueError("Presentation does not match the confirmed products")
             for item in presentation.purposes:
                 if item.product_id not in purposes:
                     item.purpose = None
     except (APIError, TimeoutError, ValidationError, ValueError):
         raise HTTPException(503, "ИИ пока не смог подготовить курс. Попробуйте ещё раз.") from None
+    if payload.auto_select and not result_ids:
+        raise HTTPException(422, "ИИ не нашёл подходящих позиций для черновика. Выберите товары вручную.")
     digest = course_plan_digest(
         payload.questionnaire.answers.model_copy(update=questionnaire["answers"]),
         result.focus, result.catalog_plan, result.tracking_plan, presentation,

@@ -661,6 +661,7 @@ class CourseDraftRequest(StrictModel):
     feedback: str = Field(default="", max_length=1500)
     previous: CourseDraftRevision | None = None
     include_presentation: bool = False
+    auto_select: bool = False
 
     @field_validator("product_ids")
     @classmethod
@@ -668,6 +669,12 @@ class CourseDraftRequest(StrictModel):
         if len(value) != len(set(value)):
             raise ValueError("Товар можно выбрать только один раз")
         return value
+
+    @model_validator(mode="after")
+    def validate_auto_selection(self):
+        if self.auto_select and (self.product_ids or self.previous is not None):
+            raise ValueError("Автовыбор доступен при создании нового черновика без ручного выбора")
+        return self
 
 
 class CourseDraft(CourseDraftRevision):

@@ -30,8 +30,6 @@ export const mentorTranslations: Record<string, { en: string; kz: string }> = {
     "Что изменить в курсе?": { en: "What should change in the course?", kz: "Курста нені өзгерту керек?" },
     "Ваш курс": { en: "Your course", kz: "Сіздің курсыңыз" },
     "Выбрать за меня": { en: "Choose for me", kz: "Мен үшін таңдаңыз" },
-    "Выберите позицию вручную": { en: "Choose an item manually", kz: "Тауарды қолмен таңдаңыз" },
-    "Недостаточно данных для автоматического выбора.": { en: "There is not enough information to choose automatically.", kz: "Автоматты таңдау үшін ақпарат жеткіліксіз." },
     "От {0}": { en: "From {0}", kz: "{0} бастап" },
     "Соответствие цели {0} из 100": { en: "Goal relevance {0} out of 100", kz: "Мақсатқа сәйкестігі 100-ден {0}" },
     "Источник": { en: "Source", kz: "Дереккөз" },

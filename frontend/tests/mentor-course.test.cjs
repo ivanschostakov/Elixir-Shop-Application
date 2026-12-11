@@ -102,9 +102,10 @@ function courseFlow(initialState = {}) {
             },
             draftMentorCourse: async input => {
                 drafts.push(input)
-                return { focus: "wellbeing", catalog_plan: catalogPlan(input.product_ids), preview_token: `preview-${drafts.length}`,
+                const productIds = input.auto_select ? [25, 26] : input.product_ids
+                return { focus: "wellbeing", catalog_plan: catalogPlan(productIds), preview_token: `preview-${drafts.length}`,
                     tracking_plan: { first_checkin: "record_baseline", weekly_review: input.feedback ? "review_routine" : "compare_checkins" },
-                    presentation: { description: "Course overview", purposes: input.product_ids.map(product_id => ({ product_id, purpose: null })) } }
+                    presentation: { description: "Course overview", purposes: productIds.map(product_id => ({ product_id, purpose: null })) } }
             },
             getCourseCatalog: async forProgram => {
                 catalogReads.push(forProgram)
@@ -196,7 +197,7 @@ test("users can revise product and course drafts, then confirm and see the saved
     await flush()
     assert.equal(goals[1].feedback, "Только бумажный дневник")
     assert.deepEqual(goals[1].previous_product_ids, [25, 26])
-    press("Выбрать за меня")
+    press("Выбрать товар")
     assert.equal(find("CourseButton", "Подтвердить выбор").disabled, false)
     press("Открыть карточку")
     assert.deepEqual(openedProducts, [25])
@@ -348,4 +349,33 @@ test("the schedule shows past events, loads later pages and passes the selected 
     await flow.flush()
     assert.equal(flow.writes[0].status, "done")
     assert.equal(flow.find("CoursePages").items[0].status, "done")
+})
+
+test("choose for me opens the AI draft with multiple selected products and saves only on confirmation", async () => {
+    const flow = courseFlow()
+    const survey = flow.find("CourseSurvey")
+    survey.change({ ...survey.answers, goal: "Планировать привычки" })
+    flow.press("Далее")
+    const health = flow.find("CourseSurvey")
+    health.change({ ...health.answers, restrictions: "no" })
+    flow.press("Продолжить к подбору")
+    await flow.flush()
+    flow.press("Выбрать за меня")
+    await flow.flush()
+    assert.equal(flow.find("CourseFrame").page, "draft")
+    assert.equal(flow.drafts[0].auto_select, true)
+    assert.deepEqual(flow.drafts[0].product_ids, [])
+    assert.deepEqual(flow.find("CourseOverview").products.map(item => item.id), [25, 26])
+    assert.deepEqual(flow.writes, [])
+
+    flow.press("Изменить курс")
+    flow.find("CourseField", "Что изменить в курсе?").onChangeText("Добавить цель наблюдения")
+    flow.press("Применить")
+    await flow.flush()
+    assert.deepEqual(flow.drafts[1].product_ids, [25, 26])
+    assert.equal(flow.drafts[1].auto_select, undefined)
+    assert.deepEqual(flow.writes, [])
+    flow.press("Подтвердить курс")
+    await flow.flush()
+    assert.deepEqual(flow.writes[0].course_program.catalog_plan.products.map(item => item.product_id), [25, 26])
 })
