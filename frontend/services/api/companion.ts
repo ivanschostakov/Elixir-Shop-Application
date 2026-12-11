@@ -10,11 +10,12 @@ export type CourseAnswers = { goal: string; obstacle: string; pregnancy: CourseA
 export type CourseReviewFocus = "goal" | "wellbeing" | "doctor"
 export type CourseCatalogPlan = { topics: CourseTopic[]; products: { product_id: number; topic: CourseTopic }[] }
 export type CourseTrackingPlan = { first_checkin: "record_baseline" | "set_week_goal"; weekly_review: "compare_checkins" | "review_obstacles" | "review_routine" }
-export type CourseProgram = { answers: CourseAnswers; title: string; started_on: string | null; week_start: string | null; reminder_time: string | null; simple: boolean; review_focus?: CourseReviewFocus | null; catalog_plan?: CourseCatalogPlan | null; tracking_plan?: CourseTrackingPlan | null }
-export type CourseCatalogProduct = { id: number; name: string; image_url: string }
+export type CoursePresentation = { description: string; purposes: { product_id: number; purpose: string | null }[] }
+export type CourseProgram = { answers: CourseAnswers; title: string; started_on: string | null; week_start: string | null; reminder_time: string | null; simple: boolean; review_focus?: CourseReviewFocus | null; catalog_plan?: CourseCatalogPlan | null; tracking_plan?: CourseTrackingPlan | null; presentation?: CoursePresentation | null }
+export type CourseCatalogProduct = { id: number; name: string; image_url: string; can_open?: boolean }
 type CourseSelection = { focus: Exclude<CourseReviewFocus, "doctor">; catalog_plan: CourseCatalogPlan }
 export type CourseReview = CourseSelection & { products: CourseCatalogProduct[]; selection_token: string }
-type CourseDraftContent = CourseSelection & { tracking_plan: CourseTrackingPlan }
+type CourseDraftContent = CourseSelection & { tracking_plan: CourseTrackingPlan; presentation?: CoursePresentation | null }
 export type CourseDraft = CourseDraftContent & { preview_token: string }
 export type Nutrition = { kcal: Numeric; protein: Numeric; fat: Numeric; carbs: Numeric }
 export type ProfileData = {
@@ -40,9 +41,10 @@ export type CompanionSettings = {
 export type MealType = "breakfast" | "lunch" | "dinner" | "extra"
 export type MealHabits = Record<Exclude<MealType, "extra">, { time: string | null; days: number }>
 export type Unit = "mg" | "mcg" | "g" | "ml" | "capsule" | "tablet" | "IU"
-export type Stage = { start_date: string; end_date: string; amount: Numeric; unit: Unit | "event"; interval_days: number; weekdays: number[]; times: string[] }
+export type AdministrationRoute = "subcutaneous" | "oral" | "intramuscular" | "intranasal" | "topical"
+export type Stage = { start_date: string; end_date: string; amount: Numeric; unit: Unit | "event"; interval_days: number; weekdays: number[]; times: string[]; route?: AdministrationRoute | null }
 export type CourseItem = {
-    name: string; variant_id?: number | null; stages: Stage[]; package_amount?: Numeric | null
+    name: string; purpose?: string | null; variant_id?: number | null; stages: Stage[]; package_amount?: Numeric | null
     package_unit?: Unit | null; home_amount: Numeric | null; package_source_name?: string | null
 }
 export type PlanData = { name: string; timezone: string; items: CourseItem[]; source?: "user_supplied_plan" | "ai_recommended_plan" }
@@ -63,7 +65,7 @@ export type EntryData = {
 export type Proposal = { kind: "profile" | "plan" | "entry" | "nutrition"; summary: string; profile?: ProfileData | null; plan?: PlanData | null; entry?: EntryData | null; nutrition?: Nutrition | null }
 export type CompanionCard = { id: string; kind: Proposal["kind"]; summary: string; proposal: Proposal; state: "pending" | "confirmed" | "cancelled"; action_token: string | null; profile_version: number }
 export type CompanionEntry = { updated_at?: string; id: number; version: number; kind: EntryData["kind"]; occurred_at: string; data: EntryData; photo_attachments?: AIAttachmentRead[]; unavailable_photo_attachment_ids?: number[] }
-export type CompanionEvent = { id: number; plan_id?: number; version: number; scheduled_at: string; status: "pending" | "done" | "skipped"; data: { name: string; amount: Numeric; unit: Unit | "event" } }
+export type CompanionEvent = { id: number; plan_id?: number; version: number; scheduled_at: string; status: "pending" | "done" | "skipped"; data: { name: string; amount: Numeric; unit: Unit | "event"; route?: AdministrationRoute | null } }
 export type ProgressTotals = { workouts: { sessions: number; completed: number; in_progress: number; completed_sets: number; reps: number; volume_kg: Numeric; duration_seconds: number }; measurements: { count: number; latest: Measurement; change: Measurement }; wellbeing: { entries: number; average_score: Numeric | null; average_energy?: Numeric | null; energy_measurements?: number } }
 export type Summary = { water_ml?: number; nutrition: Nutrition; meals_logged: number; days_with_meals: number; weight_measurements: number; weight_change_kg: string | null; events: { done: number; skipped: number; pending: number }; coverage_note: string } & Partial<ProgressTotals>
 export type CompanionState = {
@@ -142,11 +144,11 @@ export type CourseQuestionnaire = {
 export const reviewCourseQuestionnaire = (payload: CourseQuestionnaire & { feedback?: string; previous_product_ids?: number[] }) =>
     apiPost<CourseReview, typeof payload>(`${endpoint}/course-review`, payload, proof)
 export const draftMentorCourse = (payload: {
-    questionnaire: CourseQuestionnaire; selection_token: string; product_ids: number[]; feedback?: string; previous?: CourseDraftContent;
+    questionnaire: CourseQuestionnaire; selection_token: string; product_ids: number[]; feedback?: string; previous?: CourseDraftContent; include_presentation?: boolean;
 }) => apiPost<CourseDraft, typeof payload>(`${endpoint}/course-draft`, payload, proof)
 export const summarizeCourseGoal = (goal: string, language: "ru" | "en" | "kz") =>
     apiPost<{ title: string }, { goal: string; language: typeof language }>(`${endpoint}/course-goal`, { goal, language }, proof)
-export const getCourseCatalog = (forProgram = false) => apiGet<{ products: CourseCatalogProduct[] }>(
+export const getCourseCatalog = (forProgram = false) => apiGet<{ products: CourseCatalogProduct[]; variant_products?: Record<string, number> }>(
     `${endpoint}/course-catalog`, forProgram ? { for_program: true } : undefined, proof,
 )
 export const syncCompanionTimezone = () => apiPost<{ ok: boolean }, Record<string, never>>(`${endpoint}/timezone`, {}, proof)
@@ -157,7 +159,10 @@ export const getCompanionEntries = (from: string, to: string, kind?: EntryData["
     apiGet<{ entries: CompanionEntry[] }>(`${endpoint}/entries`, { from_date: from, to_date: to, ...(kind ? { kind } : {}), ...(courseCheckins ? { course_checkins: true } : {}) }, proof)
 export const getCompanionProgressPhotos = (from: string, to: string) => apiGet<{ entries: CompanionEntry[]; limit: number; may_have_more: boolean }>(`${endpoint}/progress-photos`, { from_date: from, to_date: to }, proof)
 export const getCompanionFavoriteMeals = () => apiGet<{ entries: CompanionEntry[]; limit: number; may_have_more: boolean }>(`${endpoint}/favorite-meals`, undefined, proof)
-export const getCompanionEvents = (from: string, to: string) => apiGet<{ events: CompanionEvent[] }>(`${endpoint}/events`, { from_date: from, to_date: to }, proof)
+export const getCompanionEvents = (from: string, to: string, offset?: number) =>
+    apiGet<{ events: CompanionEvent[]; next_offset?: number | null }>(
+        `${endpoint}/events`, { from_date: from, to_date: to, ...(offset !== undefined && { offset }) }, proof,
+    )
 export const getCompanionSupply = (days = 30) => apiGet<Supply>(`${endpoint}/supply`, { days }, proof)
 export const getNutritionSuggestion = () => apiGet<{ available: boolean; reason?: string; nutrition?: Nutrition; rule_version?: string; note?: string; maintenance_kcal?: string; deficit_kcal?: string; surplus_kcal?: string }>(`${endpoint}/nutrition`, undefined, proof)
 

@@ -41,7 +41,7 @@ import { useTheme } from "@/providers/theme-provider"
 import { transcribeMyAiChatVoice } from "@/services/api/ai-chat"
 import { AiConsentDeclinedError } from "@/services/api/ai-data-consent"
 import { CompanionCards, useCompanion } from "@/screens/chat/companion"
-import { useMentorQuestion, type MentorQuestion } from "@/hooks/chat/use-mentor-question"
+import { useMentorQuestion, type MentorCourseQuestion, type MentorQuestion } from "@/hooks/chat/use-mentor-question"
 import type { MentorTab } from "@/screens/chat/mentor-navigation"
 import { mentorText as mt } from "@/i18n/mentor-translations"
 import { MentorSetup } from "@/screens/chat/mentor-setup"
@@ -147,6 +147,7 @@ function ChatScreenContent({ mentor }: { mentor?: EmbeddedMentor } = {}) {
     const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY)
     const audioRecorderState = useAudioRecorderState(audioRecorder, 200)
     const [draft, setDraft] = useState("")
+    const [courseQuestion, setCourseQuestion] = useState<MentorCourseQuestion>()
     const [attachments, setAttachments] = useState<UploadableChatAttachment[]>([])
     const [activeActionId, setActiveActionId] = useState<string | null>(null)
     const [activeBasketVariantId, setActiveBasketVariantId] = useState<number | null>(null)
@@ -493,15 +494,21 @@ function ChatScreenContent({ mentor }: { mentor?: EmbeddedMentor } = {}) {
             return
         }
 
+        if (courseQuestion && queuedAttachments.length) {
+            Alert.alert(mt("Отправьте вопрос о приёме без вложений."))
+            return
+        }
         showConversation()
         const text = draftText || t("chat.attachmentFallbackMessage")
         setDraft("")
+        setCourseQuestion(undefined)
         setAttachments([])
 
         try {
-            await sendMessage(text, queuedAttachments)
+            await sendMessage(text, queuedAttachments, courseQuestion)
         } catch (sendError) {
             setDraft(draftText)
+            setCourseQuestion(courseQuestion)
             setAttachments(queuedAttachments)
             if (sendError instanceof AiConsentDeclinedError) return
             Alert.alert(
@@ -515,6 +522,11 @@ function ChatScreenContent({ mentor }: { mentor?: EmbeddedMentor } = {}) {
         question: mentor?.question, active: !!mentor && screenActive && aiAllowed, busy: loading || sending,
         handled: mentor?.onQuestionHandled,
         send: async text => { showConversation(); await sendMessage(text) },
+        prefill: (text, course) => {
+            showConversation()
+            setDraft(current => current.trim() && !courseQuestion ? current + "\n" + text : text)
+            setCourseQuestion(course)
+        },
         onError: (sendError, text) => {
             setDraft(current => current || text)
             if (!(sendError instanceof AiConsentDeclinedError)) Alert.alert(t("chat.sendFailedTitle"), sendError instanceof Error ? sendError.message : t("chat.sendFailedMessage"))
@@ -977,14 +989,14 @@ function ChatScreenContent({ mentor }: { mentor?: EmbeddedMentor } = {}) {
                             <View pointerEvents={overlaysChatChrome ? "box-none" : "auto"} style={{ minHeight: 44 }}>
                                 <ChatComposer
                                     value={draft}
-                                    onChangeText={setDraft}
+                                    onChangeText={text => { setDraft(text); if (!text.trim()) setCourseQuestion(undefined) }}
                                     inputRef={mentorInputRef}
                                     placeholder={voiceRecording ? t("chat.voiceRecording") : mentorChat ? mt("Спросите наставника") : t("chat.inputPlaceholder")}
                                     onAttachment={handleOpenAttachmentSheet}
                                     onAction={handleComposerAction}
                                     hasContent={hasComposerContent}
                                     disabled={composerDisabled}
-                                    attachmentDisabled={voiceStatusVisible}
+                                    attachmentDisabled={voiceStatusVisible || !!courseQuestion}
                                     recording={voiceRecording}
                                     busy={sending || voiceTranscribing}
                                     transcribing={voiceTranscribing}

@@ -2,7 +2,7 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from .timezones import normalize_timezone
 
@@ -241,6 +241,16 @@ class CourseTrackingPlan(StrictModel):
     weekly_review: Literal["compare_checkins", "review_obstacles", "review_routine"]
 
 
+class CourseProductPurpose(StrictModel):
+    product_id: int = Field(gt=0)
+    purpose: str | None = Field(max_length=200)
+
+
+class CoursePresentation(StrictModel):
+    description: str = Field(min_length=1, max_length=400)
+    purposes: list[CourseProductPurpose] = Field(max_length=MAX_COURSE_PRODUCTS)
+
+
 class CourseProgram(StrictModel):
     answers: CourseAnswers
     title: str
@@ -251,6 +261,7 @@ class CourseProgram(StrictModel):
     review_focus: Literal["goal", "wellbeing", "doctor"] | None = None
     catalog_plan: CourseCatalogPlan | None = None
     tracking_plan: CourseTrackingPlan | None = None
+    presentation: CoursePresentation | None = None
     _title = field_validator("title")(CourseGoalSummary.two_words.__func__)
 
     @model_validator(mode="after")
@@ -372,6 +383,7 @@ class Settings(StrictModel):
 
 
 Unit = Literal["mg", "mcg", "g", "ml", "capsule", "tablet", "IU"]
+AdministrationRoute = Literal["subcutaneous", "oral", "intramuscular", "intranasal", "topical"]
 
 
 class Stage(StrictModel):
@@ -382,6 +394,7 @@ class Stage(StrictModel):
     interval_days: int = Field(default=1, ge=1, le=365)
     weekdays: list[int] = Field(default_factory=list, max_length=7)
     times: list[time] = Field(min_length=1, max_length=8)
+    route: AdministrationRoute | None = None
 
     @model_validator(mode="after")
     def check_schedule(self):
@@ -403,6 +416,7 @@ class Stage(StrictModel):
 
 class CourseItem(StrictModel):
     name: str = Field(min_length=1, max_length=200)
+    purpose: str | None = Field(default=None, max_length=200)
     variant_id: int | None = Field(default=None, gt=0)
     stages: list[Stage] = Field(min_length=1, max_length=24)
     package_amount: Decimal | None = Field(default=None, gt=0, le=100000000)
@@ -419,7 +433,7 @@ class CourseItem(StrictModel):
             raise ValueError("Package amount requires a unit")
         if any(stage.unit == "event" for stage in self.stages) and (
             self.variant_id or self.package_amount is not None or self.home_amount is not None
-            or any(stage.unit != "event" or stage.amount != 1 for stage in self.stages)
+            or self.purpose or any(stage.unit != "event" or stage.amount != 1 or stage.route for stage in self.stages)
         ):
             raise ValueError("A schedule-only item has no dosage or inventory")
         return self
@@ -589,12 +603,25 @@ class CourseDraftContent(CourseSelection):
     tracking_plan: CourseTrackingPlan
 
 
+class CourseDraftPresentation(CourseDraftContent):
+    presentation: CoursePresentation
+
+
+class CourseIntakeHelp(StrictModel):
+    reply: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
+
+
+class CourseDraftRevision(CourseDraftContent):
+    presentation: CoursePresentation | None = None
+
+
 class CourseDraftRequest(StrictModel):
     questionnaire: CourseReviewRequest
     selection_token: str = Field(min_length=1, max_length=2000)
     product_ids: list[Annotated[int, Field(gt=0)]] = Field(max_length=MAX_COURSE_PRODUCTS)
     feedback: str = Field(default="", max_length=1500)
-    previous: CourseDraftContent | None = None
+    previous: CourseDraftRevision | None = None
+    include_presentation: bool = False
 
     @field_validator("product_ids")
     @classmethod
@@ -604,7 +631,7 @@ class CourseDraftRequest(StrictModel):
         return value
 
 
-class CourseDraft(CourseDraftContent):
+class CourseDraft(CourseDraftRevision):
     preview_token: str
 
 

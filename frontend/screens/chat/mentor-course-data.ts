@@ -112,3 +112,11 @@ export function appointmentPlan(draft: AppointmentDraft, timezone: string): Plan
         items: [{ name: draft.name.trim(), home_amount: null, stages: [{ start_date: start, end_date: end, amount: 1, unit: "event", interval_days: 1, weekdays: days, times: [time] }] }],
     } : null
 }
+
+export const courseRouteLabels = () => ({
+    subcutaneous: mt("подкожно"),
+    oral: mt("перорально"),
+    intramuscular: mt("внутримышечно"),
+    intranasal: mt("интраназально"),
+    topical: mt("наружно"),
+})

@@ -91,7 +91,7 @@ export function MentorMainScreen({ controller: c, onClose, renderChat, onContinu
         if (page === "workouts") return <View style={[styles.fill, { paddingTop: top, paddingBottom: footerHeight }]}><MentorTrainingScreen controller={c} active={visible && tab === "workouts" && !settingsOpen} onClose={onClose} onSettings={openSettings} /></View>
         if (page === "wellbeing") return <View style={[styles.fill, { paddingTop: top, paddingBottom: footerHeight }]}><MentorWellbeingScreen controller={c} active={visible && tab === "wellbeing" && !settingsOpen} onClose={onClose} onSettings={openSettings} /></View>
         if (page === "course") return <View style={[styles.fill, { paddingTop: top, paddingBottom: footerHeight }]}><MentorCourseScreen controller={c} active={visible && tab === "course" && !settingsOpen} onClose={onClose} backRequest={courseBack} onProduct={onProduct}
-            onChat={text => { chatReturn.current = "course"; select("chat"); if (text) c.askMentor(text) }} /></View>
+            onChat={(text, course) => { chatReturn.current = "course"; select("chat"); if (text) c.askMentor(text, course) }} /></View>
         if (page === "settings") return <View style={[styles.fill, { paddingTop: top, paddingBottom: footerHeight }]}>
             <MentorHomeHeader title={mt("Настройки")} onBack={closeSettings} />
             <ScrollView contentContainerStyle={mentorHomeStyles.body}>

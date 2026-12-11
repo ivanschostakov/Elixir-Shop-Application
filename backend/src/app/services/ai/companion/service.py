@@ -408,8 +408,16 @@ def action_fingerprint(action):
         exclude["workout_plan"] = {"moves": True}
     if action.course_program:
         exclude["course_program"] = {
-            field: True for field in ("review_focus", "catalog_plan", "tracking_plan") if getattr(action.course_program, field) is None
+            field: True for field in ("review_focus", "catalog_plan", "tracking_plan", "presentation") if getattr(action.course_program, field) is None
         }
+    if action.plan:
+        exclude["plan"] = {"items": {
+            i: {
+                **({"purpose": True} if item.purpose is None else {}),
+                "stages": {j: {"route": True} for j, stage in enumerate(item.stages) if stage.route is None},
+            }
+            for i, item in enumerate(action.plan.items)
+        }}
     if action.health_notes and "doctor_restrictions" not in action.health_notes.model_fields_set:
         exclude["health_notes"] = {"doctor_restrictions": True}
     if action.profile and action.profile.workout_plan and not action.profile.workout_plan.moves:
@@ -629,11 +637,16 @@ async def apply_payload(db, user_id, profile, action, source_message_id=None):
                 program.review_focus = previous.get("review_focus")
         tracking_data = program.tracking_plan.model_dump(mode="json") if program.tracking_plan else None
         same_draft = same_selection and tracking_data == previous.get("tracking_plan") and program.review_focus == previous.get("review_focus")
-        if action.action_token or (program.tracking_plan is not None and not same_draft):
+        if same_draft and not action.action_token and "presentation" not in program.model_fields_set and previous.get("presentation"):
+            from .schemas import CoursePresentation
+            program.presentation = CoursePresentation.model_validate(previous["presentation"])
+        presentation = program.presentation.model_dump(mode="json") if program.presentation else None
+        same_draft = same_draft and presentation == previous.get("presentation")
+        if action.action_token or ((program.tracking_plan is not None or program.presentation is not None) and not same_draft):
             await require_mentor_ai_consent(db, user_id)
             preview = read_course_preview(action.action_token or "", "course", user_id, profile.id)
             if (program.catalog_plan is None or program.tracking_plan is None or preview["version"] != profile.version
-                    or preview["plan"] != course_plan_digest(program.answers, program.review_focus, program.catalog_plan, program.tracking_plan)):
+                    or preview["plan"] != course_plan_digest(program.answers, program.review_focus, program.catalog_plan, program.tracking_plan, program.presentation)):
                 raise HTTPException(409, "Черновик курса изменился. Получите новый черновик.")
             products = await available_course_products(db, ids=program.catalog_plan.product_ids)
             if len(products) != len(program.catalog_plan.product_ids):

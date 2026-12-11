@@ -69,17 +69,22 @@ def test_course_review_needs_recorded_consent_and_sends_only_questionnaire(monke
     asyncio.run(run())
 
 
-def test_course_draft_and_revision_use_only_confirmed_products(monkeypatch):
+@pytest.mark.parametrize("include_presentation", [False, True])
+def test_course_draft_and_revision_use_only_confirmed_products(monkeypatch, include_presentation):
     products = {item: SimpleNamespace(id=item, name=f"Product {item}", image_url="", description=None) for item in (23, 24)}
     tracking = {"first_checkin": "record_baseline", "weekly_review": "review_routine"}
     catalog = {"topics": ["wellbeing"], "products": [{"product_id": 24, "topic": "wellbeing"}]}
+    draft_output = {"focus": "wellbeing", "catalog_plan": catalog, "tracking_plan": tracking}
+    if include_presentation:
+        draft_output["presentation"] = {"description": "Track consistency", "purposes": [{"product_id": 24, "purpose": "Invented purpose"}]}
+        monkeypatch.setattr(service, "current_plan", AsyncMock(return_value=None))
     model = SimpleNamespace(
         review_course_questionnaire=AsyncMock(return_value={
             "focus": "wellbeing", "catalog_plan": {**catalog, "products": [
                 *catalog["products"], {"product_id": 23, "topic": "wellbeing"},
             ]},
         }),
-        draft_mentor_course=AsyncMock(return_value={"focus": "wellbeing", "catalog_plan": catalog, "tracking_plan": tracking}),
+        draft_mentor_course=AsyncMock(return_value=draft_output),
     )
     monkeypatch.setattr(ai, "get_professor_client", lambda: model)
     monkeypatch.setattr(service, "require_mentor_ai_consent", AsyncMock())
@@ -95,7 +100,7 @@ def test_course_draft_and_revision_use_only_confirmed_products(monkeypatch):
         db, user, request = SimpleNamespace(commit=AsyncMock()), SimpleNamespace(id=1), SimpleNamespace()
         survey = questionnaire()
         review = await course_review(survey, request, user, db)
-        arguments = {"questionnaire": survey, "selection_token": review.selection_token}
+        arguments = {"questionnaire": survey, "selection_token": review.selection_token, "include_presentation": include_presentation}
         with pytest.raises(HTTPException) as error:
             await course_draft(CourseDraftRequest(**arguments, product_ids=[99]), request, user, db)
         assert error.value.status_code == 422
@@ -103,6 +108,13 @@ def test_course_draft_and_revision_use_only_confirmed_products(monkeypatch):
 
         draft = await course_draft(CourseDraftRequest(**arguments, product_ids=[24]), request, user, db)
         assert draft.catalog_plan.product_ids == [24]
+        if include_presentation:
+            assert draft.presentation.description == "Track consistency"
+            assert draft.presentation.purposes[0].purpose is None
+            assert model.draft_mentor_course.call_args.args[0]["recorded_purposes"] == {}
+        else:
+            assert draft.presentation is None
+            assert "recorded_purposes" not in model.draft_mentor_course.call_args.args[0]
         revised = await course_draft(CourseDraftRequest(
             **arguments, product_ids=[24], feedback="Change the weekly review", previous=draft.model_dump(exclude={"preview_token"}),
         ), request, user, db)

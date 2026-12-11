@@ -19,7 +19,7 @@ export async function getMyAiChat(mentor = false): Promise<AIChatResponse> {
     return scopedChat(await apiGet<AIChatResponse>(mentor ? `${aiChatEndpoint}/companion/messages` : aiChatEndpoint, undefined, { appIntegrityAction: mentor ? "ai-companion" : "ai-chat:read" }), mentor)
 }
 
-export async function sendMyAiChatMessage(text: string, attachments: UploadableChatAttachment[] = [], companionRequestId?: string, dialogueProtocol: 1 | 2 = 2, ordinaryChat = false): Promise<AIChatResponse> {
+export async function sendMyAiChatMessage(text: string, attachments: UploadableChatAttachment[] = [], companionRequestId?: string, dialogueProtocol: 1 | 2 = 2, ordinaryChat = false, course?: { eventId: number; language: "ru" | "en" | "kz" }): Promise<AIChatResponse> {
     await ensureAiDataConsent()
     const formData = new FormData()
     formData.append("text", text)
@@ -27,6 +27,10 @@ export async function sendMyAiChatMessage(text: string, attachments: UploadableC
     if (companionRequestId) {
         if (dialogueProtocol !== 2) throw new Error("Обновите клиент наставника: требуется протокол 2.")
         formData.append("dialogue_protocol", "2")
+        if (course) {
+            formData.append("course_event_id", String(course.eventId))
+            formData.append("course_language", course.language)
+        }
     }
     if (ordinaryChat && !companionRequestId) formData.append("chat_mode", "ordinary")
 

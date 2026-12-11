@@ -8,6 +8,7 @@ import type { CompanionAction, DialogueCard, EntryData, PlanData, Stage, Unit } 
 import type { AIMessageRead } from "@/services/api/ai-chat.types"
 import type { useCompanion } from "@/screens/chat/companion"
 import { formatCompanionDate } from "@/screens/chat/companion-timezones"
+import { courseRouteLabels } from "./mentor-course-data"
 import { MentorNavigation } from "@/screens/chat/mentor"
 import { measurementLabels, workoutTotals } from "@/screens/chat/mentor-data"
 
@@ -152,6 +153,7 @@ function CoursePlanDetails({ plan, recommended, reminders }: { plan: PlanData; r
         {recommended ? <View style={[styles.notice, { backgroundColor: palette.warningMuted }]}><Text style={[styles.noticeText, { color: palette.warning }]}>{mt("Рекомендация ИИ, а не медицинское назначение. Проверьте схему перед сохранением.")}</Text></View> : null}
         {plan.items.map((item, itemIndex) => <View key={`${item.name}-${itemIndex}`} style={[styles.courseItem, { borderColor: palette.border }]}>
             <Text style={[styles.itemTitle, { color: palette.text }]}>{item.name}</Text>
+            {item.purpose ? <Text style={[styles.itemCaption, { color: palette.mutedText }]}>{item.purpose}</Text> : null}
             {item.package_source_name ? <Text style={[styles.itemCaption, { color: palette.mutedText }]}>{item.package_source_name}</Text> : null}
             <View style={styles.timeline}>
                 {item.stages.map((stage, index) => <View key={`${stage.start_date}-${index}`} style={styles.stageRow}>
@@ -166,7 +168,7 @@ function CoursePlanDetails({ plan, recommended, reminders }: { plan: PlanData; r
                         </View>
                         <View style={styles.stageTags}>
                             {stage.unit !== "event" && <View style={[styles.doseTag, { backgroundColor: palette.primaryMuted }]}><Text style={[styles.doseText, { color: palette.primary }]}>{displayNumber(stage.amount)} {units[stage.unit]}</Text></View>}
-                            <Text style={[styles.scheduleText, { color: palette.stateText }]}>{scheduleLabel(stage)}</Text>
+                            <Text style={[styles.scheduleText, { color: palette.stateText }]}>{[scheduleLabel(stage), stage.route && courseRouteLabels()[stage.route]].filter(Boolean).join(" · ")}</Text>
                         </View>
                     </View>
                 </View>)}

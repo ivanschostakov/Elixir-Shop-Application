@@ -1,3 +1,4 @@
+import type { MentorCourseQuestion } from "./use-mentor-question"
 import { mentorText } from "@/i18n/mentor-translations"
 import { useEffect, useRef, useState } from "react"
 import { useIsFocused } from "@react-navigation/native"
@@ -33,7 +34,7 @@ type UseAiChatResult = {
     sending: boolean
     performAction: (payload: AIChatActionPayload) => Promise<AIChatActionResponse>
     refresh: () => Promise<void>
-    sendMessage: (text: string, attachments?: UploadableChatAttachment[]) => Promise<AIChatResponse>
+    sendMessage: (text: string, attachments?: UploadableChatAttachment[], course?: MentorCourseQuestion) => Promise<AIChatResponse>
 }
 
 const AI_REPLY_POLL_INTERVAL_MS = 1500
@@ -143,7 +144,7 @@ export function useAiChat(companionEnabled: boolean | (() => Promise<boolean>) =
         }
     }, [hasPendingServerReply, isFocused, sending, setChat, scope])
 
-    const sendMessage = async (text: string, attachments: UploadableChatAttachment[] = []) => {
+    const sendMessage = async (text: string, attachments: UploadableChatAttachment[] = [], course?: MentorCourseQuestion) => {
         if (sendingRef.current) throw new Error(mentorText("Дождитесь ответа на предыдущее сообщение"))
         sendingRef.current = true
         const createdAt = new Date().toISOString()
@@ -165,10 +166,10 @@ export function useAiChat(companionEnabled: boolean | (() => Promise<boolean>) =
         try {
             const useCompanion = scope === "mentor"
             if (useCompanion && !(typeof companionEnabled === "function" ? await companionEnabled() : companionEnabled)) throw new Error(mentorText("Сопровождение отключено"))
-            const fingerprint = JSON.stringify([useCompanion, text, attachments])
+            const fingerprint = JSON.stringify([useCompanion, text, attachments, course])
             const key = failedRequestRef.current?.fingerprint === fingerprint ? failedRequestRef.current.key : requestKey()
             failedRequestRef.current = { fingerprint, key }
-            const nextChat = await sendMyAiChatMessage(text, attachments, useCompanion ? key : undefined, companionProtocol(), !useCompanion)
+            const nextChat = await sendMyAiChatMessage(text, attachments, useCompanion ? key : undefined, companionProtocol(), !useCompanion, ...(course ? [course] as const : []))
             failedRequestRef.current = null
             if (nextChat.basket) {
                 setBasketSnapshot(nextChat.basket)

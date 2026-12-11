@@ -59,7 +59,10 @@ def schedule_events(plan: PlanData) -> list[dict]:
                         utc = local.astimezone(timezone.utc)
                         if utc.astimezone(zone).replace(tzinfo=None) != local.replace(tzinfo=None):
                             raise ValueError("Время попало в переход часового пояса; уточните расписание.")
-                        events.append({"event_key": f"{item_index}:{stage_index}:{day}:{local_time.isoformat()}", "scheduled_at": utc, "data": {"item_index": item_index, "stage_index": stage_index, "name": item.name, "amount": str(stage.amount), "unit": stage.unit}})
+                        events.append({"event_key": f"{item_index}:{stage_index}:{day}:{local_time.isoformat()}", "scheduled_at": utc,
+                                       "data": {"item_index": item_index, "stage_index": stage_index, "name": item.name,
+                                                "amount": str(stage.amount), "unit": stage.unit,
+                                                **({"route": stage.route} if stage.route else {})}})
                         if len(events) > 5000:
                             raise ValueError("Слишком много событий; сократите период курса.")
                 day += timedelta(days=1)

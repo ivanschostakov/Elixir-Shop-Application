@@ -300,7 +300,7 @@ async def get_or_create_user_chat(db: AsyncSession, *, user: User, professor_cli
     return created
 
 
-async def send_user_chat_message(db: AsyncSession, *, user: User, text: str, attachments: list[UploadFile] | None, professor_client: "ProfessorClient", allow_commerce: bool = True, companion_profile=None, client_request_id: str | None = None, dialogue_protocol: int = 1, telegram_transport: bool = False, bot_model_override: BotModel | None = None, meal_estimate: bool = False, nutrition_help: str | None = None, workout_request=None) -> AIChatSendResult:
+async def send_user_chat_message(db: AsyncSession, *, user: User, text: str, attachments: list[UploadFile] | None, professor_client: "ProfessorClient", allow_commerce: bool = True, companion_profile=None, client_request_id: str | None = None, dialogue_protocol: int = 1, telegram_transport: bool = False, bot_model_override: BotModel | None = None, meal_estimate: bool = False, nutrition_help: str | None = None, workout_request=None, course_help=None) -> AIChatSendResult:
     preview_only = meal_estimate or workout_request is not None
     if workout_request is not None and (meal_estimate or companion_profile is None or not client_request_id):
         raise HTTPException(422, "Черновик тренировок требует профиля и отдельного ключа запроса")
@@ -321,6 +321,10 @@ async def send_user_chat_message(db: AsyncSession, *, user: User, text: str, att
         input_fingerprint = hashlib.sha256((("nutrition_help:" + nutrition_help + ":" if nutrition_help else "meal_estimate:") + input_fingerprint).encode()).hexdigest()
     if workout_request is not None:
         input_fingerprint = hashlib.sha256(("workout_draft:" + workout_request.model_dump_json() + ":" + input_fingerprint).encode()).hexdigest()
+    if course_help is not None:
+        if companion_profile is None or preview_only or not client_request_id or loaded_uploads:
+            raise HTTPException(422, "Вопросу о приёме нужен профиль и отдельный ключ запроса")
+        input_fingerprint = hashlib.sha256(f"course_help:{course_help['event_id']}:{course_help['language']}:{input_fingerprint}".encode()).hexdigest()
     duplicate = None
     if client_request_id:
         duplicate = (await db.execute(select(AIMessage).where(AIMessage.user_id == user.id, AIMessage.client_request_id == client_request_id))).scalar_one_or_none()
@@ -379,6 +383,26 @@ async def send_user_chat_message(db: AsyncSession, *, user: User, text: str, att
         )
 
     try:
+        if course_help is not None:
+            from openai import APIError
+            from .companion.schemas import CourseIntakeHelp
+
+            try:
+                answer = CourseIntakeHelp.model_validate(await professor_client.explain_course_intake(
+                    {"language": course_help["language"], "question": text, "intake": course_help["intake"],
+                     "approved_instructions": []},
+                    CourseIntakeHelp.model_json_schema(),
+                ))
+            except (APIError, TimeoutError, ValueError) as exc:
+                raise HTTPException(503, "Наставник пока не смог ответить. Попробуйте ещё раз.") from exc
+            await companion_service.assert_session_active(db, user.id, companion_profile_id)
+            await create_ai_message(db, AIMessageCreate(
+                user_id=user.id, chat_id=chat.id, text=answer.reply, sender=MessageSender.AI,
+                is_sensitive=True,
+            ), commit=False)
+            user_message.context_json = {**(user_message.context_json or {}), "generation_status": "completed"}
+            await db.commit()
+            return AIChatSendResult(chat=await get_ai_chat_by_id(db, chat.id, user_id=user.id), turn_meta={}, basket_updated=False)
         if companion_profile is not None and dialogue_protocol == 2 and not loaded_uploads and not preview_only:
             from .companion import dialogue
             from .companion.schemas import Action

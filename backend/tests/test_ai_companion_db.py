@@ -269,12 +269,13 @@ def test_plan_revision_reminders_and_erasure(monkeypatch):
             profile = await enable(db, user)
             await act(db, user, "settings", expected_version=profile.version, settings=Settings(course_reminders=True))
             day = (datetime.now(timezone.utc) + timedelta(days=1)).date().isoformat()
-            plan = PlanData.model_validate({"name": "User plan", "items": [{"name": "Example", "home_amount": 3, "package_amount": 5, "package_unit": "mg", "stages": [{"start_date": day, "end_date": day, "amount": 1, "unit": "mg", "times": ["12:00"]}]}]})
+            plan = PlanData.model_validate({"name": "User plan", "items": [{"name": "Example", "home_amount": 3, "package_amount": 5, "package_unit": "mg", "stages": [{"start_date": day, "end_date": day, "amount": 1, "unit": "mg", "times": ["12:00"], "route": "subcutaneous"}]}]})
             profile = await service.profile_for(db, user.id)
             await act(db, user, "plan", expected_version=profile.version, plan=plan)
             first = await service.current_plan(db, user.id)
             events = list((await db.execute(select(AICompanionEvent))).scalars())
             assert len(events) == 1
+            assert events[0].data["route"] == "subcutaneous"
             reminders = list((await db.execute(select(AICompanionReminder).where(AICompanionReminder.status == "pending"))).scalars())
             assert len(reminders) == 1
             first_id, event_id = first.id, events[0].id
@@ -713,4 +714,40 @@ def test_course_confirmation_uses_the_available_products_in_the_approved_draft(m
             await db.flush()
             result = await course_catalog(for_program=True, user=user, db=db)
             assert result["products"] == []
+    asyncio.run(run())
+
+
+def test_course_help_is_private_read_only_and_idempotent(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from src.app.services.ai import chat as chat_service
+    from src.app.services.ai.data_consent import AI_DATA_CONSENT_VERSION, AIDataConsentPayload, set_ai_data_consent
+
+    monkeypatch.setattr(config, "AI_COMPANION_ENABLED", True)
+
+    async def run():
+        async with database() as (db, user):
+            await set_ai_data_consent(db, user.id, AIDataConsentPayload(granted=True, version=AI_DATA_CONSENT_VERSION))
+            profile = await enable(db, user)
+            await db.commit()
+            provider = SimpleNamespace(
+                create_conversation=AsyncMock(return_value="conv_mock"),
+                explain_course_intake=AsyncMock(return_value={"reply": "Это данные из вашей схемы."}),
+            )
+            request = dict(
+                user=user, text="Что записано?", attachments=None, professor_client=provider, allow_commerce=False,
+                companion_profile=profile, client_request_id="request-course-help", dialogue_protocol=2,
+                course_help={"event_id": 57, "language": "ru", "intake": {"name": "Example", "amount": "1", "unit": "mg"}},
+            )
+            result = await chat_service.send_user_chat_message(db, **request)
+            replay = await chat_service.send_user_chat_message(db, **request)
+            assert len(replay.chat.messages) == 2
+            assert result.chat.messages[-1].text == "Это данные из вашей схемы."
+            assert all(message.is_sensitive for message in result.chat.messages)
+            provider.explain_course_intake.assert_awaited_once()
+            sent = provider.explain_course_intake.call_args.args[0]
+            assert sent["intake"] == request["course_help"]["intake"]
+            assert "profile" not in sent
+            assert not (await db.scalars(select(AICompanionEntry))).all()
+
     asyncio.run(run())

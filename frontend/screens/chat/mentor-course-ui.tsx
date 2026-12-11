@@ -30,15 +30,16 @@ export function CourseFrame({ title, page, step, steps = 2, onBack, onSettings, 
             </View>
             <Text style={[styles.step, { color: colors.muted }]}>{step}/{steps}</Text>
         </View>}
-        <ScrollView key={page} style={styles.scroll} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">{children}</ScrollView>
+        {page === "home" ? <View style={[styles.body, styles.fixedBody]}>{children}</View> :
+        <ScrollView key={page} style={styles.scroll} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">{children}</ScrollView>}
         {footer ? <View style={styles.footer}>{footer}</View> : null}
     </AppFormLayout>
 }
 
-export function CourseText({ children, type = "body" }: { children: ReactNode; type?: "body" | "title" | "heading" | "muted" | "accent" | "inverse" | "hero" }) {
+export function CourseText({ children, type = "body", numberOfLines }: { children: ReactNode; numberOfLines?: number; type?: "body" | "title" | "heading" | "muted" | "accent" | "inverse" | "hero" }) {
     const c = useCourseColors()
     const color = type === "muted" ? c.muted : type === "accent" ? c.accent : type === "inverse" || type === "hero" ? "#FFFFFF" : c.text
-    return <Text accessibilityRole={type === "title" || type === "heading" || type === "hero" ? "header" : undefined} style={[styles.text, type === "body" ? undefined : styles[type], { color }]}>{children}</Text>
+    return <Text numberOfLines={numberOfLines} accessibilityRole={type === "title" || type === "heading" || type === "hero" ? "header" : undefined} style={[styles.text, type === "body" ? undefined : styles[type], { color }]}>{children}</Text>
 }
 
 export function CourseButton({ label, accessibilityLabel, onPress, type = "primary", disabled = false, selected }: {
@@ -129,6 +130,7 @@ const styles = StyleSheet.create({
     modeText: { fontSize: 15, lineHeight: 21, fontWeight: "600" },
     scroll: { flex: 1, minHeight: 0 },
     body: { paddingHorizontal: 22, paddingTop: 10, paddingBottom: 14, gap: 14, flexGrow: 1 },
+    fixedBody: { flex: 1, minHeight: 0, flexGrow: 1, gap: 9 },
     footer: { paddingHorizontal: 22, paddingTop: 5, paddingBottom: 12, gap: 4 },
     text: { fontSize: 16, lineHeight: 22, flexShrink: 1 },
     title: { fontSize: 30, lineHeight: 36, fontWeight: "800" },

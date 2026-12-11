@@ -82,7 +82,7 @@ function courseFlow(initialState = {}) {
             slots[i] = { deps, cleanup: callback() }
         },
     }
-    const goals = [], drafts = [], writes = [], entries = [], reads = [], catalogReads = [], openedProducts = []
+    const goals = [], drafts = [], writes = [], entries = [], reads = [], catalogReads = [], openedProducts = [], questions = []
     const journal = { id: 25, name: "Paper journal", image_url: "" }
     const bottle = { id: 26, name: "Water bottle", image_url: "" }
     const catalogPlan = ids => ({ topics: ["wellbeing"], products: ids.map(product_id => ({ product_id, topic: "wellbeing" })) })
@@ -100,7 +100,8 @@ function courseFlow(initialState = {}) {
             draftMentorCourse: async input => {
                 drafts.push(input)
                 return { focus: "wellbeing", catalog_plan: catalogPlan(input.product_ids), preview_token: `preview-${drafts.length}`,
-                    tracking_plan: { first_checkin: "record_baseline", weekly_review: input.feedback ? "review_routine" : "compare_checkins" } }
+                    tracking_plan: { first_checkin: "record_baseline", weekly_review: input.feedback ? "review_routine" : "compare_checkins" },
+                    presentation: { description: "Course overview", purposes: input.product_ids.map(product_id => ({ product_id, purpose: null })) } }
             },
             getCourseCatalog: async forProgram => {
                 catalogReads.push(forProgram)
@@ -108,13 +109,19 @@ function courseFlow(initialState = {}) {
             },
             getCompanionHealthNotes: async () => ({ notes: {}, profile_id: 1, version: 1 }),
             getCompanionEntries: async () => ({ entries: [...entries] }),
-            getCompanionEvents: async (...range) => { reads.push(range); return { events: [] } },
+            getCompanionEvents: async (...range) => {
+                reads.push(range)
+                return range.length === 2 && initialState.moreEvents
+                    ? { events: initialState.events ?? [], next_offset: 200 }
+                    : { events: range.length === 3 ? initialState.moreEvents : initialState.events ?? [] }
+            },
         },
         "@/services/api/favourites": {}, "@/utils/errors": { getErrorMessage: error => error.message },
         "./companion-consent": { CompanionActionCancelled: class extends Error {} },
         "./companion-timezones": timezone, "./mentor-course-data": data,
         "./mentor-course-appointment": symbols("CourseAppointment CourseAppointmentReview CourseAppointmentSchedule CourseToggle"),
         "./mentor-course-diary": symbols("CourseCalendar CourseCheckinForm CourseCheckinSaved CourseDayEvent CourseHistory CourseWeekStrip"),
+        "./mentor-course-overview": { ...symbols("CourseOverview CoursePages"), courseIntakeRowHeight: 70 },
         "./mentor-course-survey": symbols("CourseProgramDetails CourseSurvey"),
         "./mentor-health-notes": symbols("CourseMedicalStep"),
         "./mentor-course-ui": { ...symbols("CourseButton CourseCard CourseField CourseFrame CourseIconButton CourseModeControl CourseRow CourseSparkle CourseSurface CourseText"), useCourseColors: () => ({}), courseLayout: {} },
@@ -128,13 +135,14 @@ function courseFlow(initialState = {}) {
         const previous = this.state.profile
         if (action.kind === "entry") entries.push({ id: 1, version: 1, occurred_at: action.entry.occurred_at, data: action.entry })
         this.state = { ...this.state, entries: [...entries], profile: { ...previous, version: previous.version + 1, course_program: action.course_program ?? previous.course_program } }
+        return this.state
     } }
     const collect = node => Array.isArray(node) ? node.flatMap(collect) : node?.props
         ? [node, ...collect(node.props.children), ...collect(node.props.footer)] : []
     let closeCount = 0
     const findMaybe = (type, label) => {
         cursor = 0
-        const { type: Navigator, props } = MentorCourseScreen({ controller, active: true, onClose() { closeCount++ }, onChat() {},
+        const { type: Navigator, props } = MentorCourseScreen({ controller, active: true, onClose() { closeCount++ }, onChat(...args) { questions.push(args) },
             onProduct(id) { openedProducts.push(id) } }).props.children
         const node = collect(Navigator(props)).find(item => item.type === type && (label === undefined || item.props.label === label))
         return node?.props
@@ -146,10 +154,10 @@ function courseFlow(initialState = {}) {
     }
     const press = label => find("CourseButton", label).onPress()
     const flush = () => new Promise(resolve => setImmediate(resolve))
-    return { find, findMaybe, press, flush, goals, drafts, writes, reads, catalogReads, openedProducts, controller, closeCount: () => closeCount }
+    return { find, findMaybe, press, flush, goals, drafts, writes, reads, catalogReads, openedProducts, questions, controller, closeCount: () => closeCount }
 }
 
-test("users can revise product and course drafts, then confirm and check in on the saved course", async () => {
+test("users can revise product and course drafts, then confirm and see the saved program", async () => {
     const { find, press, flush, goals, drafts, writes, catalogReads, openedProducts } = courseFlow()
     const survey = find("CourseSurvey")
     assert.equal(survey.page, "goal")
@@ -183,6 +191,7 @@ test("users can revise product and course drafts, then confirm and check in on t
     assert.equal(find("CourseFrame").page, "draft")
     assert.deepEqual(drafts[0].product_ids, [25])
     assert.equal(drafts[0].selection_token, "selection-2")
+    assert.equal(drafts[0].include_presentation, true)
     assert.deepEqual(writes, [])
     find("CourseField", "Что изменить?").onChangeText("Хочу оценить регулярность")
     press("Отправить комментарий")
@@ -199,22 +208,19 @@ test("users can revise product and course drafts, then confirm and check in on t
     assert.deepEqual(writes[0].course_profile, {})
     assert.equal(writes[0].course_program.answers.rhythm, "none")
     assert.equal(writes[0].course_program.reminder_time, null)
-    assert.equal(find("CourseProgramDetails").program.review_focus, "wellbeing")
-    assert.equal(find("CourseFrame").page, "program")
+    assert.equal(find("CourseOverview").program.review_focus, "wellbeing")
+    assert.equal(find("CourseFrame").page, "home")
     assert.deepEqual(writes[0].course_program.catalog_plan, { topics: ["wellbeing"], products: [{ product_id: 25, topic: "wellbeing" }] })
     assert.equal(writes[0].course_program.started_on, "2026-12-08")
     assert.equal(writes[0].course_program.tracking_plan.weekly_review, "review_routine")
     await flush()
     assert.deepEqual(catalogReads, [true])
-    press("Открыть курс")
+    assert.equal(writes[0].course_program.presentation.description, "Course overview")
+    assert.equal(find("CourseOverview").products[0].id, 25)
+    assert.equal(find("CourseModeControl").value, "program")
+    find("CourseModeControl").onChange("appointment")
     await flush()
-    find("CourseWeekStrip")
-    await flush()
-    press("Отметить самочувствие")
-    find("CourseCheckinForm").save({ kind: "wellbeing", occurred_at: "2026-12-08T20:00:00Z", wellbeing: 5, course_checkin: {} })
-    await flush()
-    assert.equal(writes[1].entry.wellbeing, 5)
-    assert.equal(find("CourseCheckinSaved").entry.id, 1)
+    assert.ok(find("CourseWeekStrip"))
 })
 
 test("a missing sex is collected before health questions and all female answers must be filled", async () => {
@@ -272,7 +278,7 @@ test("health notes reach the questionnaire review and are saved separately on co
     assert.equal(flow.writes[0].kind, "course_program")
     assert.deepEqual(flow.writes[0].health_notes, { allergies: "test only", doctor_restrictions: "Тестовое ограничение" })
     assert.ok(!Object.hasOwn(flow.writes[0].course_program.answers, "allergies"))
-    assert.equal(flow.find("CourseFrame").page, "program")
+    assert.equal(flow.find("CourseModeControl").value, "program")
 })
 
 test("an old appointment does not bypass the questionnaire or appear before it is saved", async () => {
@@ -291,12 +297,36 @@ test("an old appointment does not bypass the questionnaire or appear before it i
     const answers = data.blankCourseAnswers()
     flow.controller.state.profile.course_program = { answers, title: "Saved answers", started_on: null }
     assert.equal(flow.find("CourseFrame").page, "home")
-    assert.equal(flow.find("CourseAppointmentSchedule").plan, plan.data)
+    assert.equal(flow.findMaybe("CourseAppointmentSchedule"), undefined)
+    flow.find("CourseModeControl").onChange("program")
+    assert.equal(flow.find("CourseOverview").plan, plan.data)
+    flow.find("CourseModeControl").onChange("appointment")
     assert.ok(flow.find("CourseWeekStrip"))
     assert.equal(flow.findMaybe("CourseRow", "Расписание"), undefined)
     assert.equal(flow.findMaybe("CourseButton", "Календарь"), undefined)
-    assert.equal(flow.reads.length, 1)
+    assert.equal(flow.reads.length, 2)
     flow.find("CourseIconButton", "Изменить расписание").onPress()
     assert.ok(flow.find("CourseAppointment"))
     await flow.flush()
+})
+
+test("the schedule shows past events, loads later pages and passes the selected intake to chat", async () => {
+    const event = { id: 45, plan_id: 9, version: 2, status: "pending", scheduled_at: "2026-12-07T15:00:00Z",
+        data: { name: "Recorded product", amount: "3", unit: "mg", route: "subcutaneous" } }
+    const flow = courseFlow({ events: [], moreEvents: [event] })
+    flow.controller.state.profile.course_program = { answers: data.blankCourseAnswers(), title: "Course", started_on: "2026-12-07" }
+    flow.find("CourseWeekStrip").onDay("2026-12-07")
+    await flow.flush()
+    const rows = flow.find("CoursePages")
+    assert.deepEqual(rows.items, [event])
+    assert.deepEqual(flow.reads.map(args => args[2]), [undefined, 200])
+    const { props } = rows.render(rows.items[0])
+    props.onHelp()
+    assert.equal(flow.questions[0][1].eventId, 45)
+    assert.match(flow.questions[0][0], /Recorded product/)
+    assert.deepEqual(flow.writes, [])
+    props.onMark()
+    await flow.flush()
+    assert.equal(flow.writes[0].status, "done")
+    assert.equal(flow.find("CoursePages").items[0].status, "done")
 })

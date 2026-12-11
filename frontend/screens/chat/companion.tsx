@@ -16,7 +16,8 @@ import type { AIMessageRead } from "@/services/api/ai-chat.types"
 import { CompanionActionCancelled, withStorageConsent } from "@/screens/chat/companion-consent"
 import { calendarDate, deviceCompanionTimezone, formatCompanionDate as dateLabel, shiftCalendarDay } from "@/screens/chat/companion-timezones"
 import { useDeviceClock } from "@/hooks/chat/use-device-clock"
-import type { MentorQuestion } from "@/hooks/chat/use-mentor-question"
+import { courseRouteLabels } from "./mentor-course-data"
+import type { MentorCourseQuestion, MentorQuestion } from "@/hooks/chat/use-mentor-question"
 import { DialogueCards, DialoguePanel } from "@/screens/chat/companion-dialogue"
 import type { MentorPage } from "@/screens/chat/mentor-data"
 import { goalLabels } from "@/screens/chat/mentor-data"
@@ -59,7 +60,7 @@ export function useCompanion(enabled = true) {
     const [editor, setEditor] = useState<Editor | null>(null)
     const [wellbeingRevision, setWellbeingRevision] = useState(0)
     const [mentorQuestion, setMentorQuestion] = useState<MentorQuestion | null>(null)
-    const askMentor = (text: string) => { setEditor(null); setMentorQuestion({ id: requestKey(), text }) }
+    const askMentor = (text: string, course?: MentorCourseQuestion) => { setEditor(null); setMentorQuestion({ id: requestKey(), text, course }) }
     const questionHandled = useCallback((id: string) => setMentorQuestion(current => current?.id === id ? null : current), [])
     const [mentorPage, setMentorPage] = useState<MentorPage | null>("today")
     const refreshSequence = useRef(0)
@@ -402,6 +403,7 @@ function PlanFields({ plan, onChange }: { plan: PlanData; onChange: (plan: PlanD
     const itemChange = (i: number, patch: Partial<PlanData["items"][number]>) => onChange({ ...plan, items: plan.items.map((item, n) => n === i ? { ...item, ...patch } : item) })
     return <>{plan.items.map((item, i) => <View key={i} style={styles.card}>
         <Field label={mt("Позиция ") + (i + 1)} value={item.name} onChange={name => itemChange(i, { name })} />
+        {item.stages.some(stage => stage.unit !== "event") && <Field label={mt("Цель применения по вашей схеме")} value={item.purpose} multiline onChange={purpose => itemChange(i, { purpose: purpose.slice(0, 200) || null })} />}
         <Field label={mt("ID варианта из каталога (необязательно)")} value={item.variant_id} numeric onChange={text => itemChange(i, { variant_id: numberOrNull(text), package_source_name: null })} />
         <Field label={mt("Содержимое одной упаковки (если неизвестно — оставьте пустым)")} value={item.package_amount} numeric onChange={text => itemChange(i, { package_amount: numberOrNull(text), package_unit: text ? item.package_unit ?? "mg" : null })} />
         {item.package_amount ? <Choices options={unitLabels} value={item.package_unit} onChange={package_unit => itemChange(i, { package_unit })} /> : null}
@@ -412,7 +414,9 @@ function PlanFields({ plan, onChange }: { plan: PlanData; onChange: (plan: PlanD
                 <Copy>{mt("Этап ")}{j + 1}</Copy>
                 <Field label={mt("Длительность этапа, дней")} value={stage.end_date && stage.start_date ? Math.round((Date.parse(`${stage.end_date}T12:00:00Z`) - Date.parse(`${stage.start_date}T12:00:00Z`)) / 86400000) + 1 : ""} numeric onChange={text => { const days = Number(text); change({ end_date: Number.isInteger(days) && days > 0 && days <= 731 ? shiftCalendarDay(stage.start_date || calendarDate(), days - 1) : "" }) }} />
                 {stage.unit !== "event" && <><Field label={mt("Количество на одно событие — из вашей схемы")} value={stage.amount} numeric onChange={text => change({ amount: text.replace(",", ".") })} />
-                    <Choices options={unitLabels} value={stage.unit} onChange={unit => change({ unit })} /></>}
+                    <Choices options={unitLabels} value={stage.unit} onChange={unit => change({ unit })} />
+                    <Copy>{mt("Способ применения")}</Copy>
+                    <Choices options={{ ...courseRouteLabels(), unspecified: mt("Не указан") }} value={stage.route ?? "unspecified"} onChange={route => change({ route: route === "unspecified" ? null : route })} /></>}
                 <Field label={mt("Время, ЧЧ:ММ; несколько через запятую")} value={stage.times.join(", ")} onChange={text => change({ times: text.split(",").map(t => t.trim()) })} />
                 <Field label={mt("Интервал в днях (1 = ежедневно)")} value={stage.interval_days} numeric onChange={text => change({ interval_days: Number(text), weekdays: [] })} />
                 <Copy>{mt("Или конкретные дни недели:")}</Copy>

@@ -2,16 +2,16 @@ from datetime import date, datetime, time, timedelta, timezone
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from pydantic import ValidationError, Field
-from typing import Literal
+from typing import Annotated, Literal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import config
 from src.app.modules.auth.dependencies import get_current_user
 from src.app.services.ai.companion import service
-from src.app.services.ai.companion.course_catalog import available_course_products
+from src.app.services.ai.companion.course_catalog import available_course_products, course_product_links, saved_course_products
 from src.app.services.ai.companion.course_preview import course_digest, course_plan_digest, read_course_preview, sign_course_preview
 from src.app.services.ai.companion.schemas import (
-    Action, CourseDraft, CourseDraftContent, CourseDraftRequest, CourseGoalSummary, CourseProductRead, CourseProgram,
+    Action, CourseDraft, CourseDraftContent, CourseDraftPresentation, CourseDraftRequest, CourseGoalSummary, CourseProductRead, CourseProgram,
     CourseReview, CourseReviewRequest, CourseSelection, EntryData, Settings, StrictModel,
 )
 from src.app.services.ai.companion.food_suggestions import FoodSuggestionRead, MealSuggestionContext
@@ -161,12 +161,19 @@ async def mentor(user: User = Depends(native_access), db: AsyncSession = Depends
 
 
 @companion_router.get("/events")
-async def events(from_date: date, to_date: date, user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
+async def events(from_date: date, to_date: date, user: User = Depends(native_access), db: AsyncSession = Depends(get_db),
+                 offset: Annotated[int, Query(ge=0)] = 0):
     from sqlalchemy import select
     from src.database.models.ai.companion import AICompanionEvent
     start, end = await bounds(db, user.id, from_date, to_date)
-    rows = list((await db.execute(select(AICompanionEvent).where(AICompanionEvent.user_id == user.id, AICompanionEvent.scheduled_at >= start, AICompanionEvent.scheduled_at < end, AICompanionEvent.status != "cancelled").order_by(AICompanionEvent.scheduled_at).limit(200))).scalars().all())
-    return {"events": [service.dump(row) for row in rows], "limit": 200}
+    limit = 200
+    stmt = select(AICompanionEvent).where(
+        AICompanionEvent.user_id == user.id, AICompanionEvent.scheduled_at >= start,
+        AICompanionEvent.scheduled_at < end, AICompanionEvent.status != "cancelled",
+    ).order_by(AICompanionEvent.scheduled_at, AICompanionEvent.id).offset(offset).limit(limit + 1)
+    rows = (await db.scalars(stmt)).all()
+    return {"events": [service.dump(row) for row in rows[:limit]], "limit": limit,
+            "next_offset": offset + limit if len(rows) > limit else None}
 
 
 @companion_router.get("/nutrition")
@@ -276,21 +283,40 @@ async def course_draft(payload: CourseDraftRequest, request: Request, user: User
     if len(products) != len(product_ids):
         raise HTTPException(409, "Наличие товаров изменилось. Получите новую подборку.")
     candidates = course_model_products(products)
+    draft_schema = CourseDraftPresentation if payload.include_presentation else CourseDraftContent
+    purposes = {}
+    if payload.include_presentation:
+        saved = await service.current_plan(db, user_id)
+        items = saved.data.get("items", []) if saved else []
+        links = await course_product_links(db, items)
+        for item in items:
+            product_id = links.get(item.get("variant_id"))
+            if product_id in product_ids and item.get("purpose"):
+                purposes[product_id] = item["purpose"]
     await enforce_rate_limit(request, scope="mentor_course_draft", limit=5, window_seconds=60, key=str(user_id))
     await db.commit()
     try:
-        result = CourseDraftContent.model_validate(await get_professor_client().draft_mentor_course(
+        result = draft_schema.model_validate(await get_professor_client().draft_mentor_course(
             {**questionnaire, "selected_products": candidates, "feedback": payload.feedback.strip(),
-             "previous": payload.previous.model_dump(mode="json") if payload.previous else None},
-            CourseDraftContent.model_json_schema(),
+             "previous": payload.previous.model_dump(mode="json") if payload.previous else None,
+             **({"recorded_purposes": purposes} if payload.include_presentation else {})},
+            draft_schema.model_json_schema(),
         ))
         if set(result.catalog_plan.product_ids) != product_ids:
             raise ValueError("Draft does not match the confirmed products")
+        presentation = getattr(result, "presentation", None)
+        if presentation is not None:
+            reported = [item.product_id for item in presentation.purposes]
+            if set(reported) != product_ids or len(reported) != len(product_ids):
+                raise ValueError("Presentation does not match the confirmed products")
+            for item in presentation.purposes:
+                if item.product_id not in purposes:
+                    item.purpose = None
     except (APIError, TimeoutError, ValidationError, ValueError):
         raise HTTPException(503, "ИИ пока не смог подготовить курс. Попробуйте ещё раз.") from None
     digest = course_plan_digest(
         payload.questionnaire.answers.model_copy(update=questionnaire["answers"]),
-        result.focus, result.catalog_plan, result.tracking_plan,
+        result.focus, result.catalog_plan, result.tracking_plan, presentation,
     )
     return CourseDraft(**result.model_dump(), preview_token=sign_course_preview(
         "course", user_id, profile_id, version=version, plan=digest,
@@ -304,15 +330,18 @@ async def course_catalog(for_program: bool = False, user: User = Depends(native_
         if not profile or not profile.enabled or not profile.course_program:
             return {"products": []}
         program = CourseProgram.model_validate(profile.course_program)
-        if program.catalog_plan is None:
-            return {"products": []}
-        products = await available_course_products(db, ids=program.catalog_plan.product_ids)
+        plan = await service.current_plan(db, user.id)
+        links = await course_product_links(db, plan.data.get("items", []) if plan else [])
+        product_ids = program.catalog_plan.product_ids if program.catalog_plan else []
+        return {"products": await saved_course_products(db, list(dict.fromkeys([*product_ids, *links.values()]))),
+                "variant_products": links}
     else:
         products = (await available_course_products(db))[:2]
     return {"products": [{"id": row.id, "name": row.name, "image_url": row.image_url} for row in products]}
 
 
-async def _message(request, text, client_request_id, attachments, dialogue_protocol, user, db, *, meal_estimate=False, nutrition_help=None, workout_request=None):
+async def _message(request, text, client_request_id, attachments, dialogue_protocol, user, db, *, meal_estimate=False, nutrition_help=None, workout_request=None,
+                   course_event_id=None, course_language="ru"):
     if dialogue_protocol != 2:
         raise HTTPException(426, detail={"code": "mentor_client_update_required", "message": "Обновите приложение для работы с наставником."})
     await require_ai_data_consent(db, user.id)
@@ -333,6 +362,19 @@ async def _message(request, text, client_request_id, attachments, dialogue_proto
     if profile is None or not profile.enabled:
         raise HTTPException(403, "Сопровождение отключено")
     await service.require_chat_consent(db, user.id, profile)
+    intake = None
+    if course_event_id is not None:
+        from src.database.models.ai.companion import AICompanionEvent
+        event = await db.get(AICompanionEvent, course_event_id)
+        if event is None or event.user_id != user.id or event.status == "cancelled":
+            raise HTTPException(404, "Приём не найден")
+        if attachments:
+            raise HTTPException(422, "Отправьте вопрос о приёме без вложений")
+        intake = {field: event.data.get(field) for field in ("name", "amount", "unit", "route")}
+        if intake["unit"] == "event":
+            intake.update(amount=None, unit=None)
+        scheduled_at = event.scheduled_at.astimezone(timezone_info(device_timezone(request) or Settings.model_validate(profile.settings).timezone))
+        intake.update(scheduled_at=scheduled_at.isoformat(), status=event.status)
     cache = get_cache_service().client
     if cache is None:
         raise HTTPException(503, "Чат временно недоступен; попробуйте отправить сообщение ещё раз")
@@ -347,7 +389,8 @@ async def _message(request, text, client_request_id, attachments, dialogue_proto
     try:
         await record_app_ai_activity(db, request=request, user=user, event_type="message_requested", details={"message_length": len(text), "attachments_count": len(attachments or []), "mode": "companion"})
         async with asyncio.timeout(540):
-            result = await send_user_chat_message(db, user=user, text=text.strip(), attachments=attachments, professor_client=get_professor_client(), allow_commerce=False, companion_profile=profile, client_request_id=client_request_id, dialogue_protocol=2, **({"meal_estimate": True, **({"nutrition_help": nutrition_help} if nutrition_help else {})} if meal_estimate else {}), **({"workout_request": workout_request} if workout_request is not None else {}))
+            result = await send_user_chat_message(db, user=user, text=text.strip(), attachments=attachments, professor_client=get_professor_client(), allow_commerce=False, companion_profile=profile, client_request_id=client_request_id, dialogue_protocol=2, **({"meal_estimate": True, **({"nutrition_help": nutrition_help} if nutrition_help else {})} if meal_estimate else {}), **({"workout_request": workout_request} if workout_request is not None else {}),
+                **({"course_help": {"event_id": course_event_id, "language": course_language, "intake": intake}} if intake is not None else {}))
         if workout_request is not None:
             if result.workout_draft is None:
                 raise HTTPException(409, "Не удалось восстановить черновик. Повторите запрос.")
@@ -386,8 +429,10 @@ async def workout_draft(request: Request, payload: str = Form(..., max_length=20
 
 
 @companion_router.post("/messages")
-async def message(request: Request, text: str = Form(...), client_request_id: str = Form(..., min_length=8, max_length=64), attachments: list[UploadFile] | None = File(None), dialogue_protocol: int | None = Form(None), user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
-    return await _message(request, text, client_request_id, attachments, dialogue_protocol, user, db)
+async def message(request: Request, text: str = Form(...), client_request_id: str = Form(..., min_length=8, max_length=64), attachments: list[UploadFile] | None = File(None), dialogue_protocol: int | None = Form(None), user: User = Depends(native_access), db: AsyncSession = Depends(get_db),
+                  course_event_id: int | None = Form(None, gt=0), course_language: Literal["ru", "en", "kz"] = Form("ru")):
+    return await _message(request, text, client_request_id, attachments, dialogue_protocol, user, db,
+                          course_event_id=course_event_id, course_language=course_language)
 
 
 @companion_router.get("/messages", response_model=AIChatResponse)
