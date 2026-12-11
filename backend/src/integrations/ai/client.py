@@ -8,7 +8,8 @@ import httpx
 
 from pathlib import Path
 from typing import Any, Awaitable, Callable
-from openai import AsyncClient, BadRequestError, NotFoundError
+from uuid import uuid4
+from openai import APIError, APIStatusError, AsyncClient, BadRequestError, NotFoundError
 from openai.types.responses import FileSearchToolParam, Response, ResponseConversationParamParam
 from openai.types.responses.tool import CodeInterpreter, CodeInterpreterContainerCodeInterpreterToolAuto, ImageGeneration
 
@@ -21,6 +22,7 @@ FREE_VECTOR_STORE_ID = "vs_69e94b0c9e048191bf3cd7d79b6efbb6"
 PREMIUM_VECTOR_STORE_ID = "vs_69e94b468f6481919aec96887cf97ac9"
 AI_CHAT_MODEL = "gpt-5.6-sol"
 _professor_client: "ProfessorClient | None" = None
+course_review_trace = logging.getLogger("openai.course_review.trace")
 
 
 class ProfessorClient(AsyncClient):
@@ -352,8 +354,8 @@ class ProfessorClient(AsyncClient):
         )
         return self._extract_v2_structured_output(self._extract_v2_text(response))
 
-    async def review_course_questionnaire(self, data: dict[str, Any], output_schema: dict[str, Any]) -> Any:
-        response = await self.with_options(max_retries=0, timeout=18).responses.create(
+    async def review_course_questionnaire(self, data: dict[str, Any], output_schema: dict[str, Any], *, trace_user_id: int | None = None) -> Any:
+        request = dict(
             model=self._resolve_model_name(BotModel.FREE),
             instructions=(
                 "Shortlist distinct items for the user to review from the supplied shop catalog. "
@@ -368,6 +370,27 @@ class ProfessorClient(AsyncClient):
             input=json.dumps(data, ensure_ascii=False), tools=[], store=False, reasoning={"effort": "none"}, max_output_tokens=320,
             text=self._build_response_text_config(output_schema, "course_review"),
         )
+        responses = self.with_options(max_retries=0, timeout=18).responses
+        if trace_user_id is None:
+            response = await responses.create(**request)
+        else:
+            trace = uuid4().hex
+            course_review_trace.info("OpenAI course-review request | trace=%s | user_id=%s | body=%s",
+                                     trace, trace_user_id, json.dumps(request, ensure_ascii=False))
+            try:
+                raw = await responses.with_raw_response.create(**request)
+            except APIStatusError as exc:
+                body = exc.response.text if exc.status_code not in {401, 403} else None
+                course_review_trace.info("OpenAI course-review response | trace=%s | user_id=%s | status=%s | body=%s",
+                                         trace, trace_user_id, exc.status_code, json.dumps(body, ensure_ascii=False))
+                raise
+            except APIError as exc:
+                course_review_trace.info("OpenAI course-review failed | trace=%s | user_id=%s | error=%s",
+                                         trace, trace_user_id, type(exc).__name__)
+                raise
+            course_review_trace.info("OpenAI course-review response | trace=%s | user_id=%s | status=%s | body=%s",
+                                     trace, trace_user_id, raw.status_code, json.dumps(raw.text, ensure_ascii=False))
+            response = raw.parse()
         return self._extract_v2_structured_output(self._extract_v2_text(response))
 
     async def draft_mentor_course(self, data: dict[str, Any], output_schema: dict[str, Any]) -> Any:

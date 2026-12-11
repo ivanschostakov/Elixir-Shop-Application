@@ -2,6 +2,7 @@ from datetime import date, datetime, time, timedelta, timezone
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from pydantic import ValidationError, Field
+from time import time as unix_time
 from typing import Annotated, Literal
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -247,11 +248,13 @@ async def course_review(payload: CourseReviewRequest, request: Request, user: Us
     candidates = course_model_products(products)
     catalog = {row.id: row for row in products}
     await db.commit()
+    trace = user_id == config.AI_COURSE_REVIEW_TRACE_USER_ID and unix_time() < config.AI_COURSE_REVIEW_TRACE_UNTIL
     try:
         result = CourseSelection.model_validate(await get_professor_client().review_course_questionnaire(
             {**questionnaire, "catalog": candidates, "feedback": payload.feedback.strip(),
              "previous_product_ids": [item for item in payload.previous_product_ids if item in catalog]},
             CourseSelection.model_json_schema(),
+            **({"trace_user_id": user_id} if trace else {}),
         ))
     except (APIError, TimeoutError, ValidationError, ValueError):
         raise HTTPException(503, "ИИ пока не смог обработать анкету") from None

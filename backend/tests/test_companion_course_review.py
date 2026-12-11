@@ -128,3 +128,43 @@ def test_course_draft_and_revision_use_only_confirmed_products(monkeypatch, incl
             await course_draft(CourseDraftRequest(**arguments, product_ids=[24]), request, user, db)
         assert model.draft_mentor_course.await_count == 2
     asyncio.run(run())
+
+
+def test_course_review_trace_logs_full_bodies_only_for_debug_request(caplog):
+    import json
+    import logging
+
+    from src.integrations.ai.client import ProfessorClient
+
+    class StubClient(ProfessorClient):
+        def __init__(self):
+            output = '{"focus":"goal"}'
+            raw = SimpleNamespace(
+                status_code=200, text=json.dumps({"output_text": output, "provider_field": "full body"}),
+                parse=lambda: output,
+            )
+            self.normal = AsyncMock(return_value=output)
+            self.raw = AsyncMock(return_value=raw)
+
+        def with_options(self, **kwargs):
+            return SimpleNamespace(responses=SimpleNamespace(create=self.normal, with_raw_response=SimpleNamespace(create=self.raw)))
+
+        @staticmethod
+        def _extract_v2_text(response):
+            return response
+
+    async def run():
+        client = StubClient()
+        data = {"answers": {"goal": "Проверка"}, "catalog": [{"id": 7, "description": "Полное описание"}]}
+        with caplog.at_level(logging.INFO, logger="openai.course_review.trace"):
+            assert await client.review_course_questionnaire(data, {}) == {"focus": "goal"}
+            assert not caplog.records
+            assert await client.review_course_questionnaire(data, {}, trace_user_id=17) == {"focus": "goal"}
+        request_log, response_log = [record.getMessage() for record in caplog.records]
+        assert request_log.split(" | ")[1] == response_log.split(" | ")[1]
+        sent = json.loads(request_log.split(" | body=", 1)[1])
+        assert sent == client.raw.call_args.kwargs == client.normal.call_args.kwargs
+        assert json.loads(sent["input"]) == data
+        assert json.loads(json.loads(response_log.split(" | body=", 1)[1]))["provider_field"] == "full body"
+
+    asyncio.run(run())
