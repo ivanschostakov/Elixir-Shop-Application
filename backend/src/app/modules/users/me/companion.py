@@ -1,6 +1,6 @@
 from datetime import date, datetime, time, timedelta, timezone
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from pydantic import ValidationError, Field
 from typing import Literal
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import config
 from src.app.modules.auth.dependencies import get_current_user
 from src.app.services.ai.companion import service
-from src.app.services.ai.companion.schemas import Action, CourseGoalSummary, EntryData, Settings, StrictModel
+from src.app.services.ai.companion.schemas import Action, CourseGoalSummary, CourseReview, CourseReviewRequest, EntryData, Settings, StrictModel
 from src.app.services.ai.companion.food_suggestions import FoodSuggestionRead, MealSuggestionContext
 from src.app.services.ai.companion.workout_drafts import WorkoutDraftRead, WorkoutDraftRequest
 from src.app.services.ai.companion.mentor import FavoriteMealsRead, MentorDashboard, ProgressSummary, dashboard
@@ -67,6 +67,30 @@ async def sync_timezone(user: User = Depends(native_access)):
     # native_access updates an existing profile only. Do not enable a feature,
     # create health records or grant consent just because the app was opened.
     return {"ok": True}
+
+
+@companion_router.get("/health-notes")
+async def get_health_notes(response: Response, source: Literal["course", "profile"] = "profile",
+                           user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    return await service.read_health_notes(db, user.id, source)
+
+
+class MentorConsentRequest(StrictModel):
+    version: str = Field(min_length=1, max_length=80)
+    adult_confirmed: bool
+
+
+@companion_router.get("/mentor-consent")
+async def mentor_consent_status(user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
+    return await service.mentor_ai_consent_status(db, user.id)
+
+
+@companion_router.post("/mentor-consent")
+async def grant_mentor_consent(payload: MentorConsentRequest, request: Request, user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
+    await service.grant_mentor_ai_consent(db, user.id, payload.version, payload.adult_confirmed, device_timezone(request))
+    await db.commit()
+    return {"version": service.MENTOR_AI_CONSENT_VERSION, "granted": True, "state": await service.get_state(db, user.id)}
 
 
 @companion_router.post("/actions")
@@ -171,6 +195,40 @@ async def course_goal(payload: CourseGoalRequest, request: Request, user: User =
         return CourseGoalSummary.model_validate(result)
     except (APIError, TimeoutError, ValidationError, ValueError) as error:
         raise HTTPException(503, "Наставник пока не смог сформулировать цель. Попробуйте ещё раз.") from error
+
+
+@companion_router.post("/course-review", response_model=CourseReview)
+async def course_review(payload: CourseReviewRequest, request: Request, user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
+    from openai import APIError
+    from src.app.services.rate_limit import enforce_rate_limit
+    from src.integrations.ai import get_professor_client
+
+    await service.require_mentor_ai_consent(db, user.id)
+    profile = await service.profile_for(db, user.id)
+    if not profile or not profile.enabled or profile.id != payload.profile_id:
+        raise HTTPException(409, "Откройте анкету заново")
+    sex = profile.data.get("sex") or payload.sex
+    answers = payload.answers.model_dump(exclude={"rhythm", "topics"})
+    if sex != "female":
+        answers["pregnancy"] = answers["breastfeeding"] = "skip"
+    elif "skip" in (answers["pregnancy"], answers["breastfeeding"]):
+        raise HTTPException(422, "Ответьте на все вопросы о здоровье")
+    medical = {key: value for key, value in payload.medical.model_dump().items() if value}
+    if answers["restrictions"] != "yes":
+        medical.pop("doctor_restrictions", None)
+    await enforce_rate_limit(request, scope="mentor_course_review", limit=5, window_seconds=60, key=str(user.id))
+    await db.commit()
+    try:
+        result = CourseReview.model_validate(await get_professor_client().review_course_questionnaire(
+            {"answers": answers, "medical": medical, "language": payload.language}, CourseReview.model_json_schema(),
+        ))
+    except (APIError, TimeoutError, ValidationError, ValueError):
+        raise HTTPException(503, "ИИ пока не смог обработать анкету") from None
+    # Any health information takes precedence over model ranking. This route
+    # never creates a treatment plan, a prescription or a chat message.
+    if medical or any(answers[field] == "yes" for field in ("restrictions", "pregnancy", "breastfeeding")):
+        return CourseReview(focus="doctor")
+    return result
 
 
 @companion_router.get("/course-catalog")

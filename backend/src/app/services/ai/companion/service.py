@@ -12,20 +12,25 @@ from sqlalchemy.orm import selectinload
 import config
 from src.database.models import AIChat, AIMessage, Attachment, CustomerConsent, User
 from src.database.models.ai.companion import AICompanionDialogue, AICompanionEntry, AICompanionEvent, AICompanionOperation, AICompanionPlan, AICompanionProfile, AICompanionReminder, AIProviderResource
+from src.app.services.ai.data_consent import AI_DATA_CONSENT_VERSION, MENTOR_AI_CONSENT_PURPOSE, AIDataConsentPayload, get_ai_data_consent, persist_ai_data_consent
+from . import health_notes
 from .domain import calculate_nutrition, convert_amount, package_count, parse_package, schedule_events
 from .nutrition import calculate_onboarding_nutrition
 from .schemas import Action, EntryData, Nutrition, PlanData, ProfileData, Proposal, Settings
 from .timezones import normalize_timezone, timezone_info
+
+MENTOR_AI_CONSENT_VERSION = "mentor-ai-v1"
 
 
 def now_utc():
     return datetime.now(timezone.utc)
 
 
-def dump(row):
+def dump(row, *, exclude=()):
     if row is None:
         return None
-    return {column.name: (value.isoformat() if isinstance(value := getattr(row, column.name), datetime) else value) for column in row.__table__.columns}
+    return {column.name: (value.isoformat() if isinstance(value := getattr(row, column.name), datetime) else value)
+            for column in row.__table__.columns if column.name not in exclude}
 
 
 async def profile_for(db: AsyncSession, user_id: int):
@@ -85,6 +90,42 @@ async def require_consent(db, user_id):
         raise HTTPException(409, "Подтвердите согласие при сохранении личных данных")
 
 
+async def mentor_ai_consent_row(db, user_id):
+    return await db.scalar(select(CustomerConsent).where(CustomerConsent.user_id == user_id,
+        CustomerConsent.purpose == MENTOR_AI_CONSENT_PURPOSE, CustomerConsent.channel == "app"))
+
+
+async def mentor_ai_consent_status(db, user_id):
+    row = await mentor_ai_consent_row(db, user_id)
+    granted = bool(row and row.is_granted and row.policy_version == MENTOR_AI_CONSENT_VERSION
+                   and consent_is_current(await consent_for(db, user_id)) and (await get_ai_data_consent(db, user_id))["granted"])
+    return {"version": MENTOR_AI_CONSENT_VERSION, "granted": granted}
+
+
+async def require_mentor_ai_consent(db, user_id):
+    if not (await mentor_ai_consent_status(db, user_id))["granted"]:
+        raise HTTPException(403, "Подтвердите согласие при входе в Наставника")
+
+
+async def grant_mentor_ai_consent(db, user_id, version, adult_confirmed, device_timezone=None):
+    if version != MENTOR_AI_CONSENT_VERSION or not adult_confirmed:
+        raise HTTPException(422, "Подтвердите совершеннолетие и актуальное согласие")
+    await persist_ai_data_consent(db, user_id, AIDataConsentPayload(granted=True, version=AI_DATA_CONSENT_VERSION))
+    await grant_consent(db, user_id, Action(kind="enable", request_key="mentor-consent",
+        consent_version=config.AI_COMPANION_CONSENT_VERSION, adult_confirmed=True))
+    row = await mentor_ai_consent_row(db, user_id)
+    if row is None:
+        row = CustomerConsent(user_id=user_id, purpose=MENTOR_AI_CONSENT_PURPOSE, channel="app", source="app")
+        db.add(row)
+    row.is_granted, row.policy_version, row.granted_at, row.revoked_at = True, version, now_utc(), None
+    row.last_changed_at = row.granted_at
+    profile = await ensure_default_profile(db, user_id, device_timezone)
+    if not profile.enabled:
+        profile.enabled = True
+        profile.version += 1
+    await db.flush()
+
+
 async def grant_consent(db, user_id, action):
     if action.consent_version != config.AI_COMPANION_CONSENT_VERSION or not action.adult_confirmed:
         raise HTTPException(422, "Необходимо подтвердить совершеннолетие и актуальное согласие")
@@ -104,6 +145,8 @@ async def revoke_consent(db, user_id):
         consent = CustomerConsent(user_id=user_id, purpose="ai_companion", channel="app", source="app", policy_version=config.AI_COMPANION_CONSENT_VERSION)
         db.add(consent)
     consent.is_granted, consent.revoked_at, consent.last_changed_at = False, now_utc(), now_utc()
+    if sharing := await mentor_ai_consent_row(db, user_id):
+        sharing.is_granted, sharing.revoked_at, sharing.last_changed_at = False, now_utc(), now_utc()
     await db.flush()
 
 
@@ -177,7 +220,8 @@ async def summary_for(db, user_id, start, end):
 async def get_state(db, user_id):
     from .mentor import dashboard
     from .photos import serialize_entries
-    base = {"as_of": now_utc().isoformat(), "available": True, "consent_version": config.AI_COMPANION_CONSENT_VERSION, "dialogue_protocol": 2}
+    base = {"as_of": now_utc().isoformat(), "available": True, "consent_version": config.AI_COMPANION_CONSENT_VERSION,
+            "dialogue_protocol": 2, "health_notes_available": health_notes.cipher() is not None}
     if not base["available"]:
         return base
     profile = await profile_for(db, user_id)
@@ -194,7 +238,19 @@ async def get_state(db, user_id):
         active = await db.scalars(select(AICompanionEntry).where(AICompanionEntry.user_id == user_id, AICompanionEntry.kind == "workout",
             AICompanionEntry.data["workout"]["status"].as_string() == "in_progress").order_by(AICompanionEntry.id.desc()).limit(51))
         base["open_workouts"] = [dump(e) for e in active]
-    return {**base, "profile": dump(profile), "plan": dump(await current_plan(db, user_id)), "events": [dump(e) for e in events], "entries": await serialize_entries(db, user_id, await entries_for(db, user_id, today - timedelta(days=7), tomorrow, limit=100)), "today": await summary_for(db, user_id, today, tomorrow), "mentor": await dashboard(db, user_id)}
+    return {**base, "profile": dump(profile, exclude={"private_health_notes"}), "plan": dump(await current_plan(db, user_id)),
+            "events": [dump(e) for e in events], "entries": await serialize_entries(db, user_id, await entries_for(db, user_id, today - timedelta(days=7), tomorrow, limit=100)), "today": await summary_for(db, user_id, today, tomorrow), "mentor": await dashboard(db, user_id)}
+
+
+async def read_health_notes(db, user_id, source):
+    profile = await profile_for(db, user_id)
+    if not profile or not profile.enabled:
+        raise HTTPException(403, "Сопровождение отключено")
+    if profile.private_health_notes:
+        await require_consent(db, user_id)
+    excluded = {"lab_results", "medical_history"} if source == "course" else set()
+    return {"notes": health_notes.read(profile.private_health_notes).model_dump(exclude=excluded),
+            "version": profile.version, "profile_id": profile.id}
 
 
 async def context_for(db, user_id):
@@ -332,7 +388,7 @@ def action_fingerprint(action):
     exclude = {"consent_version": True, "adult_confirmed": True} if action.kind.startswith("dialogue_") or action.kind == "onboard" else {}
     if action.meal_estimate_request is None:
         exclude["meal_estimate_request"] = True
-    for name in ("course_program", "plan_reminders"):
+    for name in ("course_program", "course_profile", "plan_reminders", "health_notes", "health_notes_consent"):
         if getattr(action, name) is None:
             exclude[name] = True
     if action.entry:
@@ -348,9 +404,18 @@ def action_fingerprint(action):
         exclude["settings"] = {key: True for key in ("mobile", "notifications_paused") if key not in action.settings.model_fields_set}
     if action.workout_plan and not action.workout_plan.moves:
         exclude["workout_plan"] = {"moves": True}
+    if action.course_program and action.course_program.review_focus is None:
+        exclude["course_program"] = {"review_focus": True}
+    if action.health_notes and "doctor_restrictions" not in action.health_notes.model_fields_set:
+        exclude["health_notes"] = {"doctor_restrictions": True}
     if action.profile and action.profile.workout_plan and not action.profile.workout_plan.moves:
         exclude["profile"] = {"workout_plan": {"moves": True}}
-    return hashlib.sha256(action.model_dump_json(exclude=exclude).encode()).hexdigest()
+    payload = action.model_dump_json(exclude=exclude).encode()
+    if action.health_notes is not None:
+        # Omitted fields stay unchanged; explicitly empty fields clear a note.
+        fields = ",".join(sorted(action.health_notes.model_fields_set)).encode()
+        return health_notes.fingerprint(fields + b":" + payload)
+    return hashlib.sha256(payload).hexdigest()
 
 
 async def apply_action(db: AsyncSession, user_id: int, action: Action, *, allow_commerce=True):
@@ -429,7 +494,7 @@ async def apply_action(db: AsyncSession, user_id: int, action: Action, *, allow_
 
 
 async def apply_payload(db, user_id, profile, action, source_message_id=None):
-    if action.kind in {"onboard", "onboarding_details", "profile", "settings", "plan", "plan_status", "nutrition", "workout_plan", "course_program"}:
+    if action.kind in {"onboard", "onboarding_details", "profile", "settings", "plan", "plan_status", "nutrition", "workout_plan", "course_program", "health_notes"}:
         require_version(profile.version, action.expected_version)
     if action.kind == "onboard":
         if action.onboarding is None:
@@ -518,14 +583,36 @@ async def apply_payload(db, user_id, profile, action, source_message_id=None):
             raise HTTPException(422, "Нет настроек")
         await cancel_reminders(db, user_id)
         profile.settings = settings_data(action.settings, profile)
+    elif action.kind == "health_notes":
+        save_health_notes(profile, action)
     elif action.kind == "course_program":
-        if action.course_program is None:
+        program = action.course_program
+        if program is None:
             raise HTTPException(422, "Нет данных программы")
         zone = timezone_info(Settings.model_validate(profile.settings).timezone)
         today = now_utc().astimezone(zone).date()
-        if action.course_program.week_start and action.course_program.week_start > today:
+        if program.week_start and program.week_start > today:
             raise HTTPException(422, "Дата начала программы ещё не наступила")
-        profile.course_program = action.course_program.model_dump(mode="json")
+        details = action.course_profile
+        if details is not None or action.health_notes is not None:
+            fields = details.model_dump(mode="json", exclude={"weight_kg"}, exclude_none=True) if details else {}
+            values = {field: value for field, value in fields.items() if profile.data.get(field) is None}
+            sex = profile.data.get("sex") or values.get("sex")
+            answers = program.answers
+            if answers.restrictions == "skip" or (sex == "female" and "skip" in (answers.pregnancy, answers.breastfeeding)):
+                raise HTTPException(422, "Ответьте на все вопросы о здоровье")
+            if answers.restrictions == "yes" and not (action.health_notes and action.health_notes.doctor_restrictions):
+                raise HTTPException(422, "Опишите ограничения врача")
+            if sex != "female":
+                program = program.model_copy(update={"answers": answers.model_copy(update={"pregnancy": "skip", "breastfeeding": "skip"})})
+            if action.health_notes is not None:
+                save_health_notes(profile, action)
+            if values:
+                profile.data = {**profile.data, **values}
+            if details is not None and details.weight_kg is not None and await latest_weight(db, user_id) is None:
+                entry = EntryData(kind="weight", occurred_at=now_utc(), weight_kg=details.weight_kg)
+                db.add(AICompanionEntry(user_id=user_id, kind="weight", occurred_at=entry.occurred_at, data=entry.model_dump(mode="json"), source="manual"))
+        profile.course_program = program.model_dump(mode="json")
     elif action.kind == "plan":
         if action.plan is None:
             raise HTTPException(422, "Нет плана")
@@ -640,6 +727,12 @@ async def apply_payload(db, user_id, profile, action, source_message_id=None):
     else:
         raise HTTPException(422, "Неподдерживаемое действие")
     await db.flush()
+
+
+def save_health_notes(profile, action):
+    if action.resource_id != profile.id:
+        raise HTTPException(409, "Откройте медицинские записи заново")
+    profile.private_health_notes = health_notes.write(profile.private_health_notes, action.health_notes, action.health_notes_consent, now_utc())
 
 
 async def validate_workout_entry(db, user_id, profile, entry, existing):

@@ -558,6 +558,89 @@ def test_my_course_keeps_profile_and_schedule_and_deduplicates_checkins(monkeypa
     asyncio.run(run())
 
 
+def test_course_survey_saves_missing_details_and_weight_once(monkeypatch):
+    monkeypatch.setattr(config, "AI_COMPANION_ENABLED", True)
+
+    async def run():
+        async with database() as (db, user):
+            profile = await enable(db, user)
+            profile.data = {"height_cm": "170", "goal": "maintain"}
+            await db.commit()
+            action = Action(
+                request_key=str(uuid4()), kind="course_program", expected_version=profile.version,
+                course_program={"title": "Better routine", "answers": {
+                    "goal": "More energy", "topics": ["wellbeing"], "restrictions": "no", "pregnancy": "no", "breastfeeding": "no",
+                }},
+                course_profile={"sex": "female", "age": 38, "height_cm": "179", "weight_kg": "70.5", "activity": "light"},
+            )
+            original = await service.apply_action(db, user.id, action)
+            await db.commit()
+            assert await service.apply_action(db, user.id, action) == original
+            assert profile.data == {"age": 38, "sex": "female", "height_cm": "170", "goal": "maintain", "activity": "light"}
+            assert profile.course_program["answers"]["pregnancy"] == "no"
+            entries = (await db.scalars(select(AICompanionEntry).where(
+                AICompanionEntry.user_id == user.id, AICompanionEntry.kind == "weight",
+            ))).all()
+            assert [entry.data["weight_kg"] for entry in entries] == ["70.5"]
+    asyncio.run(run())
+
+
+def test_medical_notes_stay_private_when_saved_from_profile_and_course(monkeypatch):
+    from cryptography.fernet import Fernet
+    from src.app.services.ai.companion import health_notes
+
+    monkeypatch.setattr(config, "AI_COMPANION_ENABLED", True)
+    monkeypatch.setattr(config, "AI_COMPANION_HEALTH_KEY", Fernet.generate_key().decode("ascii"))
+
+    async def run():
+        async with database() as (db, user):
+            profile = await enable(db, user)
+            args = {"resource_id": profile.id, "health_notes": {"lab_results": "private lab note"}}
+            with pytest.raises(HTTPException, match="Подтвердите сохранение"):
+                await act(db, user, "health_notes", expected_version=profile.version, **args)
+            assert profile.private_health_notes is None
+            with pytest.raises(HTTPException, match="Откройте медицинские записи заново"):
+                await act(db, user, "health_notes", expected_version=profile.version, **{**args, "resource_id": profile.id + 1}, health_notes_consent="health-notes-v1")
+            await act(db, user, "health_notes", expected_version=profile.version, **args, health_notes_consent="health-notes-v1")
+            course = {"title": "Better routine", "answers": {"goal": "More energy", "topics": ["wellbeing"], "restrictions": "no"}}
+            await act(db, user, "course_program", expected_version=profile.version, resource_id=profile.id,
+                      course_program=course, course_profile={}, health_notes={"allergies": "private allergy note"}, health_notes_consent="health-notes-v1")
+            assert "private" not in profile.private_health_notes
+            assert health_notes.read(profile.private_health_notes).lab_results == "private lab note"
+            course_view = (await service.read_health_notes(db, user.id, "course"))["notes"]
+            assert course_view == {"allergies": "private allergy note", "medicines": "", "conditions": "", "doctor_restrictions": ""}
+            state = await service.get_state(db, user.id)
+            assert "private_health_notes" not in state["profile"]
+            assert "private allergy note" not in str(state)
+            assert "private allergy note" not in str(await service.context_for(db, user.id))
+            await act(db, user, "health_notes", expected_version=profile.version, resource_id=profile.id, health_notes=None)
+            assert profile.private_health_notes is None
+            assert profile.course_program["title"] == course["title"]
+    asyncio.run(run())
+
+
+def test_mentor_entry_records_current_consent_and_revoke_blocks_course_review(monkeypatch):
+    from src.app.services.ai.data_consent import AI_DATA_CONSENT_VERSION, AIDataConsentPayload, set_ai_data_consent
+
+    monkeypatch.setattr(config, "AI_COMPANION_ENABLED", True)
+
+    async def run():
+        async with database() as (db, user):
+            assert not (await service.mentor_ai_consent_status(db, user.id))["granted"]
+            with pytest.raises(HTTPException, match="при входе в Наставника"):
+                await service.require_mentor_ai_consent(db, user.id)
+            with pytest.raises(HTTPException, match="совершеннолетие"):
+                await service.grant_mentor_ai_consent(db, user.id, service.MENTOR_AI_CONSENT_VERSION, False)
+            await service.grant_mentor_ai_consent(db, user.id, service.MENTOR_AI_CONSENT_VERSION, True)
+            await db.commit()
+            assert (await service.mentor_ai_consent_status(db, user.id))["granted"]
+            assert not (await service.get_state(db, user.id))["consent_required"]
+            await set_ai_data_consent(db, user.id, AIDataConsentPayload(granted=False, version=AI_DATA_CONSENT_VERSION))
+            await set_ai_data_consent(db, user.id, AIDataConsentPayload(granted=True, version=AI_DATA_CONSENT_VERSION))
+            assert not (await service.mentor_ai_consent_status(db, user.id))["granted"]
+    asyncio.run(run())
+
+
 def test_my_course_catalog_only_returns_curated_products_with_visible_stock(monkeypatch):
     from src.app.modules.users.me.companion import course_catalog
     from src.database.models import CatalogSettings, Product, Variant

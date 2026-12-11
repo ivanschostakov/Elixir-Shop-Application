@@ -211,6 +211,7 @@ class CourseProgram(StrictModel):
     week_start: date | None = None
     reminder_time: time | None = None
     simple: bool = False
+    review_focus: Literal["goal", "wellbeing", "doctor"] | None = None
     _title = field_validator("title")(CourseGoalSummary.two_words.__func__)
 
     @model_validator(mode="after")
@@ -480,11 +481,61 @@ class Proposal(StrictModel):
         return self
 
 
+class CourseProfileDetails(StrictModel):
+    sex: Literal["male", "female"] | None = None
+    age: int | None = Field(default=None, ge=18, le=120)
+    height_cm: Decimal | None = Field(default=None, ge=50, le=260)
+    weight_kg: Decimal | None = Field(default=None, gt=0, le=500)
+    activity: Literal["low", "light", "moderate", "high"] | None = None
+
+
+class CourseHealthNotes(StrictModel):
+    doctor_restrictions: str = Field(default="", max_length=1500)
+    allergies: str = Field(default="", max_length=1500)
+    medicines: str = Field(default="", max_length=1500)
+    conditions: str = Field(default="", max_length=1500)
+
+    @field_validator("doctor_restrictions", "allergies", "medicines", "conditions")
+    @classmethod
+    def trim_course_notes(cls, value):
+        return value.strip()
+
+
+class HealthNotes(CourseHealthNotes):
+    lab_results: str = Field(default="", max_length=6000)
+    medical_history: str = Field(default="", max_length=6000)
+
+    @field_validator("lab_results", "medical_history")
+    @classmethod
+    def trim_notes(cls, value):
+        return value.strip()
+
+
+class CourseReviewRequest(StrictModel):
+    profile_id: int = Field(gt=0)
+    language: Literal["ru", "en", "kz"] = "ru"
+    sex: Literal["male", "female"] | None = None
+    answers: CourseAnswers
+    medical: CourseHealthNotes
+
+    @model_validator(mode="after")
+    def complete_health_answers(self):
+        if self.answers.restrictions == "skip" or (
+            self.answers.restrictions == "yes" and not self.medical.doctor_restrictions
+        ):
+            raise ValueError("Опишите ограничения врача")
+        return self
+
+
+class CourseReview(StrictModel):
+    focus: Literal["goal", "wellbeing", "doctor"]
+
+
 class Action(StrictModel):
     meal_estimate_request: str | None = Field(default=None, min_length=8, max_length=64)
     request_key: str = Field(min_length=8, max_length=64)
     record_now: bool = False
-    kind: Literal["enable", "disable", "onboard", "onboarding_details", "profile", "settings", "plan", "plan_status", "workout_plan", "entry", "delete_entry", "event", "confirm", "cancel", "nutrition", "dialogue_confirm", "dialogue_cancel", "dialogue_undo", "dialogue_edit", "course_program"]
+    kind: Literal["enable", "disable", "onboard", "onboarding_details", "profile", "settings", "plan", "plan_status", "workout_plan", "entry", "delete_entry", "event", "confirm", "cancel", "nutrition", "dialogue_confirm", "dialogue_cancel", "dialogue_undo", "dialogue_edit", "course_program", "health_notes"]
     expected_version: int | None = Field(default=None, ge=1)
     resource_id: int | None = Field(default=None, gt=0)
     profile: ProfileData | None = None
@@ -493,6 +544,9 @@ class Action(StrictModel):
     settings: Settings | None = None
     plan: PlanData | None = None
     course_program: CourseProgram | None = None
+    course_profile: CourseProfileDetails | None = None
+    health_notes: HealthNotes | None = None
+    health_notes_consent: Literal["health-notes-v1"] | None = None
     plan_reminders: bool | None = None
     workout_plan: WorkoutPlan | None = None
     entry: EntryData | None = None
@@ -504,3 +558,14 @@ class Action(StrictModel):
     action_token: str | None = Field(default=None, max_length=2000)
     consent_version: str | None = Field(default=None, max_length=80)
     adult_confirmed: bool = False
+
+    @model_validator(mode="after")
+    def medical_notes_action(self):
+        if (self.kind == "health_notes" and "health_notes" not in self.model_fields_set
+                or self.health_notes is not None and self.kind not in {"health_notes", "course_program"}):
+            raise ValueError("Медицинские записи сохраняются отдельно")
+        if self.kind == "course_program" and self.health_notes and self.health_notes.model_fields_set & {"lab_results", "medical_history"}:
+            raise ValueError("Анализы и историю здоровья можно изменить в профиле")
+        if self.health_notes_consent is not None and self.health_notes is None:
+            raise ValueError("Нет медицинских записей для сохранения")
+        return self

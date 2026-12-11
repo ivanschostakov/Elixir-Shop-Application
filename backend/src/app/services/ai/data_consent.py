@@ -1,11 +1,12 @@
 from fastapi import HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from config import ufa_now
 from src.database.models import CustomerConsent, User
 
 AI_DATA_CONSENT_VERSION = "ai-sharing-2026-09-30"
+MENTOR_AI_CONSENT_PURPOSE = "ai_mentor_health_sharing"
 
 
 class AIDataConsentPayload(BaseModel):
@@ -23,7 +24,7 @@ async def require_ai_data_consent(db, user_id):
         raise HTTPException(403, {"code": "ai_data_consent_required", "message": "Подтвердите передачу данных OpenAI", "version": AI_DATA_CONSENT_VERSION})
 
 
-async def set_ai_data_consent(db, user_id, payload):
+async def persist_ai_data_consent(db, user_id, payload):
     if payload.granted and payload.version != AI_DATA_CONSENT_VERSION:
         raise HTTPException(409, "Consent version has changed")
     active = (await db.execute(select(User.id).where(User.id == user_id, User.is_active.is_(True)).with_for_update())).scalar_one_or_none()
@@ -40,5 +41,14 @@ async def set_ai_data_consent(db, user_id, payload):
         row.granted_at, row.revoked_at = row.last_changed_at, None
     else:
         row.revoked_at = row.last_changed_at
+        await db.execute(update(CustomerConsent).where(CustomerConsent.user_id == user_id,
+            CustomerConsent.purpose == MENTOR_AI_CONSENT_PURPOSE, CustomerConsent.channel == "app").values(
+                is_granted=False, revoked_at=row.revoked_at, last_changed_at=row.last_changed_at,
+            ))
+    await db.flush()
+
+
+async def set_ai_data_consent(db, user_id, payload):
+    await persist_ai_data_consent(db, user_id, payload)
     await db.commit()
     return await get_ai_data_consent(db, user_id)

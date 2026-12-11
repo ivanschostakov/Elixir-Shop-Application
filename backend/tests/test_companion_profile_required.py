@@ -19,6 +19,52 @@ def profile_row():
     return SimpleNamespace(version=1, data={}, settings={"timezone": "America/Chicago"}, target_history=[])
 
 
+def course_action(answers, details):
+    return Action(request_key="course-questionnaire", kind="course_program", expected_version=1, course_profile=details,
+                  course_program={"title": "Better routine", "answers": {"goal": "More energy", "topics": ["wellbeing"], **answers}})
+
+
+def test_course_completes_profile_without_overwriting_values_or_duplicating_weight(monkeypatch):
+    async def run():
+        profile = profile_row()
+        profile.data = {"age": 38, "sex": "male", "goal": "maintain", "restrictions": "Existing notes"}
+        db = SimpleNamespace(add=MagicMock(), flush=AsyncMock())
+        monkeypatch.setattr(service, "latest_weight", AsyncMock(side_effect=[None, object()]))
+        action = course_action(
+            {"restrictions": "no", "pregnancy": "yes"},
+            {"sex": "female", "age": 31, "height_cm": "182", "weight_kg": "79.2", "activity": "moderate"},
+        )
+        await service.apply_payload(db, 1, profile, action)
+        assert profile.data == {"age": 38, "sex": "male", "goal": "maintain", "restrictions": "Existing notes", "height_cm": "182", "activity": "moderate"}
+        assert profile.course_program["answers"]["pregnancy"] == "skip"
+        assert profile.course_program["reminder_time"] is None
+        entry = db.add.call_args.args[0]
+        assert isinstance(entry, AICompanionEntry)
+        assert entry.data["weight_kg"] == "79.2"
+        await service.apply_payload(db, 1, profile, action)
+        assert db.add.call_count == 1
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("answers", [
+    {"pregnancy": "no", "breastfeeding": "no"},
+    {"breastfeeding": "no", "restrictions": "no"},
+    {"pregnancy": "no", "restrictions": "no"},
+])
+def test_course_requires_all_applicable_health_answers_before_saving(answers):
+    async def run():
+        profile = profile_row()
+        db = SimpleNamespace(add=MagicMock(), flush=AsyncMock())
+        action = course_action(answers, {"sex": "female", "weight_kg": 70})
+        with pytest.raises(HTTPException) as error:
+            await service.apply_payload(db, 1, profile, action)
+        assert error.value.status_code == 422
+        assert profile.data == {}
+        db.add.assert_not_called()
+        db.flush.assert_not_awaited()
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("field,label", [("goal", "цель"), ("age", "возраст"), ("sex", "пол"), ("height_cm", "рост"), ("activity", "активность")])
 def test_submitted_profile_requires_each_telegram_field(monkeypatch, field, label):
     async def run():
