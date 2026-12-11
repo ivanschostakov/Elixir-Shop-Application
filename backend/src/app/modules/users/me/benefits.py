@@ -55,10 +55,13 @@ async def list_review_promotions(_current_user: User = Depends(get_current_user)
 
 @my_benefits_router.post("/check", response_model=BenefitCheckRead, status_code=status.HTTP_200_OK)
 async def check_my_benefits(payload: BenefitCheckPayload, request: Request, db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)) -> BenefitCheckRead:
+    from src.app.services.checkout_promotions import calculate_promotions, mobile_promotions
+
     subtotal = payload.subtotal
     discountable_subtotal = payload.discountable_subtotal
     currency = payload.currency
     quote_items = None
+    source = None
     delivery_total = None
 
     if payload.use_basket and payload.draft_id is not None:
@@ -76,6 +79,7 @@ async def check_my_benefits(payload: BenefitCheckPayload, request: Request, db: 
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Черновик заказа пуст / Order draft is empty",
             )
+        source = draft
 
         subtotal = draft.basket_subtotal
         discountable_subtotal = await discountable_subtotal_for_lines(
@@ -89,6 +93,7 @@ async def check_my_benefits(payload: BenefitCheckPayload, request: Request, db: 
         basket = await get_basket_by_user_id(db, current_user.id)
         if basket is None or not basket.items:
             raise HTTPException(status_code=409, detail="Корзина пуста / Basket is empty")
+        source = basket
         lines = [(item.product_id, catalog_unit_price(item.variant.price, item.product) * item.quantity) for item in basket.items]
         subtotal = sum(amount for _, amount in lines)
         discountable_subtotal = await discountable_subtotal_for_lines(db, lines)
@@ -101,6 +106,10 @@ async def check_my_benefits(payload: BenefitCheckPayload, request: Request, db: 
             "quantity": item.quantity,
         } for item in basket.items]
 
+    plan = await calculate_promotions(db, source.items, address=source.delivery_address, user=current_user,
+        currency=currency, enabled=mobile_promotions(request.headers)) if source is not None else None
+    if plan and plan.applied:
+        delivery_total = plan.delivery(delivery_total)
     resolved = await resolve_benefits_for_user(
         db,
         user=current_user,
@@ -113,6 +122,7 @@ async def check_my_benefits(payload: BenefitCheckPayload, request: Request, db: 
         bonus_rubles_to_use=payload.bonus_rubles_to_use, use_bonus_rubles=payload.use_bonus_rubles,
         reward_mode=payload.reward_mode,
         mobile_welcome=mobile_shop_request(request.headers),
+        promotion_plan=plan,
     )
     await db.commit()
     return BenefitCheckRead.model_validate(resolved)

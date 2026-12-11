@@ -1,7 +1,9 @@
 from src.database.models.orders.order import OrderCheckoutRequest
 from src.app.services.orders.request_recovery import bind_checkout_request
 from decimal import Decimal
+from types import SimpleNamespace
 from src.app.services.catalog_access import require_catalog_products
+from src.app.services.checkout_promotions import calculate_promotions, lock_promotion_use
 from fastapi import HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -85,8 +87,10 @@ async def create_order_from_draft_for_user(session: AsyncSession, *, user: User,
         raise HTTPException(409, {"code": "draft_repriced", "message": "Цена товаров изменилась. Проверьте новый итог и подтвердите заказ ещё раз."})
 
     authoritative_quote = None
+    promotion = await calculate_promotions(session, draft.items, address=draft.delivery_address, user=user,
+        currency=draft.currency, enabled=client_platform in {"ios", "android"})
     if str(draft.delivery_address.provider).upper() == "CDEK":
-        authoritative_quote = await calculate_authoritative_cdek_quote(session, address=draft.delivery_address, items=draft.items)
+        authoritative_quote = await calculate_authoritative_cdek_quote(session, address=draft.delivery_address, items=promotion.shipping_items(draft.items))
         draft.delivery_total = Decimal(str(authoritative_quote["delivery_sum"]))
         draft.currency = str(authoritative_quote["currency"])
         draft.delivery_period_min = int(authoritative_quote["period_min"])
@@ -94,7 +98,11 @@ async def create_order_from_draft_for_user(session: AsyncSession, *, user: User,
         draft.grand_total = draft.basket_subtotal + draft.delivery_total
         await session.flush()
 
-    selected_delivery_service, selected_delivery_payload = await _build_selected_delivery_payload(draft, cdek_quote=authoritative_quote)
+    carrier_delivery = draft.delivery_total
+    delivery_total = promotion.delivery(carrier_delivery) if promotion.applied else carrier_delivery
+    checkout_source = SimpleNamespace(recipient=draft.recipient, delivery_address=draft.delivery_address, delivery_total=delivery_total,
+        items=[*draft.items, *promotion.gift_snapshots()], basket_subtotal=draft.basket_subtotal, currency=draft.currency, comment=draft.comment)
+    selected_delivery_service, selected_delivery_payload = await _build_selected_delivery_payload(checkout_source, cdek_quote=authoritative_quote)
     discountable_subtotal = await discountable_subtotal_for_lines(session, ((item.product_id, item.line_total) for item in draft.items),)
     resolved_benefits, identity_error = await resolve_or_review_identity(
         session,
@@ -102,7 +110,7 @@ async def create_order_from_draft_for_user(session: AsyncSession, *, user: User,
         user=user,
         subtotal=draft.basket_subtotal,
         discountable_subtotal=discountable_subtotal,
-        delivery_total=draft.delivery_total,
+        delivery_total=delivery_total,
         currency=draft.currency,
         entered_code=entered_code,
         quote_items=[
@@ -117,22 +125,31 @@ async def create_order_from_draft_for_user(session: AsyncSession, *, user: User,
         use_bonus_rubles=use_bonus_rubles, bonus_rubles_to_use=bonus_rubles_to_use,
         reward_mode=reward_mode,
         mobile_welcome=mobile_welcome,
+        promotion_plan=promotion,
     )
-    grand_total = draft.basket_subtotal + draft.delivery_total
+    if promotion.applied and identity_error:
+        raise HTTPException(409, "Для оформления заказа по акции нужно сверить карточку покупателя. Обратитесь в поддержку.")
+    grand_total = draft.basket_subtotal + delivery_total
     if identity_error is None:
-        grand_total = (quantize_money(resolved_benefits["cash_total"]) if resolved_benefits.get("cash_total") is not None else (quantize_money(resolved_benefits["total_after_discounts"]) or Decimal("0.00")) + draft.delivery_total)
+        grand_total = (quantize_money(resolved_benefits["cash_total"]) if resolved_benefits.get("cash_total") is not None else (quantize_money(resolved_benefits["total_after_discounts"]) or Decimal("0.00")) + delivery_total)
         verify_checkout_total(grand_total, expected_total_kopecks)
     from src.app.services.discounts import get_non_discountable_product_ids
     resolved_benefits["discount_excluded_product_ids"] = sorted(await get_non_discountable_product_ids(session, [item.product_id for item in draft.items]))
-    checkout_snapshot = _build_checkout_snapshot(draft, client_platform=client_platform, payment_method=payment_method, selected_delivery_service=selected_delivery_service, selected_delivery_payload=selected_delivery_payload, resolved_benefits=None if identity_error else resolved_benefits, linked_buyer_id=user.moysklad_counterparty_id, catalog_sources={vid: (v.price, v.product) for vid, v in variants_by_id.items()},
+    checkout_snapshot = _build_checkout_snapshot(checkout_source, client_platform=client_platform, payment_method=payment_method, selected_delivery_service=selected_delivery_service, selected_delivery_payload=selected_delivery_payload, resolved_benefits=None if identity_error else resolved_benefits, linked_buyer_id=user.moysklad_counterparty_id, catalog_sources=promotion.catalog_sources({vid: (v.price, v.product) for vid, v in variants_by_id.items()}),
                                              automatic_checkout=checkout_request is not None)
+    if promotion.applied:
+        await lock_promotion_use(session, promotion, draft.items, address=draft.delivery_address, user=user,
+                                 currency=draft.currency, carrier_delivery=carrier_delivery)
+        checkout_snapshot["checkout_promotions"] = promotion.snapshot(carrier_delivery)
     delivery_string = _delivery_string(selected_delivery_service, normalize_address_for_cf(selected_delivery_payload.get("address")))
 
     order_code = await _generate_order_code(session)
-    order_create = _build_order_create_data(user_id=user_id, delivery_address_id=draft.delivery_address_id, recipient_id=draft.recipient_id, order_code=order_code, items_count=draft.items_count, total_quantity=draft.total_quantity, basket_subtotal=draft.basket_subtotal, delivery_total=draft.delivery_total, grand_total=grand_total, currency=draft.currency, delivery_period_min=draft.delivery_period_min, delivery_period_max=draft.delivery_period_max, comment=draft.comment, delivery_string=delivery_string, selected_delivery_service=selected_delivery_service, selected_delivery_payload=selected_delivery_payload, checkout_snapshot=checkout_snapshot, payment_method=payment_method,)
+    order_create = _build_order_create_data(user_id=user_id, delivery_address_id=draft.delivery_address_id, recipient_id=draft.recipient_id, order_code=order_code, items_count=len(checkout_source.items), total_quantity=sum(item.quantity for item in checkout_source.items), basket_subtotal=draft.basket_subtotal, delivery_total=delivery_total, grand_total=grand_total, currency=draft.currency, delivery_period_min=draft.delivery_period_min, delivery_period_max=draft.delivery_period_max, comment=draft.comment, delivery_string=delivery_string, selected_delivery_service=selected_delivery_service, selected_delivery_payload=selected_delivery_payload, checkout_snapshot=checkout_snapshot, payment_method=payment_method,)
     order = await create_order(session, order_create, commit=False)
     await bind_checkout_request(session, order, recovery_key)
     order_items = [_build_order_item_from_draft_item(user_id=user_id, order_id=order.id, item=item) for item in draft.items]
+    order_items.extend(promotion.gift_order_items(user_id=user_id, order_id=order.id))
+    promotion.record_use(session, order.id, resolved_benefits, cash_goods=max(Decimal(0), grand_total - delivery_total))
     session.add_all(order_items)
     await session.flush()
     if identity_error:

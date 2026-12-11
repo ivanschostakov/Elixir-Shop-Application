@@ -84,6 +84,8 @@ async def create_my_basket_item(payload: BasketItemCreate, request: Request, db:
 
 @my_basket_router.patch("/items/{item_id}", response_model=BasketRead)
 async def update_my_basket_item(item_id: int, payload: BasketItemUpdate, request: Request, db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)) -> BasketRead:
+    if item_id < 0:
+        return await _get_serialized_basket(request, db, current_user)
     basket = await _ensure_basket(db, current_user.id)
     basket_item = await get_basket_item_by_id(db, item_id, basket_id=basket.id, user_id=current_user.id)
     if basket_item is None: raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Basket item not found")
@@ -133,6 +135,8 @@ async def update_my_basket_item(item_id: int, payload: BasketItemUpdate, request
 
 @my_basket_router.delete("/items/{item_id}", response_model=BasketRead)
 async def delete_my_basket_item(item_id: int, request: Request, db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)) -> BasketRead:
+    if item_id < 0:
+        return await _get_serialized_basket(request, db, current_user)
     basket = await _ensure_basket(db, current_user.id)
     basket_item = await get_basket_item_by_id(db, item_id, basket_id=basket.id, user_id=current_user.id)
     if basket_item is None: raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Basket item not found")

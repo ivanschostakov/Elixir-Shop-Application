@@ -69,6 +69,7 @@ def _checkout_snapshot_item(item) -> dict[str, Any]:
         "qty": item.quantity,
         "price": float(item.unit_price),
         "subtotal": float(item.line_total),
+        **({"promotion_gift": True} if getattr(item, "is_promotion_gift", False) else {}),
     }
 
 

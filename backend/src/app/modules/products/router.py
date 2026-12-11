@@ -89,10 +89,13 @@ async def _bump_review_cache_namespaces() -> None:
 
 @products_router.get("/{product_id}", response_model=ProductWithVariantsRead, dependencies=[Depends(require_visible_product)])
 async def products_get_by_id(request: Request, product_id: int, db: AsyncSession = Depends(get_db), current_user: User | None = Depends(get_optional_current_user)):
+    from src.app.services.checkout_promotions import mobile_promotions, product_promotion_description
+
+    show_promotions = mobile_promotions(request.headers)
     cache = get_cache_service()
     base_key = build_cache_key(route="products:detail", params={"product_id": product_id, "base_url": str(request.base_url), "response_version": 2})
     cache_key = await cache.versioned_key("product", base_key)
-    if current_user is None:
+    if current_user is None and not show_promotions:
         cached_item = await cache.get_json(cache_key, key_prefix="products:detail")
         if cached_item is not None: return ProductWithVariantsRead.model_validate(cached_item)
 
@@ -108,7 +111,10 @@ async def products_get_by_id(request: Request, product_id: int, db: AsyncSession
         discount_context=discount_context,
         stock_policy=stock_policy,
     )
-    if current_user is None: await cache.set_json(cache_key, payload.model_dump(mode="json"), ttl_seconds=PRODUCT_DETAIL_CACHE_TTL_SECONDS, key_prefix="products:detail")
+    if show_promotions:
+        payload.description = await product_promotion_description(db, product, payload.description)
+    elif current_user is None:
+        await cache.set_json(cache_key, payload.model_dump(mode="json"), ttl_seconds=PRODUCT_DETAIL_CACHE_TTL_SECONDS, key_prefix="products:detail")
     return payload
 
 

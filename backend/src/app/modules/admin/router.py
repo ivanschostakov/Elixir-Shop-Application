@@ -6,6 +6,7 @@ from .auth import admin_auth_router
 from .automation import admin_automation_router
 from .catalog import admin_catalog_router
 from .campaigns import admin_campaigns_router
+from .checkout_promotions import router as admin_checkout_promotions_router
 from .content import admin_content_router
 from .crm import admin_crm_router
 from .customers import admin_customers_router
@@ -30,6 +31,7 @@ admin_router.include_router(admin_catalog_router)
 admin_router.include_router(admin_content_router)
 admin_router.include_router(admin_referrals_router)
 admin_router.include_router(admin_campaigns_router)
+admin_router.include_router(admin_checkout_promotions_router)
 admin_router.include_router(admin_analytics_router)
 admin_router.include_router(admin_ai_chats_router)
 admin_router.include_router(admin_support_router)

@@ -274,6 +274,7 @@ async def resolve_benefits_for_user(
     use_bonus_rubles: bool = False, bonus_rubles_to_use: Decimal | None = None,
     reward_mode: str | None = None,
     mobile_welcome: bool = False,
+    promotion_plan=None,
 ) -> dict:
     normalized_code = lower_optional_str(entered_code)
     trimmed_code = optional_str(entered_code)
@@ -432,6 +433,31 @@ async def resolve_benefits_for_user(
             stacked_discount_options[0].update(applied_discount_amount=rounded_discount,
                 estimated_discount_amount=rounded_discount, estimated_total_after=total_after_discounts,
                 subtotal_after=total_after_discounts)
+    if promotion_plan and any(entry.rules.discount for entry in promotion_plan.applied):
+        from src.app.services.checkout_promotions import proportion
+        if priced_items:
+            net = {item["variant_id"]: Decimal(item["line_total"]) for item in priced_items}
+        else:
+            net = {key: line.subtotal for key, line in promotion_plan.lines.items()}
+            shares = proportion(stacked_discount_amount, {key: amount for key, amount in net.items()
+                                if product_is_discountable(promotion_plan.lines[key].variant.product)})
+            net = {key: amount - shares.get(key, 0) for key, amount in net.items()}
+        if sum(net.values()) != total_after_discounts or net.keys() != promotion_plan.lines.keys():
+            raise HTTPException(409, "Состав или цены изменились. Обновите оформление заказа.")
+        net, campaign_discounts = promotion_plan.merchandise_discounts(net)
+        for entry, amount in campaign_discounts:
+            option = ResolvedDiscountOption(source_kind="checkout_promotion", source_record_id=entry.id,
+                source_external_id=str(entry.id), code=None, title=entry.title[:120], status="available",
+                is_applicable=True, is_personal=False, is_stackable=True, calculation_mode="fixed_amount",
+                discount_percent=None, discount_amount=amount, currency="RUB", estimated_discount_amount=amount,
+                estimated_total_after=total_after_discounts-amount, reason=None)
+            application, total_after_discounts = _apply_discount_option(option, subtotal=total_after_discounts,
+                discountable_subtotal=total_after_discounts, sequence=len(stacked_discount_options)+1)
+            stacked_discount_options.append(application)
+            stacked_discount_amount += amount
+        priced_items = [{"variant_id": key, "quantity": line.quantity, "line_total": str(net[key]),
+                         "unit_price": str(quantize_money(net[key] / line.quantity))}
+                        for key, line in promotion_plan.lines.items()]
     welcome_available, welcome_expires = Decimal("0"), None
     if mobile_welcome and (currency or "RUB").upper() == "RUB":
         from .app_welcome import KIND, discount, wallet

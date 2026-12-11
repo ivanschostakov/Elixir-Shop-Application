@@ -13,6 +13,7 @@ import { AdminLayout } from "./layout/AdminLayout"
 const DashboardPage = lazy(() => import("./pages/DashboardPage").then((module) => ({ default: module.DashboardPage })))
 const IntegrationsPage = lazy(() => import("./pages/IntegrationsPage").then((module) => ({ default: module.IntegrationsPage })))
 const MarketingPage = lazy(() => import("./pages/MarketingPage").then((module) => ({ default: module.MarketingPage })))
+const CheckoutPromotionsPage = lazy(() => import("./pages/CheckoutPromotionsPage").then((module) => ({ default: module.CheckoutPromotionsPage })))
 const ReadinessPage = lazy(() => import("./pages/ReadinessPage").then((module) => ({ default: module.ReadinessPage })))
 const TasksPage = lazy(() => import("./pages/TasksPage").then((module) => ({ default: module.TasksPage })))
 const AutomationPage = lazy(() => import("./pages/AutomationPage").then((module) => ({ default: module.AutomationPage })))
@@ -81,6 +82,7 @@ export default function App() {
           <Route path="content/banners" element={guarded("banners.manage", <BannersPage />)} />
           <Route path="content/business" element={guarded("banners.manage", <BusinessContentPage />)} />
           <Route path="marketing" element={guardedAny(["referrals.read", "segments.read", "campaigns.read"], <MarketingPage />)} />
+          <Route path="marketing/promotions" element={guarded("catalog.merchandise", <CheckoutPromotionsPage />)} />
           <Route path="communications" element={guardedAny(["support.read", "ai_chats.read"], <CommunicationsPage />)} />
           <Route path="analytics" element={guarded("analytics.read", <AnalyticsPage />)} />
           <Route path="integrations" element={guarded("integrations.read", <IntegrationsPage />)} />

@@ -103,7 +103,12 @@ export function AdminLayout() {
           allowed("banners.manage") ? { key: "/content/business", label: t("businessContent") } : null,
         ].filter(Boolean),
       } : null,
-      allowed("notifications.manage") || allowed("referrals.read") || allowed("segments.read") || allowed("campaigns.read") ? { key: "/marketing", icon: <GiftOutlined />, label: t("marketing") } : null,
+      allowed("catalog.merchandise") || allowed("referrals.read") || allowed("segments.read") || allowed("campaigns.read") ? {
+        key: "marketing", icon: <GiftOutlined />, label: t("marketing"), children: [
+          allowed("referrals.read") || allowed("segments.read") || allowed("campaigns.read") ? { key: "/marketing", label: locale === "ru" ? "Кампании" : "Campaigns" } : null,
+          allowed("catalog.merchandise") ? { key: "/marketing/promotions", label: locale === "ru" ? "Акции" : "Promotions" } : null,
+        ].filter(Boolean),
+      } : null,
       allowed("automation.read") || allowed("sla.read") || allowed("alerts.read") ? { key: "/automation", icon: <ThunderboltOutlined />, label: t("automation") } : null,
       allowed("analytics.read") ? { key: "/analytics", icon: <BarChartOutlined />, label: t("analytics") } : null,
       allowed("integrations.read") ? { key: "/integrations", icon: <ApiOutlined />, label: t("integrations") } : null,
@@ -156,7 +161,7 @@ export function AdminLayout() {
           mode="inline"
           items={items}
           selectedKeys={[selectedKey]}
-          defaultOpenKeys={["sales", "crm", "catalog", "content", "settings"]}
+          defaultOpenKeys={["sales", "crm", "catalog", "content", "marketing", "settings"]}
           onClick={({ key }) => key.startsWith("/") && navigate(key)}
         />
         <div className="sidebar-footer">
@@ -204,7 +209,7 @@ export function AdminLayout() {
       </Layout>
       <Drawer placement="left" width="min(300px, 88vw)" title="Elixir Shop" open={mobileMenuOpen}
         onClose={() => setMobileMenuOpen(false)} styles={{ body: { padding: 0 } }}>
-        <Menu mode="inline" items={items} selectedKeys={[selectedKey]} defaultOpenKeys={["sales", "crm", "catalog", "content", "settings"]}
+        <Menu mode="inline" items={items} selectedKeys={[selectedKey]} defaultOpenKeys={["sales", "crm", "catalog", "content", "marketing", "settings"]}
           onClick={({key}) => { if (key.startsWith("/")) { navigate(key); setMobileMenuOpen(false) } }} />
       </Drawer>
       <Drawer

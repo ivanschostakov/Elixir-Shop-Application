@@ -32,15 +32,16 @@ async def repeat_order_as_draft_for_user(session: AsyncSession, *, user_id: int,
     order = await get_order_by_id(session, order_id, user_id=user_id)
     if order is None: return None
     if get_order_history_bucket(order) != "completed": raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Повторить можно только завершенный заказ")
-    if not order.items: raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Order is empty")
+    paid_items = [item for item in order.items if not item.is_promotion_gift]
+    if not paid_items: raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Order is empty")
 
-    variants_by_id = await _get_locked_variants_for_repeat(session, [item.variant_id for item in order.items])
+    variants_by_id = await _get_locked_variants_for_repeat(session, [item.variant_id for item in paid_items])
     stock_policy = await get_stock_visibility_policy(session)
     draft_items: list[OrderDraftItem] = []
     basket_subtotal = Decimal("0.00")
     total_quantity = 0
 
-    for order_item in order.items:
+    for order_item in paid_items:
         variant = variants_by_id.get(order_item.variant_id)
         if variant is None or variant.product is None: raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Order contains unavailable items")
         visible_stock = stock_policy.visible_stock(variant.stock, variant.product)
@@ -52,7 +53,8 @@ async def repeat_order_as_draft_for_user(session: AsyncSession, *, user_id: int,
         total_quantity += order_item.quantity
         draft_items.append(OrderDraftItem(user_id=user_id, draft_id=0, product_id=variant.product_id, variant_id=variant.id, product_name=variant.product.name, product_sku=variant.product.sku, variant_name=variant.name, variant_sku=variant.sku, quantity=order_item.quantity, unit_price=unit_price, line_total=line_total,))
 
-    draft = await create_order_draft(session, OrderDraftCreate(user_id=user_id, delivery_address_id=order.delivery_address_id, recipient_id=order.recipient_id, status="draft", items_count=len(draft_items), total_quantity=total_quantity, basket_subtotal=basket_subtotal, delivery_total=order.delivery_total, grand_total=basket_subtotal + order.delivery_total, currency=order.currency, delivery_period_min=order.delivery_period_min, delivery_period_max=order.delivery_period_max, draft_name=f"Повтор заказа №{customer_order_number(order)}", comment=order.comment,), commit=False,)
+    carrier_delivery = Decimal(str(((order.checkout_snapshot or {}).get("checkout_promotions") or {}).get("carrier_delivery_rubles", order.delivery_total)))
+    draft = await create_order_draft(session, OrderDraftCreate(user_id=user_id, delivery_address_id=order.delivery_address_id, recipient_id=order.recipient_id, status="draft", items_count=len(draft_items), total_quantity=total_quantity, basket_subtotal=basket_subtotal, delivery_total=carrier_delivery, grand_total=basket_subtotal + carrier_delivery, currency=order.currency, delivery_period_min=order.delivery_period_min, delivery_period_max=order.delivery_period_max, draft_name=f"Повтор заказа №{customer_order_number(order)}", comment=order.comment,), commit=False,)
 
     for draft_item in draft_items: draft_item.draft_id = draft.id
     session.add_all(draft_items)

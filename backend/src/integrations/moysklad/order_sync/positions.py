@@ -55,11 +55,13 @@ def _goods_amounts(order, items):
     priced_items = benefits.get("priced_items") or []
     if priced_items:
         priced_by_id = {row["variant_id"]: row for row in priced_items}
-        if len(priced_by_id) != len(items) or any(
+        charged_items = [item for item in items if not getattr(item, "is_promotion_gift", False)]
+        if len(priced_by_id) != len(charged_items) or any(
             item.variant_id not in priced_by_id or priced_by_id[item.variant_id]["quantity"] != item.quantity
-            for item in items):
+            for item in charged_items):
             raise ValueError("Priced order items do not match the exported order")
-        allocated = [moysklad_money(Decimal(priced_by_id[item.variant_id]["line_total"])) for item in items]
+        allocated = [0 if getattr(item, "is_promotion_gift", False) else
+                     moysklad_money(Decimal(priced_by_id[item.variant_id]["line_total"])) for item in items]
         if sum(allocated) != target:
             raise ValueError("Priced item amounts do not match the order total")
     elif not subtotal: allocated = [0] * len(line_amounts)
@@ -121,6 +123,11 @@ def _catalog_rows(order, items, ordinary, allocated):
         unit = moysklad_money(Decimal(str(row.get("catalog_price", item.unit_price))))
         catalog_rate = Decimal(str(row.get("catalog_discount_percent", 0)))
         qty = int(item.quantity)
+        if getattr(item, "is_promotion_gift", False):
+            if qty <= 0 or before or after or shop_unit or item.line_total or unit <= 0:
+                raise ValueError("Promotion gift pricing differs from checkout")
+            yield item, unit, qty, Decimal(100), Decimal(0), Decimal(100), 0
+            continue
         base = shop_unit * qty
         if (qty <= 0 or base != moysklad_money(Decimal(str(item.line_total))) or not 0 <= after <= before <= base
                 or not 0 <= catalog_rate <= 100 or not _matches_kopecks(unit, 1, shop_unit, catalog_rate)):
@@ -151,12 +158,13 @@ def discount_explanation(order):
     if snapshot.get("ms_position_pricing_version") != 2:
         return ""
     raw_items = (snapshot.get("checkout_data") or {}).get("items", [])
-    if not (snapshot.get("benefits") or {}).get("applications") and not has_catalog_markdown(snapshot):
+    if not (snapshot.get("benefits") or {}).get("applications") and not has_catalog_markdown(snapshot) and not snapshot.get("checkout_promotions"):
         return ""
     # A lead can be created before the ORM order-items relationship is loaded.
     items = [SimpleNamespace(product_id=row["id"], variant_id=row["featureId"], product_name=row["name"],
                              variant_name=row.get("feature_name"), unit_price=Decimal(str(row["price"])),
-                             quantity=row["qty"], line_total=Decimal(str(row["subtotal"])))
+                             quantity=row["qty"], line_total=Decimal(str(row["subtotal"])),
+                             is_promotion_gift=row.get("promotion_gift", False))
              for row in raw_items]
     ordinary, allocated = _goods_amounts(order, items)
     details = {}
@@ -164,7 +172,7 @@ def discount_explanation(order):
         return format(rate.normalize(), "f").replace(".", ",")
 
     for item, _, count, nominal, catalog_rate, effective, welcome in _catalog_rows(order, items, ordinary, allocated):
-        if nominal == effective and not welcome and not catalog_rate:
+        if nominal == effective and not welcome and not catalog_rate and not item.is_promotion_gift:
             continue
         label = item.product_name
         if item.variant_name and item.variant_name != label:
@@ -182,7 +190,8 @@ def discount_explanation(order):
     welcome_total = sum(ordinary) - sum(allocated)
     if welcome_total:
         lines.insert(0, f"Приветственные бонусы: {Decimal(welcome_total)/100:.2f} ₽ уже включены в скидки товаров.")
-    lines.append("Доставка без скидки. Баланс МС в эти проценты не входит.")
+    lines.append("Скидки на доставку не входят в скидки товаров. Баланс МС в эти проценты не входит." if snapshot.get("checkout_promotions")
+                 else "Доставка без скидки. Баланс МС в эти проценты не входит.")
     return "\n".join(lines)
 
 

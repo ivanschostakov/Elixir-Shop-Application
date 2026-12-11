@@ -27,11 +27,19 @@ def _build_order_description(order: Order) -> str:
     else: lines = [order.order_code, f"Товары {base_label}: {subtotal:.2f}", f"Скидки и бонусы: {subtotal + delivery - total:.2f}", f"Товары после скидок: {total - delivery:.2f}", f"Доставка (отдельное поле): {delivery:.2f}", f"Итого к оплате в приложении: {total:.2f}"]
     for item in order.items: lines.append(f"{item.product_name}: {item.quantity} x {Decimal(item.unit_price):.2f} ({base_label})")
     benefits = extract_dict(extract_dict(order.checkout_snapshot).get("benefits"))
+    promotion = extract_dict(extract_dict(order.checkout_snapshot).get("checkout_promotions"))
+    for row in promotion.get("applications") or []:
+        lines.append(f"Акция приложения: {row['title']}")
+    if promotion and _decimal_or_zero(promotion.get("carrier_delivery_rubles")) != delivery:
+        lines.append(f"Доставка по акции: для покупателя {delivery:.2f} ₽, тариф {_decimal_or_zero(promotion['carrier_delivery_rubles']):.2f} ₽.")
     for application in benefits.get("applications") or []:
         application = extract_dict(application)
         amount = _decimal_or_zero(application.get("discount_amount"))
         if amount <= 0: continue
         if application.get("source_kind") == "moysklad_settlement": continue
+        if application.get("source_kind") == "checkout_promotion":
+            lines.append(f"Скидка по акции приложения: -{amount:.2f} ₽")
+            continue
         if application.get("source_kind") == "app_welcome":
             lines.append(f"Приветственные бонусы приложения: -{amount:.2f} ₽ (скидка на товары, не списание с баланса МС)")
             continue

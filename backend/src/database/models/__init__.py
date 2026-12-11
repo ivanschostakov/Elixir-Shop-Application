@@ -80,6 +80,7 @@ from .delivery.recipient import DeliveryRecipient
 from .delivery.yandex_pickup_address import YandexPickupAddress
 from .favorites.favoured_product import FavouredProduct
 from .legal.business_content import BusinessContentPage, BusinessContentVersion
+from .admin.checkout_promotion import CheckoutPromotion, CheckoutPromotionUse
 from .legal.requisite import Requisite
 from .orders.draft import OrderDraft
 from .orders.draft_items import OrderDraftItem

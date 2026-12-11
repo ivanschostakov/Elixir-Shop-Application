@@ -6,6 +6,7 @@ from starlette import status
 
 from src.app.modules.auth.dependencies import get_current_user
 from src.app.modules.users.me.schemas import CreateOrderDraftPayload, UpdateOrderDraftPayload
+from src.app.services.checkout_promotions import mobile_promotions
 from src.app.services.orders.draft_serialization import serialize_order_draft, serialize_order_drafts
 from src.app.services.orders.drafts import (
     create_order_draft_for_user,
@@ -26,7 +27,7 @@ my_order_drafts_router = APIRouter(prefix="/order-drafts", tags=["my_order_draft
 
 @my_order_drafts_router.post("", response_model=OrderDraftRead, status_code=status.HTTP_201_CREATED)
 async def create_my_order_draft(payload: CreateOrderDraftPayload, request: Request, db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)) -> OrderDraftRead:
-    draft = await create_order_draft_for_user(db, user=current_user, payload=payload)
+    draft = await create_order_draft_for_user(db, user=current_user, payload=payload, promotions_enabled=mobile_promotions(request.headers))
     await record_customer_event_safe(
         db,
         user_id=current_user.id,
@@ -68,7 +69,8 @@ async def get_my_order_draft(draft_id: int, request: Request, db: AsyncSession =
 
 @my_order_drafts_router.patch("/{draft_id}", response_model=OrderDraftRead, status_code=status.HTTP_200_OK)
 async def update_my_order_draft(draft_id: int, payload: UpdateOrderDraftPayload, request: Request, db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)) -> OrderDraftRead:
-    draft = await update_order_draft_for_user(db, user=current_user, draft_id=draft_id, payload=payload)
+    draft = await update_order_draft_for_user(db, user=current_user, draft_id=draft_id, payload=payload,
+        promotions_enabled=mobile_promotions(request.headers))
     if draft is None: raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order draft not found")
     return await serialize_order_draft(request, db, draft, user=current_user)
 

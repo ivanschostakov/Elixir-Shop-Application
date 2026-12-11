@@ -10,6 +10,7 @@ from starlette import status
 
 from src.app.services.stock_visibility import get_stock_visibility_policy
 from src.app.services.catalog_merchandising import catalog_unit_price
+from src.app.services.checkout_promotions import calculate_promotions
 from src.app.services.delivery_quotes import calculate_authoritative_cdek_quote
 from src.database.crud import create_delivery_address, create_order_draft, delete_order_draft, get_delivery_address_by_fields, get_delivery_address_by_id, get_delivery_addresses, get_latest_named_order_draft_for_user, get_order_draft_by_id, get_order_drafts_for_user, update_order_draft
 from src.database.limits import ORDER_DRAFT_COMMENT_MAX_LENGTH, ORDER_DRAFT_NAME_MAX_LENGTH
@@ -53,7 +54,7 @@ async def _get_or_create_delivery_address(session: AsyncSession, *, data: Delive
     return await create_delivery_address(session, data, commit=False)
 
 
-async def create_order_draft_for_user(session: AsyncSession, *, user: User, payload) -> OrderDraft:
+async def create_order_draft_for_user(session: AsyncSession, *, user: User, payload, promotions_enabled: bool = False) -> OrderDraft:
     basket = await _get_locked_basket(session, user.id)
     if basket is None: raise _checkout_conflict("Basket is empty")
 
@@ -81,10 +82,12 @@ async def create_order_draft_for_user(session: AsyncSession, *, user: User, payl
     draft_items, basket_subtotal, total_quantity = _build_draft_items_from_basket(user_id=user.id, draft_id=0, basket_items=basket_items, variants_by_id=variants_by_id)
     calculation = payload.delivery_calculation
     if delivery_address is not None and str(delivery_address.provider).upper() == "CDEK":
+        plan = await calculate_promotions(session, basket_items, address=delivery_address, user=user,
+            currency=calculation.currency if calculation else basket.currency, enabled=promotions_enabled)
         authoritative_quote = await calculate_authoritative_cdek_quote(
             session,
             address=delivery_address,
-            items=basket_items,
+            items=plan.shipping_items(basket_items),
         )
         delivery_total = Decimal(str(authoritative_quote["delivery_sum"]))
         currency = str(authoritative_quote["currency"])
@@ -252,7 +255,7 @@ async def get_order_draft_checkout_options_for_user(session: AsyncSession, *, us
     )
 
 
-async def update_order_draft_for_user(session: AsyncSession, *, user: User, draft_id: int, payload) -> OrderDraft | None:
+async def update_order_draft_for_user(session: AsyncSession, *, user: User, draft_id: int, payload, promotions_enabled: bool = False) -> OrderDraft | None:
     user_id = user.id
     draft = await get_order_draft_by_id(session, draft_id, user_id=user_id)
     if draft is None: return None
@@ -309,10 +312,12 @@ async def update_order_draft_for_user(session: AsyncSession, *, user: User, draf
         user = await session.get(User, user_id)
         if user is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Покупатель не найден.")
+        plan = await calculate_promotions(session, draft_items, address=effective_delivery_address, user=user,
+            currency=draft.currency, enabled=promotions_enabled)
         authoritative_quote = await calculate_authoritative_cdek_quote(
             session,
             address=effective_delivery_address,
-            items=draft_items,
+            items=plan.shipping_items(draft_items),
         )
         delivery_total = Decimal(str(authoritative_quote["delivery_sum"]))
         update_data["delivery_total"] = delivery_total

@@ -12,6 +12,7 @@ from src.app.services.admin.sla import scan_sla_breaches
 from src.app.services.referrals.paid_orders import backfill_missing_paid_order_rewards, retry_unsynced_app_referral_purchases, finalize_closed_app_referral_accruals
 from src.app.services.referrals.wallet_sync import sync_approved_referral_accruals_to_bonus_wallet
 from src.app.services.benefits.loyalty import expire_loyalty_bonus_credits, sync_pending_loyalty_bonus_credits
+from src.app.services.checkout_promotion_rewards import prepare_promotion_reward_credits
 from src.app.services.notifications.core import process_bonus_expiry_notifications
 from src.database import get_session
 
@@ -28,6 +29,7 @@ async def _run_once() -> None:
         referral_purchase_sync = await retry_unsynced_app_referral_purchases(session)
         referral_accruals = await finalize_closed_app_referral_accruals(session)
         referral_wallet_sync = await sync_approved_referral_accruals_to_bonus_wallet(session)
+        await prepare_promotion_reward_credits(session)
         loyalty_credit_sync = await sync_pending_loyalty_bonus_credits(session)
         loyalty_expiry_notifications = await process_bonus_expiry_notifications(session)
         loyalty_expiration = await expire_loyalty_bonus_credits(session)

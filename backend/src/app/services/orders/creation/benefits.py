@@ -80,8 +80,8 @@ async def _persist_order_benefit_applications(session: AsyncSession, *, order: O
         await session.flush()
 
 
-async def _resolve_checkout_benefits(session: AsyncSession, *, user: User, subtotal: Decimal, discountable_subtotal: Decimal, delivery_total: Decimal, currency: str, entered_code: str | None, quote_items: list[dict[str, Any]], use_bonus_rubles: bool, bonus_rubles_to_use: Decimal | None = None, reward_mode: str | None, mobile_welcome: bool = False) -> dict[str, Any]:
-    resolved = await resolve_benefits_for_user(session, user=user, entered_code=entered_code, subtotal=subtotal, discountable_subtotal=discountable_subtotal, delivery_total=delivery_total, currency=currency, quote_items=quote_items, use_bonus_rubles=use_bonus_rubles, bonus_rubles_to_use=bonus_rubles_to_use, reward_mode=reward_mode, mobile_welcome=mobile_welcome)
+async def _resolve_checkout_benefits(session: AsyncSession, *, user: User, subtotal: Decimal, discountable_subtotal: Decimal, delivery_total: Decimal, currency: str, entered_code: str | None, quote_items: list[dict[str, Any]], use_bonus_rubles: bool, bonus_rubles_to_use: Decimal | None = None, reward_mode: str | None, mobile_welcome: bool = False, promotion_plan=None) -> dict[str, Any]:
+    resolved = await resolve_benefits_for_user(session, user=user, entered_code=entered_code, subtotal=subtotal, discountable_subtotal=discountable_subtotal, delivery_total=delivery_total, currency=currency, quote_items=quote_items, use_bonus_rubles=use_bonus_rubles, bonus_rubles_to_use=bonus_rubles_to_use, reward_mode=reward_mode, mobile_welcome=mobile_welcome, promotion_plan=promotion_plan)
     if resolved.get("ms_order_promo"):
         await _verify_order_referral(session, user, resolved)
     if resolved.get("settlement_counterparty_id") and resolved.get("use_bonus_rubles"):

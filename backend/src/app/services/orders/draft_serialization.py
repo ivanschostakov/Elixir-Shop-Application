@@ -31,6 +31,8 @@ def _serialize_order_draft_item(request: Request, item: OrderDraftItem, *, produ
 
 
 async def serialize_order_drafts(request: Request, session: AsyncSession, drafts: list[OrderDraft], *, user: User) -> list[OrderDraftRead]:
+    from src.app.services.checkout_promotions import calculate_promotions, mobile_promotions
+
     if not drafts: return []
 
     product_ids = {item.product_id for draft in drafts for item in draft.items}
@@ -41,6 +43,17 @@ async def serialize_order_drafts(request: Request, session: AsyncSession, drafts
     serialized_drafts: list[OrderDraftRead] = []
     for draft in drafts:
         recipient = saved_checkout_recipient(draft.recipient, user)
+        plan = await calculate_promotions(session, draft.items, address=draft.delivery_address, user=user,
+            currency=draft.currency, enabled=mobile_promotions(request.headers))
+        items = [_serialize_order_draft_item(request, item, products_by_id=products_by_id, variants_by_id=variants_by_id)
+                 for item in draft.items]
+        for entry, gift in zip((e for e in plan.applied if e.gift), plan.gift_snapshots(), strict=True):
+            variant = entry.gift.variant
+            items.append(OrderDraftItemRead(id=-entry.id, user_id=user.id, draft_id=draft.id,
+                **{key: val for key, val in vars(gift).items() if key != "is_promotion_gift"},
+                image_url=build_order_item_image_url(request, product=variant.product, variant=variant),
+                created_at=draft.created_at, updated_at=draft.updated_at))
+        delivery = plan.delivery(draft.delivery_total) if plan.applied else draft.delivery_total
         serialized_drafts.append(
             OrderDraftRead(
                 id=draft.id,
@@ -48,11 +61,11 @@ async def serialize_order_drafts(request: Request, session: AsyncSession, drafts
                 delivery_address_id=draft.delivery_address_id,
                 recipient_id=recipient.id if recipient is not None else None,
                 status=draft.status,
-                items_count=draft.items_count,
-                total_quantity=draft.total_quantity,
+                items_count=len(items),
+                total_quantity=sum(item.quantity for item in items),
                 basket_subtotal=draft.basket_subtotal,
-                delivery_total=draft.delivery_total,
-                grand_total=draft.grand_total,
+                delivery_total=delivery,
+                grand_total=draft.basket_subtotal + delivery if plan.applied else draft.grand_total,
                 currency=draft.currency,
                 delivery_period_min=draft.delivery_period_min,
                 delivery_period_max=draft.delivery_period_max,
@@ -60,10 +73,7 @@ async def serialize_order_drafts(request: Request, session: AsyncSession, drafts
                 comment=draft.comment,
                 delivery_address=DeliveryAddressRead.model_validate(draft.delivery_address) if draft.delivery_address is not None else None,
                 recipient=DeliveryRecipientRead.model_validate(recipient) if recipient is not None else None,
-                items=[
-                    _serialize_order_draft_item(request, item, products_by_id=products_by_id, variants_by_id=variants_by_id)
-                    for item in draft.items
-                ],
+                items=items,
                 created_at=draft.created_at,
                 updated_at=draft.updated_at,
             )

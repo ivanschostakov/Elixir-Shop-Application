@@ -29,7 +29,7 @@ from .money import quantize_money
 from .moysklad_bonus import MoySkladBonusWallet, get_moysklad_bonus_wallet
 
 logger = logging.getLogger(__name__)
-APP_BALANCE_CREDIT_KINDS = ("welcome", "review_text", "review_photo")
+APP_BALANCE_CREDIT_KINDS = ("welcome", "review_text", "review_photo", "checkout_promotion_bonus")
 
 REWARD_MODE_CASHBACK = "cashback"
 REWARD_MODE_PROMO = "promo"
@@ -194,6 +194,21 @@ async def _sync_balance_credit(db: AsyncSession, *, credit: LoyaltyBonusCredit, 
     try:
         if user is None:
             raise RuntimeError("User not found")
+        if credit.source_kind == "checkout_promotion_bonus":
+            from src.app.services.checkout_promotion_rewards import ready, returned
+            from src.database.models import CheckoutPromotionUse
+            order = await db.get(Order, credit.order_id, with_for_update=True) if credit.order_id else None
+            if order is None or returned(order):
+                credit.status = "reversed"
+                await db.commit()
+                return False
+            original_buyer = await db.scalar(select(CheckoutPromotionUse.buyer_key).where(
+                CheckoutPromotionUse.order_id == order.id,
+                func.concat("promotion:", CheckoutPromotionUse.promotion_id, ":order:", order.id) == credit.idempotency_key,
+            ))
+            if not ready(order) or not user.moysklad_counterparty_id or original_buyer != f"ms:{user.moysklad_counterparty_id}":
+                await db.rollback()
+                return False
         if not client.is_configured():
             raise RuntimeError("MoySklad is not configured")
         if user.moysklad_counterparty_id is None:
@@ -226,7 +241,9 @@ async def _sync_balance_credit(db: AsyncSession, *, credit: LoyaltyBonusCredit, 
         if credit.status in {"applied", "already_granted"}:
             await db.commit()
             return True
-        label = "Приветственное начисление за регистрацию в приложении" if credit.source_kind == "welcome" else "Начисление за отзыв в приложении"
+        label = {"welcome": "Приветственное начисление за регистрацию в приложении",
+                 "checkout_promotion_bonus": f"Бонусы за акцию приложения по заказу {credit.order_id}"}.get(
+                     credit.source_kind, "Начисление за отзыв в приложении")
         payment = await create_bonus_balance_payment(
             client, counterparty_id=user.moysklad_counterparty_id, amount=Decimal(credit.points),
             external_code=_external_code(credit.idempotency_key),

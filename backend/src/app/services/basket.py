@@ -149,12 +149,40 @@ async def _get_product_for_pricing(db: AsyncSession, product_id: int) -> Product
 
 async def _get_serialized_basket(request: Request, db: AsyncSession, user: User) -> BasketRead:
     basket = await _ensure_basket(db, user.id)
-    return serialize_basket(
+    return await _serialize_checkout_basket(
         request,
+        db,
         basket,
         user=user,
         stock_policy=await get_stock_visibility_policy(db),
     )
+
+
+async def _serialize_checkout_basket(request, db, basket, *, user, stock_policy):
+    from src.app.services.checkout_promotions import calculate_promotions, mobile_promotions
+
+    view = serialize_basket(request, basket, user=user, stock_policy=stock_policy)
+    plan = await calculate_promotions(db, basket.items, user=user, address=basket.delivery_address,
+                                     currency=basket.currency, enabled=mobile_promotions(request.headers))
+    if not plan.applied:
+        return view
+    view.delivery_total = plan.delivery(view.delivery_total)
+    view.grand_total = view.total_amount + view.delivery_total
+    for entry, gift in zip((e for e in plan.applied if e.gift), plan.gift_snapshots(), strict=True):
+        variant = entry.gift.variant
+        product = variant.product
+        view.items.append(BasketItemRead(id=-entry.id, variant_id=variant.id, quantity=gift.quantity,
+            unit_price=0, original_unit_price=variant.price, discount_percent=100, line_total=0,
+            available_quantity=gift.quantity, is_available=True,
+            product=BasketProductSummaryRead(id=product.id, sku=product.sku, name=gift.product_name,
+                in_stock=True, image_url=_product_image_url(request, product)),
+            variant=BasketVariantSummaryRead(id=variant.id, sku=variant.sku, name=variant.name,
+                stock=gift.quantity, price=0, original_price=variant.price, discount_percent=100,
+                image_url=_variant_image_url(request, variant, product=product)),
+            created_at=basket.created_at, updated_at=basket.updated_at))
+        view.items_count += 1
+        view.total_quantity += gift.quantity
+    return view
 
 
 async def get_basket_checkout_options_for_user(db: AsyncSession, *, user: User, limit: int = 20) -> OrderDraftCheckoutOptionsRead:
@@ -186,6 +214,8 @@ async def _get_or_create_delivery_address(db: AsyncSession, *, data: DeliveryAdd
 
 
 async def update_basket_checkout_for_user(request: Request, db: AsyncSession, *, user: User, payload) -> BasketRead:
+    from src.app.services.checkout_promotions import calculate_promotions, mobile_promotions
+
     basket = await _ensure_basket(db, user.id)
 
     if payload.delivery_address_id is not None and payload.new_delivery_address is not None: raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose an existing address or create a new one")
@@ -209,17 +239,7 @@ async def update_basket_checkout_for_user(request: Request, db: AsyncSession, *,
         ))
         update_data["delivery_address_id"] = address.id
         address_for_quote = address
-        if str(address.provider).upper() == "CDEK":
-            authoritative_quote = await calculate_authoritative_cdek_quote(
-                db,
-                address=address,
-                items=basket.items,
-            )
-            update_data["delivery_total"] = Decimal(str(authoritative_quote["delivery_sum"]))
-            update_data["currency"] = str(authoritative_quote["currency"])
-            update_data["delivery_period_min"] = int(authoritative_quote["period_min"])
-            update_data["delivery_period_max"] = int(authoritative_quote["period_max"])
-        elif payload.new_delivery_address.delivery_calculation is not None:
+        if str(address.provider).upper() != "CDEK" and payload.new_delivery_address.delivery_calculation is not None:
             update_data["delivery_total"] = payload.new_delivery_address.delivery_calculation.delivery_sum
             update_data["currency"] = payload.new_delivery_address.delivery_calculation.currency
             update_data["delivery_period_min"] = payload.new_delivery_address.delivery_calculation.period_min
@@ -227,13 +247,14 @@ async def update_basket_checkout_for_user(request: Request, db: AsyncSession, *,
 
     if (
         address_for_quote is not None
-        and payload.new_delivery_address is None
         and str(address_for_quote.provider).upper() == "CDEK"
     ):
+        plan = await calculate_promotions(db, basket.items, address=address_for_quote, user=user,
+            currency=basket.currency, enabled=mobile_promotions(request.headers))
         authoritative_quote = await calculate_authoritative_cdek_quote(
             db,
             address=address_for_quote,
-            items=basket.items,
+            items=plan.shipping_items(basket.items),
         )
         update_data["delivery_total"] = Decimal(str(authoritative_quote["delivery_sum"]))
         update_data["currency"] = str(authoritative_quote["currency"])
@@ -243,8 +264,9 @@ async def update_basket_checkout_for_user(request: Request, db: AsyncSession, *,
     await update_basket(db, basket, BasketUpdate(**update_data))
     updated_basket = await get_basket_by_id(db, basket.id)
     if updated_basket is None: raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load basket")
-    return serialize_basket(
+    return await _serialize_checkout_basket(
         request,
+        db,
         updated_basket,
         user=user,
         stock_policy=await get_stock_visibility_policy(db),
@@ -355,8 +377,9 @@ async def restore_order_draft_to_basket(request: Request, db: AsyncSession, *, u
     await db.commit()
     restored_basket = await get_basket_by_id(db, basket.id)
     if restored_basket is None: raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load restored basket")
-    return serialize_basket(
+    return await _serialize_checkout_basket(
         request,
+        db,
         restored_basket,
         user=user,
         stock_policy=stock_policy,
