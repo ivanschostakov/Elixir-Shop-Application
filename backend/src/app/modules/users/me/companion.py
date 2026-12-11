@@ -17,6 +17,7 @@ from src.app.services.ai.companion.course_intake import (
 )
 from src.app.services.ai.companion.course_ranking import rank_course_products
 from src.app.services.ai.companion.course_preview import course_digest, course_plan_digest, read_course_preview, sign_course_preview
+from src.app.services.ai.companion.course_trace import log_course_draft, trace_course_draft, trace_enabled
 from src.app.services.ai.companion.schemas import (
     Action, CourseAutoDraftContent, CourseAutoDraftPresentation, CourseCategorySelection, CourseDraft, CourseDraftChoice, CourseDraftContent,
     CourseDraftPresentation, CourseDraftRequest, CourseGoalSummary, CourseProductRead, CourseProgram, CourseRankedSelection,
@@ -322,6 +323,24 @@ async def course_review(payload: CourseReviewRequest, request: Request, user: Us
 
 @companion_router.post("/course-draft", response_model=CourseDraft)
 async def course_draft(payload: CourseDraftRequest, request: Request, user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
+    if not trace_enabled(user.id):
+        return await build_course_draft(payload, request, user, db)
+
+    with trace_course_draft(user.id):
+        log_course_draft("http", "request", await request.json())
+        try:
+            draft = await build_course_draft(payload, request, user, db)
+        except HTTPException as error:
+            log_course_draft("http", "response", {"detail": error.detail}, status=error.status_code)
+            raise
+        except Exception as error:
+            log_course_draft("http", "response", {"error": type(error).__name__}, status=500)
+            raise
+        log_course_draft("http", "response", draft.model_dump(mode="json", by_alias=True), status=200)
+        return draft
+
+
+async def build_course_draft(payload: CourseDraftRequest, request: Request, user: User, db: AsyncSession) -> CourseDraft:
     from openai import APIError
     from src.app.services.rate_limit import enforce_rate_limit
     from src.integrations.ai import get_professor_client

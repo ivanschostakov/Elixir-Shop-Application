@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from src.app.modules.users.me import companion
 from src.app.modules.users.me.companion import course_draft, course_review, service
 from src.app.services import rate_limit
-from src.app.services.ai.companion import course_catalog
+from src.app.services.ai.companion import course_catalog, course_trace
 from src.app.services.ai.companion.course_intake import (
     REVIEWED_PROTOCOL_KIND, CourseIntakeProviderUnavailable, CourseIntakeUnavailable,
     LocalIntakes, ProtocolStage, WebIntakes, propose_course_intakes,
@@ -180,6 +180,57 @@ def test_web_intake_cites_only_sources_returned_by_the_search_tool():
     assert sent["tool_choice"] == "required"
     assert sent["tools"][0]["type"] == "web_search"
     assert "dailymed.nlm.nih.gov" in sent["tools"][0]["filters"]["allowed_domains"]
+
+
+def test_course_draft_trace_captures_http_bodies_only_for_the_configured_account(monkeypatch, caplog):
+    monkeypatch.setattr(course_trace.config, "AI_COURSE_DRAFT_TRACE_USER_ID", 17)
+    monkeypatch.setattr(course_trace.config, "AI_COURSE_DRAFT_TRACE_UNTIL", 200)
+    monkeypatch.setattr(course_trace, "time", lambda: 100)
+    payload = CourseDraftRequest(questionnaire=questionnaire(), selection_token="signed-selection", product_ids=[42])
+    request = SimpleNamespace(json=AsyncMock(return_value=payload.model_dump(mode="json")))
+    monkeypatch.setattr(companion, "build_course_draft", AsyncMock(side_effect=HTTPException(422, "Данных недостаточно")))
+
+    async def run():
+        for user_id in (17, 18):
+            with pytest.raises(HTTPException, match="Данных недостаточно"):
+                await course_draft(payload, request, SimpleNamespace(id=user_id), SimpleNamespace())
+        with pytest.raises(HTTPException, match="Данных недостаточно"):
+            monkeypatch.setattr(course_trace, "time", lambda: 200)
+            await course_draft(payload, request, SimpleNamespace(id=17), SimpleNamespace())
+
+    with caplog.at_level("INFO", logger="openai.course_draft.trace"):
+        asyncio.run(run())
+    request.json.assert_awaited_once()
+    sent, received = (record.getMessage() for record in caplog.records)
+    assert '"selection_token": "[redacted]"' in sent
+    assert "signed-selection" not in caplog.text
+    assert '\n    "product_ids": [\n        42' in sent
+    assert 'status=422 | body=\n{\n    "detail": "Данных недостаточно"\n}' in received
+    assert sent.split(" | ")[1] == received.split(" | ")[1]
+
+
+def test_course_draft_trace_records_raw_provider_bodies_with_matching_call_ids(caplog):
+    request = {"input": '{"products": [{"id": 42}]}', "model": "fixture"}
+    provider_body = {"output": [{"type": "message", "content": [{"text": '{"items": []}'}]}]}
+    ordinary_call = AsyncMock()
+    traced_call = AsyncMock(return_value=SimpleNamespace(
+        status_code=200, text=json.dumps(provider_body), parse=lambda: provider_body,
+    ))
+    resource = SimpleNamespace(create=ordinary_call, with_raw_response=SimpleNamespace(create=traced_call))
+
+    async def run():
+        with course_trace.trace_course_draft(17):
+            assert await course_trace.trace_openai_call("intake_web", resource, "create", **request) == provider_body
+        await course_trace.trace_openai_call("intake_web", resource, "create", **request)
+
+    with caplog.at_level("INFO", logger="openai.course_draft.trace"):
+        asyncio.run(run())
+    traced_call.assert_awaited_once_with(**request)
+    ordinary_call.assert_awaited_once_with(**request)
+    sent, received = (record.getMessage() for record in caplog.records)
+    assert sent.split(" | ")[1:4] == received.split(" | ")[1:4]
+    assert json.loads(sent.split(" | body=\n")[1])["input"] == {"products": [{"id": 42}]}
+    assert json.loads(received.split(" | body=\n")[1])["output"][0]["content"][0]["text"] == {"items": []}
 
 
 @pytest.mark.parametrize("note", ["", "   "])

@@ -9,6 +9,7 @@ from typing import Annotated
 from openai import APIError
 from pydantic import Field, ValidationError, WithJsonSchema
 
+from .course_trace import log_course_draft, trace_openai_call
 from .domain import UNITS, schedule_events
 from .schemas import (
     MAX_COURSE_PRODUCTS, AdministrationRoute, CourseIntakeProposal, CourseIntakeReference,
@@ -104,8 +105,9 @@ async def search_product(client, card):
     positions = [match.start() for match in INGREDIENT_CONTEXT.finditer(description)]
     passages = [description[position:position + 150] for position in dict.fromkeys(positions[:2] + positions[-2:])]
     try:
-        result = await client.with_options(max_retries=0, timeout=8).vector_stores.search(
-            PREMIUM_VECTOR_STORE_ID, query=" ".join([card["name"], *passages]), max_num_results=5,
+        result = await trace_openai_call(
+            "intake_documents", client.with_options(max_retries=0, timeout=8).vector_stores, "search",
+            vector_store_id=PREMIUM_VECTOR_STORE_ID, query=" ".join([card["name"], *passages]), max_num_results=5,
         )
     except (APIError, TimeoutError) as error:
         log_lookup_error("source lookup", [card["id"]], error)
@@ -256,6 +258,11 @@ async def propose_course_intakes(client, selected_cards, start, timezone, langua
             intakes[key] = result
         if failed:
             lookup_failures.add(key)
+    log_course_draft("intake_validation", "result", {
+        "selected_product_ids": [card["id"] for card in selected_cards],
+        "drafted_product_ids": list(intakes),
+        "unavailable_lookup_product_ids": sorted(lookup_failures.difference(intakes)),
+    })
     if lookup_failures.difference(intakes):
         raise CourseIntakeProviderUnavailable("Поиск данных для расписания временно недоступен. Попробуйте ещё раз.")
     if missing := [card["name"] for card in selected_cards if card["id"] not in intakes]:

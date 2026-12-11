@@ -14,3 +14,7 @@ TELEGRAM_AI_BRIDGE_SECRET = _env("TELEGRAM_AI_BRIDGE_SECRET", "")
 # Opt-in capture of complete course-review API bodies for one test account.
 AI_COURSE_REVIEW_TRACE_USER_ID = _int_env("AI_COURSE_REVIEW_TRACE_USER_ID", 0)
 AI_COURSE_REVIEW_TRACE_UNTIL = _int_env("AI_COURSE_REVIEW_TRACE_UNTIL", 0)
+
+# Opt-in capture of course-draft bodies for one account until a UTC Unix timestamp.
+AI_COURSE_DRAFT_TRACE_USER_ID = _int_env("AI_COURSE_DRAFT_TRACE_USER_ID", 0)
+AI_COURSE_DRAFT_TRACE_UNTIL = _int_env("AI_COURSE_DRAFT_TRACE_UNTIL", 0)

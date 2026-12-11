@@ -16,6 +16,7 @@ from openai.types.responses.tool import CodeInterpreter, CodeInterpreterContaine
 
 from config import AI_CONVERSATION_HARD_INPUT_TOKENS, AI_CONVERSATION_SOFT_INPUT_TOKENS, OPENAI_API_KEY, OPENAI_PROXY_URL
 from src.app.services.ai.chat_tools import tool_output_json
+from src.app.services.ai.companion.course_trace import trace_openai_call
 
 from .enums import BotModel
 
@@ -573,7 +574,8 @@ class ProfessorClient(AsyncClient):
         ) if auto_select else (
             "Include every selected product exactly once by ID. Never add an unselected item. "
         )
-        response = await self.with_options(max_retries=0, timeout=18).responses.create(
+        response = await trace_openai_call(
+            "course_draft_model", self.with_options(max_retries=0, timeout=18).responses, "create",
             model=self._resolve_model_name(BotModel.FREE),
             instructions=(
                 "Design a seven-day self-tracking course using the goal and questionnaire. " + product_selection +
@@ -601,7 +603,9 @@ class ProfessorClient(AsyncClient):
             "tools": [{"type": "web_search", "filters": {"allowed_domains": list(COURSE_INTAKE_WEB_DOMAINS)}}],
             "tool_choice": "required", "include": ["web_search_call.action.sources"], "max_tool_calls": 3,
         } if web else {"tools": []}
-        response = await self.with_options(max_retries=0, timeout=32 if web else 22).responses.create(
+        response = await trace_openai_call(
+            "intake_web" if web else "intake_local",
+            self.with_options(max_retries=0, timeout=32 if web else 22).responses, "create",
             model=self._resolve_model_name(BotModel.FREE),
             instructions=(
                 "Propose intake schedules for a clinician to review. Evaluate each supplied product independently. " + source_instructions +
