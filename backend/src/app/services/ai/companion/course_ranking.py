@@ -19,12 +19,27 @@ def supported_course_rationale(assessment, source: str, evidence: str) -> bool:
 async def rank_course_products(client, selection: CourseRankedSelection, data: dict, *, trace: dict) -> tuple[dict, dict[int, CourseExternalEvidence]]:
     allowed = set(selection.catalog_plan.product_ids)
     candidates = {row["id"]: row for row in data["catalog"] if row["id"] in allowed}
-    ranked = {
-        item.product_id: item for item in selection.rationales
-        if item.product_id in candidates and supported_course_rationale(
-            item, "catalog", candidates[item.product_id]["description"],
-        )
-    }
+    def from_catalog(result: CourseRankedSelection) -> dict:
+        return {
+            item.product_id: item for item in result.rationales
+            if item.product_id in candidates and supported_course_rationale(
+                item, "catalog", candidates[item.product_id]["description"],
+            )
+        }
+
+    ranked = from_catalog(selection)
+    attempted = any(item.score > 0 and item.excerpt for item in selection.rationales)
+    if not ranked and attempted and candidates:
+        # A model can paraphrase every quote. Retry the shortlist once against
+        # the catalog before treating it as missing evidence.
+        try:
+            corrected = CourseRankedSelection.model_validate(await client.review_course_questionnaire(
+                {**data, "catalog": list(candidates.values()), "require_verbatim_evidence": True},
+                CourseRankedSelection.model_json_schema(), **trace,
+            ))
+            ranked = from_catalog(corrected)
+        except (APIError, TimeoutError, ValidationError, ValueError):
+            logger.warning("Course catalog evidence retry unavailable")
     missing = [row for product_id, row in candidates.items() if product_id not in ranked]
     if not missing:
         return ranked, {}

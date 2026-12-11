@@ -258,3 +258,28 @@ def test_ranked_course_prefers_catalog_and_sorts_with_grounded_scores(monkeypatc
         assert model.review_course_questionnaire.call_args.args[0]["supplemental_sources"][0]["source"] == "vector"
 
     asyncio.run(run())
+
+
+def test_course_ranking_retries_a_paraphrased_catalog_quote_before_external_search():
+    from src.app.services.ai.companion.course_ranking import rank_course_products
+    from src.app.services.ai.companion.schemas import CourseRankedSelection
+
+    first = {
+        "focus": "goal", "catalog_plan": {"topics": ["habits"], "products": [{"product_id": 23, "topic": "habits"}]},
+        "rationales": [{"product_id": 23, "excerpt": "Useful for following your habits.", "headline": "Habit log",
+                        "description": "For keeping a routine.", "score": 90, "source": "catalog"}],
+    }
+    corrected_text = "Includes a reusable daily log for habits."
+    corrected = {**first, "rationales": [{**first["rationales"][0], "excerpt": corrected_text}]}
+    model = SimpleNamespace(review_course_questionnaire=AsyncMock(return_value=corrected),
+                            lookup_course_product_evidence=AsyncMock())
+
+    async def run():
+        ranked, sources = await rank_course_products(model, CourseRankedSelection.model_validate(first),
+                                                     {"catalog": [{"id": 23, "description": corrected_text}]}, trace={})
+        assert ranked[23].score == 90
+        assert not sources
+        assert model.review_course_questionnaire.call_args.args[0]["require_verbatim_evidence"] is True
+        model.lookup_course_product_evidence.assert_not_awaited()
+
+    asyncio.run(run())
