@@ -6,7 +6,7 @@ import { formatProductPrice } from "@/components/content/product-content"
 import { mentorText as mt } from "@/i18n/mentor-translations"
 import { draftMentorCourse, getCompanionEvents, getCompanionHealthNotes, getCourseCatalog, reviewCourseQuestionnaire } from "@/services/api/companion"
 import type {
-    CompanionAction, CompanionEvent, CourseCatalogProduct, CourseDraft, CourseHealthNotes,
+    CompanionAction, CompanionEvent, CourseCatalogProduct, CourseDraft, CourseDraftChoice, CourseHealthNotes,
     CourseProfileDetails, CourseProgram, CourseQuestionnaire, CourseReview,
 } from "@/services/api/companion"
 import { addFavouriteProduct, getFavouriteProductStatus, removeFavouriteProduct } from "@/services/api/favourites"
@@ -228,11 +228,18 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, re
         const result = await draftMentorCourse({
             include_presentation: true, questionnaire: survey.questionnaire, selection_token: survey.result.selection_token,
             product_ids: autoSelect ? [] : survey.result.products.filter(item => checked.includes(item.id)).map(item => item.id),
-            ...(autoSelect ? { auto_select: true } : {}),
+            ...(autoSelect ? {
+                auto_select: true,
+                candidate_context: survey.result.products.flatMap(item => {
+                    const rationale = item.rationale?.trim()
+                    return rationale ? [{ product_id: item.id, rationale }] : []
+                }),
+            } : {}),
             ...(previous ? { feedback: draftFeedback.trim(), previous } : {}),
         })
         if (!mounted.current) return
-        setDraftCourse(result); setDraftFeedback(""); setFeedbackDialog(null); Keyboard.dismiss()
+        setDraftCourse(revise ? { ...result, choice_explanations: draftCourse?.choice_explanations } : result)
+        setDraftFeedback(""); setFeedbackDialog(null); Keyboard.dismiss()
         if (autoSelect) setChecked(result.catalog_plan.products.map(item => item.product_id))
         if (!revise) go("draft")
     })
@@ -306,8 +313,9 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, re
     const overview = (full = false) => program && <CourseOverview program={program} plan={plan?.data}
         products={selectedProducts ?? []} variantProducts={currentSelection?.variantProducts ?? {}} onProduct={openProduct}
         onDescription={() => go("overview")} full={full} />
-    const productCards = (items: CourseCatalogProduct[], canSelect = false) => items.map(item => {
+    const productCards = (items: CourseCatalogProduct[], canSelect = false, explanations: CourseDraftChoice[] = []) => items.map(item => {
         const selected = checked.includes(item.id)
+        const explanation = explanations.find(choice => choice.product_id === item.id)?.explanation
         const price = formatProductPrice(item.price_from)
         const score = item.usefulness_score
         const sourceUrl = item.source_url
@@ -324,7 +332,7 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, re
                 </View>}
             </View>
             {!!item.rationale_headline && <CourseText type="heading">{item.rationale_headline}</CourseText>}
-            <CourseText type="muted">{item.rationale || mt("Связь с вашей целью пока не подтверждена.")}</CourseText>
+            <CourseText type="muted">{explanation || item.rationale || mt("Связь с вашей целью пока не подтверждена.")}</CourseText>
             {!!sourceUrl && <Pressable accessibilityRole="link" onPress={() => {
                 void Linking.openURL(sourceUrl).catch(error => setFailure(getErrorMessage(error)))
             }}><CourseText type="accent">{mt("Источник")}</CourseText></Pressable>}
@@ -409,7 +417,7 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, re
                 {draftProgram.presentation && <CourseOverview program={draftProgram} products={confirmedProducts} variantProducts={{}} full onProduct={openProduct} />}
                 {!!confirmedProducts.length && <>
                     <CourseText type="heading">{mt("Товары для курса")}</CourseText>
-                    {productCards(confirmedProducts)}
+                    {productCards(confirmedProducts, false, draftCourse.choice_explanations)}
                 </>}
                 {button("Изменить курс", () => { setFailure(""); setFeedbackDialog("draft") }, "link")}
             </>

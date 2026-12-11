@@ -16,7 +16,8 @@ export type CourseCatalogProduct = { id: number; name: string; image_url: string
 type CourseSelection = { focus: Exclude<CourseReviewFocus, "doctor">; catalog_plan: CourseCatalogPlan }
 export type CourseReview = CourseSelection & { products: CourseCatalogProduct[]; selection_token: string; suggested_product_id?: number | null }
 type CourseDraftContent = CourseSelection & { tracking_plan: CourseTrackingPlan; presentation?: CoursePresentation | null }
-export type CourseDraft = CourseDraftContent & { preview_token: string }
+export type CourseDraftChoice = { product_id: number; explanation: string }
+export type CourseDraft = CourseDraftContent & { preview_token: string; choice_explanations?: CourseDraftChoice[] }
 export type Nutrition = { kcal: Numeric; protein: Numeric; fat: Numeric; carbs: Numeric }
 export type ProfileData = {
     goal?: "weight_loss" | "weight_gain" | "custom" | "maintain" | "course"; custom_goal?: string; workout_plan?: WorkoutPlan | null; age?: number | null; sex?: "male" | "female" | null
@@ -143,9 +144,21 @@ export type CourseQuestionnaire = {
 }
 export const reviewCourseQuestionnaire = (payload: CourseQuestionnaire & { feedback?: string; previous_product_ids?: number[]; include_rationale?: boolean; include_ranking?: boolean }) =>
     apiPost<CourseReview, typeof payload>(`${endpoint}/course-review`, payload, proof)
-export const draftMentorCourse = (payload: {
-    questionnaire: CourseQuestionnaire; selection_token: string; product_ids: number[]; feedback?: string; previous?: CourseDraftContent; include_presentation?: boolean; auto_select?: boolean;
-}) => apiPost<CourseDraft, typeof payload>(`${endpoint}/course-draft`, payload, proof)
+export const draftMentorCourse = async (payload: {
+    questionnaire: CourseQuestionnaire; selection_token: string; product_ids: number[]; feedback?: string;
+    previous?: CourseDraftContent; include_presentation?: boolean; auto_select?: boolean;
+    candidate_context?: { product_id: number; rationale: string }[];
+}) => {
+    try {
+        return await apiPost<CourseDraft, typeof payload>(`${endpoint}/course-draft`, payload, proof)
+    } catch (error) {
+        if (error instanceof ApiError && error.status === 422) {
+            const detail = (error.body as { detail?: unknown } | null)?.detail
+            if (typeof detail === "string" && detail.trim()) throw new Error(detail)
+        }
+        throw error
+    }
+}
 export const summarizeCourseGoal = (goal: string, language: "ru" | "en" | "kz") =>
     apiPost<{ title: string }, { goal: string; language: typeof language }>(`${endpoint}/course-goal`, { goal, language }, proof)
 export const getCourseCatalog = (forProgram = false) => apiGet<{ products: CourseCatalogProduct[]; variant_products?: Record<string, number> }>(

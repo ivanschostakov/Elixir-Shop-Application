@@ -116,7 +116,8 @@ def test_course_draft_and_revision_use_only_confirmed_products(monkeypatch, incl
             assert draft.presentation is None
             assert "recorded_purposes" not in model.draft_mentor_course.call_args.args[0]
         revised = await course_draft(CourseDraftRequest(
-            **arguments, product_ids=[24], feedback="Change the weekly review", previous=draft.model_dump(exclude={"preview_token"}),
+            **arguments, product_ids=[24], feedback="Change the weekly review",
+            previous=draft.model_dump(exclude={"preview_token", "choice_explanations"}),
         ), request, user, db)
         assert revised.preview_token
         sent = model.draft_mentor_course.call_args.args[0]
@@ -285,7 +286,7 @@ def test_course_ranking_retries_a_paraphrased_catalog_quote_before_external_sear
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(("returned", "error"), [([23, 24], None), ([25], 503), ([], 422)])
+@pytest.mark.parametrize(("returned", "error"), [([23, 24], None), ([25], 422), ([], 422), ([23, 24, 25, 26], 422)])
 def test_auto_draft_uses_only_scored_products_from_signed_selection(monkeypatch, returned, error):
     from src.app.services.ai.companion.course_preview import course_digest, read_course_preview, sign_course_preview
 
@@ -297,16 +298,21 @@ def test_auto_draft_uses_only_scored_products_from_signed_selection(monkeypatch,
     products = [SimpleNamespace(id=id_, name=f"Product {id_}", description="<p>Track habits.</p>") for id_ in (23, 24)]
     available = AsyncMock(return_value=products)
     monkeypatch.setattr(companion, "available_course_products", available)
+    verified = "Релевантно цели благодаря ежедневному учёту привычки."
+    explanation = "Подходит для ежедневного отслеживания привычки в дневнике."
     model = SimpleNamespace(draft_mentor_course=AsyncMock(return_value={
         "focus": "goal", "catalog_plan": {"topics": ["habits"], "products": [
             {"product_id": item, "topic": "habits"} for item in returned
         ]},
         "tracking_plan": {"first_checkin": "record_baseline", "weekly_review": "review_routine"},
+        "choice_explanations": [{"product_id": item, "explanation": explanation,
+                                 "evidence": verified if item == 23 else "Track habits."} for item in returned],
     }))
     monkeypatch.setattr(ai, "get_professor_client", lambda: model)
     token = sign_course_preview("selection", 1, 9, questionnaire=course_digest(sanitized), products=[23, 24, 25],
-                                automatic_scores={"23": 86, "24": 72})
-    payload = CourseDraftRequest(questionnaire=survey, selection_token=token, product_ids=[], auto_select=True)
+                                automatic_scores={"23": 86, "24": 72}, automatic_rationales={"23": course_digest(verified)})
+    payload = CourseDraftRequest(questionnaire=survey, selection_token=token, product_ids=[], auto_select=True,
+        candidate_context=[{"product_id": 23, "rationale": verified}, {"product_id": 24, "rationale": "Подменённое объяснение"}])
 
     async def run():
         request, user, db = SimpleNamespace(), SimpleNamespace(id=1), SimpleNamespace(commit=AsyncMock())
@@ -317,6 +323,8 @@ def test_auto_draft_uses_only_scored_products_from_signed_selection(monkeypatch,
         else:
             result = await course_draft(payload, request, user, db)
             assert result.catalog_plan.product_ids == returned
+            assert [choice.product_id for choice in result.choice_explanations] == returned
+            assert all(choice.explanation == explanation for choice in result.choice_explanations)
             claims = read_course_preview(result.preview_token, "course", 1, 9)
             assert claims["version"] == 2 and claims["plan"]
         assert available.call_args.kwargs["ids"] == [23, 24]
@@ -324,5 +332,6 @@ def test_auto_draft_uses_only_scored_products_from_signed_selection(monkeypatch,
         assert "selected_products" not in sent
         assert [item["goal_relevance"] for item in sent["candidate_products"]] == [86, 72]
         assert sent["candidate_products"][0]["description"] == "Track habits."
+        assert [item["ranked_rationale"] for item in sent["candidate_products"]] == [verified, None]
 
     asyncio.run(run())

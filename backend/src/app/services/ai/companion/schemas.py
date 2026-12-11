@@ -646,6 +646,33 @@ class CourseDraftPresentation(CourseDraftContent):
     presentation: CoursePresentation
 
 
+class CourseAutoCatalogPlan(CourseCatalogPlan):
+    products: list[CourseCatalogItem] = Field(min_length=1, max_length=3)
+
+
+class CourseDraftChoice(StrictModel):
+    product_id: int = Field(gt=0)
+    explanation: Annotated[str, StringConstraints(strip_whitespace=True, min_length=12, max_length=280)]
+
+
+class CourseAutoDraftChoice(CourseDraftChoice):
+    evidence: Annotated[str, StringConstraints(strip_whitespace=True, min_length=12, max_length=240)]
+
+
+class CourseAutoDraftContent(CourseDraftContent):
+    catalog_plan: CourseAutoCatalogPlan
+    choice_explanations: list[CourseAutoDraftChoice] = Field(min_length=1, max_length=3)
+
+
+class CourseAutoDraftPresentation(CourseAutoDraftContent):
+    presentation: CoursePresentation
+
+
+class CourseDraftCandidateContext(StrictModel):
+    product_id: int = Field(gt=0)
+    rationale: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=340)]
+
+
 class CourseIntakeHelp(StrictModel):
     reply: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
 
@@ -662,6 +689,7 @@ class CourseDraftRequest(StrictModel):
     previous: CourseDraftRevision | None = None
     include_presentation: bool = False
     auto_select: bool = False
+    candidate_context: list[CourseDraftCandidateContext] = Field(default_factory=list, max_length=MAX_COURSE_PRODUCTS)
 
     @field_validator("product_ids")
     @classmethod
@@ -679,6 +707,7 @@ class CourseDraftRequest(StrictModel):
 
 class CourseDraft(CourseDraftRevision):
     preview_token: str
+    choice_explanations: list[CourseDraftChoice] = Field(default_factory=list, max_length=3)
 
 
 class Action(StrictModel):

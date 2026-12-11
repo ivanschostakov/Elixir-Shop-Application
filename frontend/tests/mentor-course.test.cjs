@@ -104,6 +104,10 @@ function courseFlow(initialState = {}) {
                 drafts.push(input)
                 const productIds = input.auto_select ? [25, 26] : input.product_ids
                 return { focus: "wellbeing", catalog_plan: catalogPlan(productIds), preview_token: `preview-${drafts.length}`,
+                    ...(input.auto_select ? { choice_explanations: [
+                        { product_id: 25, explanation: "Дневник фиксирует регулярность привычки." },
+                        { product_id: 26, explanation: "Бутылка помогает отмерять выпитую воду." },
+                    ] } : {}),
                     tracking_plan: { first_checkin: "record_baseline", weekly_review: input.feedback ? "review_routine" : "compare_checkins" },
                     presentation: { description: "Course overview", purposes: productIds.map(product_id => ({ product_id, purpose: null })) } }
             },
@@ -366,6 +370,9 @@ test("choose for me opens the AI draft with multiple selected products and saves
     assert.equal(flow.drafts[0].auto_select, true)
     assert.deepEqual(flow.drafts[0].product_ids, [])
     assert.deepEqual(flow.find("CourseOverview").products.map(item => item.id), [25, 26])
+    assert.deepEqual(flow.drafts[0].candidate_context, [{ product_id: 25, rationale: "Подходит для ежедневных записей о привычках." }])
+    assert.ok(flow.find("CourseText", "Дневник фиксирует регулярность привычки."))
+    assert.ok(flow.find("CourseText", "Бутылка помогает отмерять выпитую воду."))
     assert.deepEqual(flow.writes, [])
 
     flow.press("Изменить курс")
@@ -374,6 +381,7 @@ test("choose for me opens the AI draft with multiple selected products and saves
     await flow.flush()
     assert.deepEqual(flow.drafts[1].product_ids, [25, 26])
     assert.equal(flow.drafts[1].auto_select, undefined)
+    assert.ok(flow.find("CourseText", "Дневник фиксирует регулярность привычки."))
     assert.deepEqual(flow.writes, [])
     flow.press("Подтвердить курс")
     await flow.flush()
