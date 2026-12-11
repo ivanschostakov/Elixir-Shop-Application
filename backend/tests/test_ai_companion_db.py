@@ -676,6 +676,7 @@ def test_course_confirmation_uses_the_available_products_in_the_approved_draft(m
                 ]}, "tracking_plan": {"first_checkin": "set_week_goal", "weekly_review": "review_routine"},
             })
             monkeypatch.setattr(ai, "get_professor_client", lambda: SimpleNamespace(
+                select_course_categories=AsyncMock(return_value={"category_ids": [0]}),
                 review_course_questionnaire=review_model, draft_mentor_course=draft_model,
             ))
             monkeypatch.setattr(rate_limit, "enforce_rate_limit", AsyncMock())

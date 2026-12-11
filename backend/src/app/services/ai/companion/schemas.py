@@ -590,6 +590,10 @@ class CourseSelection(StrictModel):
     catalog_plan: CourseCatalogPlan
 
 
+class CourseCategorySelection(StrictModel):
+    category_ids: list[Annotated[int, Field(ge=0)]] = Field(max_length=3)
+
+
 class CourseProductRationale(StrictModel):
     product_id: int = Field(gt=0)
     excerpt: str | None = Field(max_length=240)

@@ -9,8 +9,27 @@ from pydantic import ValidationError
 from src.app.modules.users.me import companion
 from src.app.modules.users.me.companion import course_draft, course_review, service
 from src.app.services import rate_limit
+from src.app.services.ai.companion import course_catalog
 from src.app.services.ai.companion.schemas import Action, CourseDraftRequest, CourseReviewRequest
+from src.app.services.stock_visibility import StockVisibilityPolicy
 from src.integrations import ai
+
+
+@pytest.fixture(autouse=True)
+def catalog_stock_policy(monkeypatch):
+    monkeypatch.setattr(course_catalog, "get_stock_visibility_policy", AsyncMock(return_value=StockVisibilityPolicy()))
+
+
+def catalog_product(product_id, name, description=None, *, categories=(), variants=(), usage=None, expiration=None):
+    return SimpleNamespace(
+        id=product_id, name=name, sku=f"CAT-{product_id}", image_url="", description=description,
+        usage=usage, expiration=expiration, certificates=[], variants=list(variants),
+        products_by_category=[SimpleNamespace(category=category) for category in categories],
+    )
+
+
+def catalog_variant(variant_id, price):
+    return SimpleNamespace(id=variant_id, name="Paperback", archived=False, price=price, stock=2, sku=None, image_url="")
 
 
 def questionnaire(**changes):
@@ -37,7 +56,8 @@ def test_course_requires_doctor_note_before_review_and_before_save(note):
 
 
 def test_course_review_needs_recorded_consent_and_sends_only_questionnaire(monkeypatch):
-    model = SimpleNamespace(review_course_questionnaire=AsyncMock(return_value={
+    select_categories = AsyncMock(return_value={"category_ids": [0]})
+    model = SimpleNamespace(select_course_categories=select_categories, review_course_questionnaire=AsyncMock(return_value={
         "focus": "wellbeing", "catalog_plan": {"topics": ["wellbeing"], "products": [{"product_id": 23, "topic": "wellbeing"}]},
     }))
     monkeypatch.setattr(ai, "get_professor_client", lambda: model)
@@ -48,7 +68,7 @@ def test_course_review_needs_recorded_consent_and_sends_only_questionnaire(monke
     )))
     monkeypatch.setattr(rate_limit, "enforce_rate_limit", AsyncMock())
     monkeypatch.setattr(companion, "available_course_products", AsyncMock(return_value=[
-        SimpleNamespace(id=23, name="Paper journal", image_url="", description=None),
+        catalog_product(23, "Paper journal"),
     ]))
 
     async def run():
@@ -56,12 +76,16 @@ def test_course_review_needs_recorded_consent_and_sends_only_questionnaire(monke
         with pytest.raises(HTTPException, match="Consent required"):
             await course_review(questionnaire(), SimpleNamespace(), SimpleNamespace(id=1), db)
         model.review_course_questionnaire.assert_not_awaited()
+        select_categories.assert_not_awaited()
         require.side_effect = None
         result = await course_review(questionnaire(), SimpleNamespace(), SimpleNamespace(id=1), db)
         sent = model.review_course_questionnaire.call_args.args[0]
         assert sent["medical"] == {"doctor_restrictions": "Discuss with doctor"}
         assert sent["answers"]["pregnancy"] == "skip"
-        assert sent["catalog"] == [{"id": 23, "name": "Paper journal", "description": ""}]
+        assert [card["id"] for card in sent["catalog"]] == [23]
+        routing_input = select_categories.call_args.args[0]
+        assert set(routing_input) == {"goal", "feedback", "categories", "previous_products"}
+        assert [category["id"] for category in routing_input["categories"]] == [0]
         assert "not part of questionnaire" not in str(sent)
         assert result.focus == "wellbeing"
         assert [product.id for product in result.products] == [23]
@@ -71,7 +95,7 @@ def test_course_review_needs_recorded_consent_and_sends_only_questionnaire(monke
 
 @pytest.mark.parametrize("include_presentation", [False, True])
 def test_course_draft_and_revision_use_only_confirmed_products(monkeypatch, include_presentation):
-    products = {item: SimpleNamespace(id=item, name=f"Product {item}", image_url="", description=None) for item in (23, 24)}
+    products = {item: catalog_product(item, f"Product {item}") for item in (23, 24)}
     tracking = {"first_checkin": "record_baseline", "weekly_review": "review_routine"}
     catalog = {"topics": ["wellbeing"], "products": [{"product_id": 24, "topic": "wellbeing"}]}
     draft_output = {"focus": "wellbeing", "catalog_plan": catalog, "tracking_plan": tracking}
@@ -79,6 +103,7 @@ def test_course_draft_and_revision_use_only_confirmed_products(monkeypatch, incl
         draft_output["presentation"] = {"description": "Track consistency", "purposes": [{"product_id": 24, "purpose": "Invented purpose"}]}
         monkeypatch.setattr(service, "current_plan", AsyncMock(return_value=None))
     model = SimpleNamespace(
+        select_course_categories=AsyncMock(return_value={"category_ids": [0]}),
         review_course_questionnaire=AsyncMock(return_value={
             "focus": "wellbeing", "catalog_plan": {**catalog, "products": [
                 *catalog["products"], {"product_id": 23, "topic": "wellbeing"},
@@ -91,7 +116,7 @@ def test_course_draft_and_revision_use_only_confirmed_products(monkeypatch, incl
     monkeypatch.setattr(service, "profile_for", AsyncMock(return_value=SimpleNamespace(id=9, version=1, enabled=True, data={"sex": "male"})))
     monkeypatch.setattr(rate_limit, "enforce_rate_limit", AsyncMock())
 
-    async def available(_db, *, ids=None):
+    async def available(_db, *, ids=None, include_details=False):
         return [products[item] for item in (products if ids is None else ids) if item in products]
 
     monkeypatch.setattr(companion, "available_course_products", available)
@@ -178,10 +203,10 @@ def test_course_review_trace_logs_full_bodies_only_for_debug_request(caplog):
 def test_course_rationale_only_displays_an_excerpt_from_the_same_product(monkeypatch):
     grounded = "Помогает вести ежедневные записи о привычках."
     products = [
-        SimpleNamespace(id=23, name="Paper journal", image_url="", description=f"<style>p {{ color: red; }}</style><p>{grounded}</p>"),
-        SimpleNamespace(id=24, name="Bottle", image_url="", description="<p>Бутылка для воды&nbsp;с крышкой.</p>"),
+        catalog_product(23, "Paper journal", f"<style>p {{ color: red; }}</style><p>{grounded}</p>"),
+        catalog_product(24, "Bottle", "<p>Бутылка для воды&nbsp;с крышкой.</p>"),
     ]
-    model = SimpleNamespace(review_course_questionnaire=AsyncMock(return_value={
+    model = SimpleNamespace(select_course_categories=AsyncMock(return_value={"category_ids": [0]}), review_course_questionnaire=AsyncMock(return_value={
         "focus": "goal",
         "catalog_plan": {"topics": ["habits"], "products": [
             {"product_id": 23, "topic": "habits"}, {"product_id": 24, "topic": "habits"},
@@ -206,10 +231,15 @@ def test_course_rationale_only_displays_an_excerpt_from_the_same_product(monkeyp
     asyncio.run(run())
 
 def test_ranked_course_prefers_catalog_and_sorts_with_grounded_scores(monkeypatch):
+    notes, habits, excluded = [SimpleNamespace(id=id_, name=name, description=None, archived=False,
+        is_visible_in_app=True, discount_percent=0) for id_, name in ((3, "Notes"), (4, "Habits"), (5, "Outdoors"))]
+    full_description = "<p>Product detail.</p>" * 1400 + "<p>Reusable notebook for daily habit notes.</p>"
     products = [
-        SimpleNamespace(id=23, name="Journal", image_url="", description="Reusable notebook for daily habit notes.", variants=[]),
-        SimpleNamespace(id=24, name="Bottle", image_url="", description="Insulated bottle.", variants=[]),
-        SimpleNamespace(id=25, name="Container", image_url="", description="", variants=[]),
+        catalog_product(23, "Journal", full_description, categories=[notes, habits], variants=[catalog_variant(123, 790)],
+                        usage="Public use information", expiration="Store indoors"),
+        catalog_product(24, "Bottle", "Insulated bottle.", categories=[habits], variants=[catalog_variant(124, 410)]),
+        catalog_product(25, "Container", categories=[habits], variants=[catalog_variant(125, 500)]),
+        catalog_product(26, "Trekking pole", categories=[excluded]),
     ]
     initial = {
         "focus": "goal", "catalog_plan": {"topics": ["habits"], "products": [
@@ -230,6 +260,7 @@ def test_ranked_course_prefers_catalog_and_sorts_with_grounded_scores(monkeypatc
         ],
     }
     model = SimpleNamespace(
+        select_course_categories=AsyncMock(return_value={"category_ids": [3, 4, 999]}),
         review_course_questionnaire=AsyncMock(side_effect=[initial, followup]),
         lookup_course_product_evidence=AsyncMock(return_value={
             "evidence": [{"product_id": 25, "text": "Divided layout for advance preparation.", "source": "vector", "reference": "file-one"},
@@ -241,7 +272,6 @@ def test_ranked_course_prefers_catalog_and_sorts_with_grounded_scores(monkeypatc
     monkeypatch.setattr(service, "profile_for", AsyncMock(return_value=SimpleNamespace(id=9, enabled=True, data={"sex": "male"})))
     monkeypatch.setattr(rate_limit, "enforce_rate_limit", AsyncMock())
     monkeypatch.setattr(companion, "available_course_products", AsyncMock(return_value=products))
-    monkeypatch.setattr(companion, "course_product_prices", AsyncMock(return_value={23: "790.00", 24: "410.00", 25: "500.00"}))
 
     async def run():
         result = await course_review(questionnaire(include_ranking=True), SimpleNamespace(), SimpleNamespace(id=1),
@@ -253,9 +283,16 @@ def test_ranked_course_prefers_catalog_and_sorts_with_grounded_scores(monkeypatc
         assert result.products[0].model_dump(mode="json")["price_from"] == "500.00"
         assert result.products[0].rationale_headline == "Advance preparation"
         assert result.products[2].rationale is None
+        routing = model.select_course_categories.call_args.args[0]
+        assert [item["id"] for item in routing["categories"]] == [3, 4, 5]
+        cards = model.review_course_questionnaire.call_args_list[0].args[0]["catalog"]
+        assert [card["id"] for card in cards] == [23, 24, 25]
+        assert len(cards[0]["description"]) > 12000
+        assert cards[0]["description"].endswith("Reusable notebook for daily habit notes.")
+        assert (cards[0]["usage"], cards[0]["expiration"]) == ("Public use information", "Store indoors")
         outbound = model.lookup_course_product_evidence.call_args.args[0]
         assert [item["id"] for item in outbound] == [24, 25]
-        assert {key for item in outbound for key in item} == {"id", "name", "description", "characteristics"}
+        assert not {"goal", "medical", "profile"}.intersection(key for item in outbound for key in item)
         assert model.review_course_questionnaire.call_args.args[0]["supplemental_sources"][0]["source"] == "vector"
 
     asyncio.run(run())
@@ -295,7 +332,9 @@ def test_auto_draft_uses_only_scored_products_from_signed_selection(monkeypatch,
     profile = SimpleNamespace(id=9, version=2)
     monkeypatch.setattr(companion, "course_questionnaire", AsyncMock(return_value=(profile, sanitized)))
     monkeypatch.setattr(rate_limit, "enforce_rate_limit", AsyncMock())
-    products = [SimpleNamespace(id=id_, name=f"Product {id_}", description="<p>Track habits.</p>") for id_ in (23, 24)]
+    description = "<p>Track habits.</p>" + "<p>Information about the product.</p>" * 60 + "<p>Record format: weekly checklist.</p>"
+    products = [catalog_product(id_, f"Product {id_}", description, variants=[catalog_variant(id_ + 100, 500)])
+                for id_ in (23, 24)]
     available = AsyncMock(return_value=products)
     monkeypatch.setattr(companion, "available_course_products", available)
     verified = "Релевантно цели благодаря ежедневному учёту привычки."
@@ -331,7 +370,8 @@ def test_auto_draft_uses_only_scored_products_from_signed_selection(monkeypatch,
         sent = model.draft_mentor_course.call_args.args[0]
         assert "selected_products" not in sent
         assert [item["goal_relevance"] for item in sent["candidate_products"]] == [86, 72]
-        assert sent["candidate_products"][0]["description"] == "Track habits."
+        assert sent["candidate_products"][0]["description"].endswith("Record format: weekly checklist.")
+        assert [variant["id"] for variant in sent["candidate_products"][0]["variants"]] == [123]
         assert [item["ranked_rationale"] for item in sent["candidate_products"]] == [verified, None]
 
     asyncio.run(run())

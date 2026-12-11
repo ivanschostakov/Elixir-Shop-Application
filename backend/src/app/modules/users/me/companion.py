@@ -9,11 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import config
 from src.app.modules.auth.dependencies import get_current_user
 from src.app.services.ai.companion import service
-from src.app.services.ai.companion.course_catalog import available_course_products, course_product_evidence, course_product_links, course_product_prices, saved_course_products
+from src.app.services.ai.companion.course_catalog import (
+    available_course_products, course_category_index, course_product_cards, course_product_links, saved_course_products,
+)
 from src.app.services.ai.companion.course_ranking import rank_course_products
 from src.app.services.ai.companion.course_preview import course_digest, course_plan_digest, read_course_preview, sign_course_preview
 from src.app.services.ai.companion.schemas import (
-    Action, CourseAutoDraftContent, CourseAutoDraftPresentation, CourseDraft, CourseDraftChoice, CourseDraftContent,
+    Action, CourseAutoDraftContent, CourseAutoDraftPresentation, CourseCategorySelection, CourseDraft, CourseDraftChoice, CourseDraftContent,
     CourseDraftPresentation, CourseDraftRequest, CourseGoalSummary, CourseProductRead, CourseProgram, CourseRankedSelection,
     CourseReview, CourseReviewRequest, CourseSelection, CourseSelectionWithRationale, EntryData, Settings, StrictModel,
 )
@@ -233,10 +235,6 @@ async def course_questionnaire(db, user, payload):
     return profile, {"answers": answers, "medical": medical, "profile": details, "language": payload.language}
 
 
-def course_model_products(products):
-    return [{"id": row.id, "name": row.name, "description": (row.description or "")[:500]} for row in products]
-
-
 @companion_router.post("/course-review", response_model=CourseReview)
 async def course_review(payload: CourseReviewRequest, request: Request, user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
     from openai import APIError
@@ -246,19 +244,11 @@ async def course_review(payload: CourseReviewRequest, request: Request, user: Us
     profile, questionnaire = await course_questionnaire(db, user, payload)
     profile_id, user_id = profile.id, user.id
     await enforce_rate_limit(request, scope="mentor_course_review", limit=5, window_seconds=60, key=str(user.id))
-    products = await available_course_products(db, **({"include_prices": True} if payload.include_ranking else {}))
-    candidates = course_model_products(products)
-    evidence = {}
-    if payload.include_rationale or payload.include_ranking:
-        evidence = {row.id: course_product_evidence(row.description) for row in products}
-        variant_names = {row.id: list(dict.fromkeys(v.name for v in row.variants if not v.archived))[:6] for row in products} if payload.include_ranking else {}
-        for candidate in candidates:
-            product_id = candidate["id"]
-            candidate["description"] = evidence[product_id]
-            if payload.include_ranking:
-                candidate["characteristics"] = variant_names[product_id]
+    products = await available_course_products(db, include_details=True)
+    categories, members = course_category_index(products)
     catalog = {row.id: row for row in products}
-    prices = await course_product_prices(db, products) if payload.include_ranking else {}
+    feedback = payload.feedback.strip()
+    previous = [catalog[item] for item in payload.previous_product_ids if item in catalog]
     if payload.include_ranking:
         result_schema = CourseRankedSelection
     else:
@@ -266,10 +256,21 @@ async def course_review(payload: CourseReviewRequest, request: Request, user: Us
     await db.commit()
     trace = ({"trace_user_id": user_id} if user_id == config.AI_COURSE_REVIEW_TRACE_USER_ID
              and unix_time() < config.AI_COURSE_REVIEW_TRACE_UNTIL else {})
-    data = {**questionnaire, "catalog": candidates, "feedback": payload.feedback.strip(),
-            "previous_product_ids": [item for item in payload.previous_product_ids if item in catalog]}
     client = get_professor_client()
     try:
+        matched = set()
+        if categories:
+            routing = CourseCategorySelection.model_validate(await client.select_course_categories({
+                "goal": questionnaire["answers"]["goal"], "feedback": feedback, "categories": categories,
+                "previous_products": [{"id": row.id, "name": row.name,
+                                       "category_ids": [key for key, ids in members.items() if row.id in ids]} for row in previous],
+            }, CourseCategorySelection.model_json_schema()))
+            matched = {product_id for key in routing.category_ids for product_id in members.get(key, ())}
+        catalog = {product_id: row for product_id, row in catalog.items() if product_id in matched}
+        cards = await course_product_cards(db, list(catalog.values()))
+        await db.commit()
+        data = {**questionnaire, "catalog": list(cards.values()), "feedback": feedback,
+                "previous_product_ids": [row.id for row in previous if row.id in catalog]}
         result = result_schema.model_validate(await client.review_course_questionnaire(data, result_schema.model_json_schema(), **trace))
     except (APIError, TimeoutError, ValidationError, ValueError):
         raise HTTPException(503, "ИИ пока не смог обработать анкету") from None
@@ -294,7 +295,7 @@ async def course_review(payload: CourseReviewRequest, request: Request, user: Us
                 "rationale": (assessment.description or assessment.excerpt) if assessment else None,
                 "rationale_headline": assessment.headline if assessment else None,
                 "usefulness_score": scores[product_id],
-                "price_from": prices.get(product_id),
+                "price_from": cards[product_id]["price_from"],
                 "source_url": source.reference if source and assessment and assessment.source == "web" else None,
             }
             if assessment and rows[product_id]["rationale"]:
@@ -302,7 +303,7 @@ async def course_review(payload: CourseReviewRequest, request: Request, user: Us
     elif isinstance(result, CourseSelectionWithRationale):
         for item in result.rationales:
             excerpt = " ".join((item.excerpt or "").split())
-            if item.product_id in ids and len(excerpt) >= 16 and excerpt in evidence.get(item.product_id, ""):
+            if item.product_id in ids and len(excerpt) >= 16 and excerpt in cards[item.product_id]["description"]:
                 rows.setdefault(item.product_id, {"rationale": excerpt})
     selected = [catalog[item] for item in ids]
     return CourseReview(
@@ -334,7 +335,7 @@ async def course_draft(payload: CourseDraftRequest, request: Request, user: User
         eligible_ids = [item for item in selection["products"] if scores.get(str(item), 0) > 0]
         if not eligible_ids:
             raise HTTPException(422, "В подборке недостаточно данных для автовыбора. Выберите товары вручную.")
-        products = await available_course_products(db, ids=eligible_ids)
+        products = await available_course_products(db, ids=eligible_ids, include_details=True)
         if not products:
             raise HTTPException(409, "Наличие товаров изменилось. Получите новую подборку.")
         signed_rationales = selection.get("automatic_rationales", {})
@@ -342,21 +343,19 @@ async def course_draft(payload: CourseDraftRequest, request: Request, user: User
             note.product_id: note.rationale for note in payload.candidate_context
             if signed_rationales.get(str(note.product_id)) == course_digest(note.rationale)
         }
-        candidates = {
-            row.id: {"id": row.id, "name": row.name, "description": course_product_evidence(row.description),
-                     "goal_relevance": scores[str(row.id)], "ranked_rationale": verified_rationales.get(row.id)}
-            for row in products
-        }
+        candidates = {item["id"]: {
+            **item, "goal_relevance": scores[str(item["id"])], "ranked_rationale": verified_rationales.get(item["id"]),
+        } for item in (await course_product_cards(db, products)).values()}
         product_ids = set(candidates)
         selection_input = {"candidate_products": list(candidates.values())}
     else:
         product_ids = set(payload.product_ids)
         if not product_ids.issubset(selection["products"]) or bool(product_ids) != bool(selection["products"]):
             raise HTTPException(422, "Подтвердите товары из подборки.")
-        products = await available_course_products(db, ids=payload.product_ids)
+        products = await available_course_products(db, ids=payload.product_ids, include_details=True)
         if len(products) != len(product_ids):
             raise HTTPException(409, "Наличие товаров изменилось. Получите новую подборку.")
-        selection_input = {"selected_products": course_model_products(products)}
+        selection_input = {"selected_products": list((await course_product_cards(db, products)).values())}
     if payload.auto_select:
         draft_schema = CourseAutoDraftPresentation if payload.include_presentation else CourseAutoDraftContent
     else:
