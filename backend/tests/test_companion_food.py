@@ -129,7 +129,6 @@ def test_food_estimate_pipeline_is_read_only_and_keeps_usage_accounting(monkeypa
     assert chat_update.conversation_id.startswith("reset:") and chat_update.current_tokens == 20
     args = provider.send_message_v2.call_args.kwargs
     assert "dialogue" not in args["companion_context"] and "next_meal" not in args["companion_context"]
-    assert not args["companion_context"]["web_search"]
     if help_mode == "suggest":
         assert [tool["name"] for tool in args["function_tools"]] == ["get_mentor_context"]
         assert result.meal_estimate["next_meal"]["meal_type"] == "extra"

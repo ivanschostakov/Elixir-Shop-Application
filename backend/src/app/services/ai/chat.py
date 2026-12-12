@@ -427,7 +427,6 @@ async def send_user_chat_message(db: AsyncSession, *, user: User, text: str, att
             from .companion.tools import COMPANION_TOOLS, MENTOR_CONTEXT_TOOL, CompanionToolExecutor
             if mobile_mentor:
                 snapshot = turn_metadata(companion_profile.settings, companion_service.now_utc())
-                snapshot["web_search"] = not preview_only
                 proposal_version = companion_profile.version
             else:
                 snapshot = await companion_service.context_for(db, user.id)
@@ -556,12 +555,6 @@ async def send_user_chat_message(db: AsyncSession, *, user: User, text: str, att
         structured_retry: dict[str, Any] | None = None
         if companion_profile is not None and structured_output is None:
             first_result = ai_result
-            retry_kwargs = companion_kwargs
-            if mobile_mentor:
-                retry_kwargs = {
-                    **companion_kwargs,
-                    "companion_context": {**snapshot, "web_search": False},
-                }
             retry_result = await professor_client.send_message_v2(
                 input_text=_structured_output_retry_input(initial_validation_errors),
                 conversation_id=str(first_result.get("conversation_id") or chat.conversation_id),
@@ -574,7 +567,7 @@ async def send_user_chat_message(db: AsyncSession, *, user: User, text: str, att
                 function_tool_executor=None,
                 output_schema=output_schema,
                 output_schema_name="ai_chat_output",
-                **retry_kwargs,
+                **companion_kwargs,
             )
             ai_result = _combine_ai_results(first_result, retry_result)
             companion_profile = await companion_service.assert_session_active(db, user.id, companion_profile_id)

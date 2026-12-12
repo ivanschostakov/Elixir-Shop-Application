@@ -394,8 +394,7 @@ def test_companion_turn_persists_draft_private_upload_and_deduplicates(monkeypat
             assert seen["input_text"] == "Вес 80 кг"
             assert "companion_context" in seen and not seen["companion_context"]["commerce_allowed"]
             assert seen["companion_context"]["channel"] == "app"
-            assert seen["companion_context"]["web_search"]
-            assert set(seen["companion_context"]) == {"channel", "as_of", "timezone", "commerce_allowed", "web_search"}
+            assert set(seen["companion_context"]) == {"channel", "as_of", "timezone", "commerce_allowed"}
             assert seen["conversation_id"] is None
             if not has_consent:
                 assert await service.consent_for(db, user.id) is None
