@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 from datetime import datetime, timezone
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -71,7 +72,7 @@ def test_draft_pipeline_is_read_only_accounts_usage_and_retries_invalid_selected
     db = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
     query = MagicMock(); query.scalar_one_or_none.return_value = None; query.scalar_one.return_value = "conv_workout"; query.scalars.return_value.all.return_value = []
     db.execute = AsyncMock(return_value=query)
-    profile = SimpleNamespace(id=3, enabled=True)
+    profile = SimpleNamespace(id=3, enabled=True, settings={}, version=1)
     saved_chat = SimpleNamespace(id=8, conversation_id="conv_workout", current_tokens=0, total_tokens=0)
     messages = []
 
@@ -88,7 +89,7 @@ def test_draft_pipeline_is_read_only_accounts_usage_and_retries_invalid_selected
         monkeypatch.setattr(chat, name, AsyncMock())
     monkeypatch.setattr(chat, "get_ai_chat_by_id", AsyncMock(return_value=saved_chat))
     monkeypatch.setattr(service, "assert_session_active", AsyncMock(return_value=profile))
-    monkeypatch.setattr(service, "context_for", AsyncMock(return_value={"profile": {}, "profile_version": 1, "dialogue": {"focus": "old record"}}))
+    monkeypatch.setattr(service, "context_for", AsyncMock(side_effect=AssertionError("Workout forms must not preload the full context")))
     monkeypatch.setattr(dialogue, "workflow", AsyncMock(return_value=SimpleNamespace(version=2)))
     monkeypatch.setattr(dialogue, "snapshot", AsyncMock(return_value={"focus": "old record"}))
     monkeypatch.setattr(dialogue, "guard_for", AsyncMock(return_value=None))
@@ -219,9 +220,13 @@ def test_dedicated_provider_instructions_apply_only_to_workout_forms_and_honor_l
     create = AsyncMock(return_value=object())
     client = SimpleNamespace(_resolve_model_name=ProfessorClient._resolve_model_name, _load_instructions=ProfessorClient._load_instructions,
         _build_reasoning_payload=ProfessorClient._build_reasoning_payload, responses=SimpleNamespace(create=create))
+    prompt = Path(__file__).parents[1] / "src/integrations/ai/instructions/companion-app.txt"
+    expected_prompt = prompt.read_text(encoding="utf-8")
     for context in [{"channel": "app"}, {"channel": "app", "workout_form": {"language": "en"}}]:
         asyncio.run(ProfessorClient._create_v2_response(client, model=BotModel.FREE, conversation_id="conv_workout", input_payload="Create plan", tools=[], companion_context=context))
         instructions = create.call_args.kwargs["instructions"]
+        assert instructions.startswith(expected_prompt)
+        assert "get_mentor_context" in instructions
         assert ("Возвращай только редактируемый черновик workout_draft" in instructions) == ("workout_form" in context)
         if "workout_form" in context:
             assert "en — английский" in instructions and '"language": "en"' in instructions

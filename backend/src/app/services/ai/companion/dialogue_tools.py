@@ -1,10 +1,10 @@
 from datetime import date, datetime, time, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import or_, select, cast, Text
+from sqlalchemy import or_, select
 
 from src.database.models import Product, Variant
-from src.database.models.ai.companion import AICompanionEntry, AICompanionEvent, AICompanionPlan
+from src.database.models.ai.companion import AICompanionEvent, AICompanionPlan
 from . import service
 from .domain import parse_package
 from .schemas import Settings
@@ -23,7 +23,7 @@ DIALOGUE_TOOLS = [
 ]
 
 
-async def course_report(db, user_id, plan_id=None):
+async def course_report(db, user_id, plan_id=None, *, include_diary=True):
     plan = await db.get(AICompanionPlan, plan_id) if plan_id else await service.current_plan(db, user_id)
     if plan is None or plan.user_id != user_id:
         return {"available": False, "reason": "Курс не найден. Пришлите существующую схему в чат."}
@@ -34,12 +34,15 @@ async def course_report(db, user_id, plan_id=None):
     zone = timezone_info(Settings.model_validate((await service.profile_for(db, user_id)).settings).timezone)
     start_date = min(date.fromisoformat(s["start_date"]) for v in versions for i in v.data["items"] for s in i["stages"])
     start = datetime.combine(start_date, time.min, timezone_info(versions[0].data["timezone"]))
-    summary = await service.summary_for(db, user_id, start, now) if start <= now else None
-    return {"available": True, "plan_id": plan.id, "name": plan.data["name"], "status": plan.status, "versions": len(versions), "from_date": start.astimezone(zone).date().isoformat(), "to_date": now.astimezone(zone).date().isoformat(), "events": counts, "progress": summary,
-            "note": "Отметки курса объединены по всем версиям. Питание и вес — общий дневник за этот период, не доказательство действия препарата."}
+    data = {"available": True, "plan_id": plan.id, "name": plan.data["name"], "status": plan.status, "versions": len(versions), "from_date": start.astimezone(zone).date().isoformat(), "to_date": now.astimezone(zone).date().isoformat(), "events": counts,
+            "note": "Отметки курса объединены по всем версиям."}
+    if include_diary:
+        data["progress"] = await service.summary_for(db, user_id, start, now) if start <= now else None
+        data["note"] += " Питание и вес — общий дневник за этот период, не доказательство действия препарата."
+    return data
 
 
-async def execute_dialogue_tool(db, user_id, name, args, allow_commerce):
+async def execute_dialogue_tool(db, user_id, name, args, allow_commerce, *, include_diary=True):
     profile = await service.profile_for(db, user_id)
     if not profile or not profile.enabled:
         return {"ok": False, "error": "companion_disabled"}
@@ -63,17 +66,16 @@ async def execute_dialogue_tool(db, user_id, name, args, allow_commerce):
             plans = list((await db.execute(select(AICompanionPlan).where(AICompanionPlan.user_id == user_id).order_by(AICompanionPlan.id.desc()).limit(30))).scalars())
             data = [{"id": p.id, "course_key": p.course_key, "version": p.version, "name": p.data["name"], "status": p.status, "is_current": p.is_current} for p in plans]
         elif name == "get_course_report":
-            data = await course_report(db, user_id, args.get("plan_id"))
+            data = await course_report(db, user_id, args.get("plan_id"), include_diary=include_diary)
         else:
             first, last = date.fromisoformat(args["from_date"]), date.fromisoformat(args["to_date"])
             if not 0 < (last - first).days <= 731 or args["kind"] not in {"meal", "weight", "wellbeing", "intake", "workout", "measurement", "progress_photo", "all"}:
                 raise ValueError("Invalid period or kind")
             zone = timezone_info(Settings.model_validate(profile.settings).timezone)
-            stmt = select(AICompanionEntry).where(AICompanionEntry.user_id == user_id, AICompanionEntry.occurred_at >= datetime.combine(first, time.min, zone), AICompanionEntry.occurred_at < datetime.combine(last, time.min, zone))
-            if args["kind"] != "all": stmt = stmt.where(AICompanionEntry.kind == args["kind"])
-            if args.get("query"):
-                stmt = stmt.where(cast(AICompanionEntry.data, Text).ilike("%" + args["query"].replace("%", "\\%").replace("_", "\\_") + "%"))
-            rows = list((await db.execute(stmt.order_by(AICompanionEntry.occurred_at.desc(), AICompanionEntry.id.desc()).limit(51))).scalars())
+            rows = await service.entries_for(
+                db, user_id, datetime.combine(first, time.min, zone), datetime.combine(last, time.min, zone),
+                args["kind"] if args["kind"] != "all" else None, limit=51, query=args.get("query"),
+            )
             data = {"entries": [service.dump(e) for e in rows[:50]], "has_more": len(rows) > 50}
         return {"ok": True, "data": data}
     except (KeyError, ValueError, TypeError, HTTPException):

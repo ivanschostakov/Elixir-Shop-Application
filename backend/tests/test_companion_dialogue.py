@@ -316,7 +316,7 @@ def test_catalog_match_is_noncommercial_and_new_ios_link_is_rejected():
 
 
 @db_test
-def test_v2_provider_roundtrip_retry_and_no_commerce_tools(monkeypatch):
+def test_v2_provider_roundtrip_retry_and_read_only_catalog(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from src.app.services.ai import chat as chat_service
@@ -330,8 +330,12 @@ def test_v2_provider_roundtrip_retry_and_no_commerce_tools(monkeypatch):
             await set_ai_data_consent(db, user.id, AIDataConsentPayload(granted=True, version=AI_DATA_CONSENT_VERSION))
             async def respond(**kwargs):
                 seen.update(kwargs)
-                await kwargs["resource_recorder"]("conversation", kwargs["conversation_id"])
-                return {"text": "Проверяю запись", "structured_output": {"assistant_text": "Проверяю запись", "companion_dialogue": DialogueTurn(operations=[weight()]).model_dump(mode="json")}, "openai_model": "mock", "input_tokens": 100, "output_tokens": 10, "conversation_id": kwargs["conversation_id"]}
+                execute = kwargs["function_tool_executor"]
+                assert (await execute("search_catalog_products", {"query": "no match"}))["source"] == "mobile_app_catalog"
+                assert (await execute("get_entries"))["error"] == "tool_unavailable"
+                assert (await execute("get_my_basket"))["error"] == "tool_unavailable"
+                await kwargs["resource_recorder"]("conversation", "conv_mentor_turn")
+                return {"text": "Проверяю запись", "structured_output": {"assistant_text": "Проверяю запись", "companion_dialogue": DialogueTurn(operations=[weight()]).model_dump(mode="json")}, "openai_model": "mock", "input_tokens": 100, "output_tokens": 10, "conversation_id": "conv_mentor_turn"}
             professor = SimpleNamespace(create_conversation=AsyncMock(return_value="conv_mock"), send_message_v2=AsyncMock(side_effect=[RuntimeError("temporary"), None]), _resolve_model_name=lambda _: "mock")
             kwargs = dict(user=user, text="вес 84", attachments=None, professor_client=professor, allow_commerce=False, companion_profile=profile, client_request_id="dialogue-retry-001", dialogue_protocol=2)
             with pytest.raises(RuntimeError):
@@ -343,8 +347,10 @@ def test_v2_provider_roundtrip_retry_and_no_commerce_tools(monkeypatch):
             result = await chat_service.send_user_chat_message(db, **kwargs)
             read = AIChatWithMessagesRead.model_validate(result.chat)
             assert len(read.messages) == 2 and read.messages[-1].dialogue_cards[0]["state"] == "saved"
-            assert seen["companion_context"]["dialogue"]["protocol"] == 2
-            assert not {"match_course_products", "search_catalog_products", "get_catalog_product", "calculate_course_supply"}.intersection(t["name"] for t in seen["function_tools"])
+            assert "dialogue" not in seen["companion_context"]
+            names = {t["name"] for t in seen["function_tools"]}
+            assert {"get_mentor_context", "search_catalog_products", "get_catalog_product", "get_product_stock"} <= names
+            assert not {"match_course_products", "calculate_course_supply", "get_entries", "find_companion_records", "get_progress_summary"} & names
             repeat = await chat_service.send_user_chat_message(db, **kwargs)
             assert len(repeat.chat.messages) == 2
             assert len(list((await db.execute(select(AICompanionEntry))).scalars())) == 1

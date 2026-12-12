@@ -57,7 +57,7 @@ def test_food_estimate_pipeline_is_read_only_and_keeps_usage_accounting(monkeypa
     query.scalar_one.return_value = "conv_food"
     query.scalars.return_value.all.return_value = []
     db.execute = AsyncMock(return_value=query)
-    profile = SimpleNamespace(id=3, enabled=True)
+    profile = SimpleNamespace(id=3, enabled=True, settings={}, version=1)
     saved_chat = SimpleNamespace(id=8, conversation_id="conv_food", current_tokens=0, total_tokens=0)
     messages = []
 
@@ -76,7 +76,7 @@ def test_food_estimate_pipeline_is_read_only_and_keeps_usage_accounting(monkeypa
     monkeypatch.setattr(chat, "get_ai_chat_by_id", AsyncMock(return_value=saved_chat))
     notify = AsyncMock(); monkeypatch.setattr(chat, "send_ai_reply_notification", notify)
     monkeypatch.setattr(service, "assert_session_active", AsyncMock(return_value=profile))
-    monkeypatch.setattr(service, "context_for", AsyncMock(return_value={"profile": {}, "profile_version": 1, "dialogue": {"focus": "old record"}}))
+    monkeypatch.setattr(service, "context_for", AsyncMock(side_effect=AssertionError("Mobile turns must not preload the full context")))
     monkeypatch.setattr(dialogue, "workflow", AsyncMock(return_value=SimpleNamespace(version=2)))
     monkeypatch.setattr(dialogue, "snapshot", AsyncMock(return_value={"focus": "old record"}))
     monkeypatch.setattr(dialogue, "guard_for", AsyncMock(return_value=None))
@@ -90,7 +90,18 @@ def test_food_estimate_pipeline_is_read_only_and_keeps_usage_accounting(monkeypa
         recipe = {"name": "Chicken and rice", "description": "Balanced meal", "portion": "1 bowl", "nutrition": {"kcal": 440, "protein": 30, "fat": 12, "carbs": 53}, "minutes": 25, "ingredients": ["Chicken 120 g", "Rice 60 g"], "steps": ["Cook rice", "Cook chicken and serve"], "image_query": "chicken rice"}
         response["structured_output"]["nutrition_suggestions"] = [recipe, {**recipe, "name": "Rice and chicken"}]
         monkeypatch.setattr(food_suggestions, "illustrated_suggestions", AsyncMock(return_value=([{**recipe, "image": None}], {"input_tokens": 11, "cached_input_tokens": 2, "output_tokens": 5, "openai_model": "mock"})))
-    provider = SimpleNamespace(send_message_v2=AsyncMock(return_value=response))
+    async def respond(**kwargs):
+        if help_mode == "suggest":
+            context = await kwargs["function_tool_executor"]("get_mentor_context", {"sections": ["profile", "nutrition"]})
+            assert context["data"]["nutrition"]["next_meal"]["meal_type"] == "extra"
+        return response
+
+    if help_mode == "suggest":
+        from src.app.services.ai.companion import tools
+        monkeypatch.setattr(tools, "read_mentor_context", AsyncMock(return_value={"ok": True, "data": {
+            "nutrition": {"next_meal": {"meal_type": "extra", "meals_left": 1, "remaining": None, "budget": None}},
+        }}))
+    provider = SimpleNamespace(send_message_v2=AsyncMock(side_effect=respond))
     result = asyncio.run(chat.send_user_chat_message(db, user=SimpleNamespace(id=7), text="Chicken", attachments=None, professor_client=provider,
         allow_commerce=False, companion_profile=profile, client_request_id="food-estimate-request-1", dialogue_protocol=2, meal_estimate=True, nutrition_help=help_mode))
     if help_mode:
@@ -115,14 +126,18 @@ def test_food_estimate_pipeline_is_read_only_and_keeps_usage_accounting(monkeypa
     assert billed.input_tokens == (31 if help_mode == "suggest" else 20)
     assert billed.output_tokens == (15 if help_mode == "suggest" else 10)
     chat_update = chat.update_ai_chat.call_args.args[2]
-    assert chat_update.conversation_id == "conv_food" and chat_update.current_tokens == 20
+    assert chat_update.conversation_id.startswith("reset:") and chat_update.current_tokens == 20
     args = provider.send_message_v2.call_args.kwargs
-    assert args["function_tools"] == [] and "dialogue" not in args["companion_context"]
+    assert "dialogue" not in args["companion_context"] and "next_meal" not in args["companion_context"]
+    assert not args["companion_context"]["web_search"]
     if help_mode == "suggest":
-        assert "next_meal" in args["companion_context"]
+        assert [tool["name"] for tool in args["function_tools"]] == ["get_mentor_context"]
+        assert result.meal_estimate["next_meal"]["meal_type"] == "extra"
         assert "nutrition_suggestions" in args["output_schema"]["properties"]
         assert len(result.meal_estimate["suggestions"]) == 1
         assert messages[1].context_json["meal_estimate"] == result.meal_estimate
+    else:
+        assert args["function_tools"] == []
     assert ("Не записывай" in args["input_text"] or "не записывай" in args["input_text"]) if help_mode else "не спрашивай дату" in args["input_text"]
 
 

@@ -1,9 +1,13 @@
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timezone
+from typing import get_args
 
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from src.database.models.ai.companion import AICompanionEvent
 from . import service
+from .food_suggestions import MealSuggestionContext
+from .mentor_context import ContextSection, DiaryKind, MentorContextRequest, read_mentor_context
 from .schemas import Settings
 from .timezones import timezone_info
 
@@ -14,6 +18,19 @@ def function(name, description, properties=None):
 
 
 DATES = {"from_date": {"type": "string", "description": "Inclusive local date YYYY-MM-DD"}, "to_date": {"type": "string", "description": "Exclusive local date YYYY-MM-DD; at most 90 days after from_date"}}
+MENTOR_CONTEXT_TOOL = function(
+    "get_mentor_context",
+    "Read only the needed sections for the current user. profile: saved goals, preferences and restrictions; "
+    "nutrition: today's logged meals, targets and next-meal budget; records: diary entries and latest weight when requested; "
+    "progress: server totals; settings: reminders; dialogue: drafts and pending cards.",
+    {
+        "sections": {"type": "array", "items": {"type": "string", "enum": list(get_args(ContextSection))}, "minItems": 1, "maxItems": 6},
+        "from_date": {"type": ["string", "null"], "description": "Inclusive local date YYYY-MM-DD or null for seven days ending at to_date. Used for records and progress."},
+        "to_date": {"type": ["string", "null"], "description": "Exclusive local date YYYY-MM-DD or null for tomorrow. Up to 90 days for progress or 731 for records."},
+        "diary_kind": {"type": ["string", "null"], "enum": [*get_args(DiaryKind), None], "description": "Filter records by entry kind; null includes all kinds."},
+        "query": {"type": ["string", "null"], "maxLength": 200, "description": "Search records by exact text fragment, or null for no text filter."},
+    },
+)
 COMPANION_TOOLS = [
     function("get_active_plan", "Read the user's current confirmed plan before discussing its schedule or quantities. Never invent or change a dose."),
     function("get_course_events", "Read scheduled events and actual marks. Missing marks are not missed doses.", DATES),
@@ -25,22 +42,41 @@ COMPANION_TOOLS = [
 
 
 class CompanionToolExecutor:
-    def __init__(self, db, user_id, shop=None, dialogue=False, catalog_read_allowed=False):
+    def __init__(self, db, user_id, shop=None, dialogue=False, catalog_read_allowed=False, app_tools=None):
         self.db, self.user_id, self.shop = db, user_id, shop
         self.dialogue = dialogue
         self.catalog_read_allowed = catalog_read_allowed
+        self.app_tools = app_tools
         self.calls = []
+        self.meal_context = None
 
     async def execute(self, name, arguments=None):
         args = arguments or {}
+        if self.app_tools is not None and name not in self.app_tools:
+            return {"ok": False, "error": "tool_unavailable"}
+        if name == MENTOR_CONTEXT_TOOL["name"]:
+            if self.app_tools is None:
+                return {"ok": False, "error": "tool_unavailable"}
+            try:
+                result = await read_mentor_context(self.db, self.user_id, MentorContextRequest.model_validate(args))
+                if nutrition := result.get("data", {}).get("nutrition"):
+                    self.meal_context = MealSuggestionContext.model_validate(nutrition["next_meal"])
+            except (ValueError, HTTPException):
+                result = {"ok": False, "error": "invalid_arguments", "message": "Уточните период или раздел дневника."}
+            self.calls.append({"tool_name": name, "ok": result["ok"]})
+            return result
         if self.catalog_read_allowed:
             from src.app.modules.telegram_ai.catalog import CATALOG_NAMES, CatalogRequest, read_catalog
             if name in CATALOG_NAMES:
-                return await read_catalog(self.db, CatalogRequest(name=name, arguments=args))
+                result = await read_catalog(self.db, CatalogRequest(name=name, arguments=args))
+                self.calls.append({"tool_name": name, "ok": result.get("ok", False)})
+                return result
         if self.dialogue:
             from .dialogue_tools import DIALOGUE_TOOLS, execute_dialogue_tool
             if name in {t["name"] for t in DIALOGUE_TOOLS}:
-                result = await execute_dialogue_tool(self.db, self.user_id, name, args, self.shop is not None)
+                result = await execute_dialogue_tool(
+                    self.db, self.user_id, name, args, self.shop is not None, include_diary=self.app_tools is None,
+                )
                 self.calls.append({"tool_name": name, "ok": result.get("ok", False)})
                 return result
         names = {t["name"] for t in COMPANION_TOOLS}

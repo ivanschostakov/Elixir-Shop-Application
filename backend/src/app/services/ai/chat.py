@@ -302,6 +302,7 @@ async def get_or_create_user_chat(db: AsyncSession, *, user: User, professor_cli
 
 async def send_user_chat_message(db: AsyncSession, *, user: User, text: str, attachments: list[UploadFile] | None, professor_client: "ProfessorClient", allow_commerce: bool = True, companion_profile=None, client_request_id: str | None = None, dialogue_protocol: int = 1, telegram_transport: bool = False, bot_model_override: BotModel | None = None, meal_estimate: bool = False, nutrition_help: str | None = None, workout_request=None, course_help=None) -> AIChatSendResult:
     preview_only = meal_estimate or workout_request is not None
+    mobile_mentor = companion_profile is not None and not telegram_transport
     if workout_request is not None and (meal_estimate or companion_profile is None or not client_request_id):
         raise HTTPException(422, "Черновик тренировок требует профиля и отдельного ключа запроса")
     if nutrition_help not in {None, "suggest", "product"} or nutrition_help and not meal_estimate:
@@ -422,39 +423,54 @@ async def send_user_chat_message(db: AsyncSession, *, user: User, text: str, att
         function_tools = SHOP_AI_FUNCTION_TOOLS if allow_commerce else []
         if companion_profile is not None:
             from .companion import service as companion_service
-            from .companion.tools import COMPANION_TOOLS, CompanionToolExecutor
-            snapshot = await companion_service.context_for(db, user.id)
-            if snapshot is None: raise HTTPException(403, "Сопровождение отключено")
-            snapshot["commerce_allowed"] = allow_commerce
-            if telegram_transport:
-                snapshot["channel"] = "telegram"
+            from .companion.mentor_context import turn_metadata
+            from .companion.tools import COMPANION_TOOLS, MENTOR_CONTEXT_TOOL, CompanionToolExecutor
+            if mobile_mentor:
+                snapshot = turn_metadata(companion_profile.settings, companion_service.now_utc())
+                snapshot["web_search"] = not preview_only
+                proposal_version = companion_profile.version
             else:
-                snapshot["channel"] = "app"
+                snapshot = await companion_service.context_for(db, user.id)
+                if snapshot is None:
+                    raise HTTPException(403, "Сопровождение отключено")
+                proposal_version = snapshot["profile_version"]
+            snapshot["commerce_allowed"] = allow_commerce
+            snapshot["channel"] = "app" if mobile_mentor else "telegram"
             if dialogue_protocol == 2 and not preview_only:
                 from .companion import dialogue
                 flow = await dialogue.workflow(db, user.id, True)
-                snapshot["dialogue"] = await dialogue.snapshot(db, user.id)
+                if not mobile_mentor:
+                    snapshot["dialogue"] = await dialogue.snapshot(db, user.id)
                 dialogue_version = flow.version
                 dialogue_guards = {kind: await dialogue.guard_for(db, user.id, kind) for kind in ("profile", "nutrition", "settings", "plan", "plan_status")}
-            tool_executor = CompanionToolExecutor(db, user.id, shop=tool_executor if allow_commerce else None, dialogue=dialogue_protocol == 2, catalog_read_allowed=telegram_transport)
             function_tools = [*COMPANION_TOOLS, *function_tools]
             if dialogue_protocol == 2:
                 from .companion.dialogue_tools import DIALOGUE_TOOLS
                 function_tools = [*COMPANION_TOOLS, *[t for t in DIALOGUE_TOOLS if allow_commerce or t["name"] != "match_course_products"]]
-            if telegram_transport and allow_commerce:
+            catalog_read_allowed = not preview_only and (mobile_mentor or (telegram_transport and allow_commerce))
+            if catalog_read_allowed:
                 from src.app.modules.telegram_ai.catalog import CATALOG_TOOLS
                 function_tools.extend(CATALOG_TOOLS)
             if not allow_commerce:
                 function_tools = [t for t in function_tools if t["name"] != "calculate_course_supply"]
+            if mobile_mentor:
+                private_reads = {"get_entries", "get_progress_summary", "find_companion_records"}
+                function_tools = [MENTOR_CONTEXT_TOOL, *(t for t in function_tools if t["name"] not in private_reads)]
             if preview_only:
                 snapshot.pop("dialogue", None)
-                function_tools = []
+                function_tools = [MENTOR_CONTEXT_TOOL] if mobile_mentor and nutrition_help == "suggest" else []
+            tool_executor = CompanionToolExecutor(
+                db, user.id, shop=tool_executor if allow_commerce else None,
+                dialogue=dialogue_protocol == 2, catalog_read_allowed=catalog_read_allowed,
+                app_tools={tool["name"] for tool in function_tools} if mobile_mentor else None,
+            )
             if workout_request is not None:
                 snapshot["workout_form"] = {"language": workout_request.language}
             if nutrition_help == "suggest":
                 from .companion.food_suggestions import next_meal_context
                 meal_context = next_meal_context(snapshot)
-                snapshot["next_meal"] = meal_context.model_dump(mode="json")
+                if not mobile_mentor:
+                    snapshot["next_meal"] = meal_context.model_dump(mode="json")
             recent = list((await db.execute(select(AIMessage).where(AIMessage.chat_id == chat.id, AIMessage.id < user_message.id).order_by(AIMessage.id.desc()).limit(20))).scalars().all())
             replay = [{"role": "assistant" if m.sender == MessageSender.AI else "user", "content": m.text[:6000]} for m in reversed(recent)]
             async def record_resource(kind, external_id):
@@ -501,9 +517,10 @@ async def send_user_chat_message(db: AsyncSession, *, user: User, text: str, att
                 "Отвечай на вопрос без коммерческих рекомендаций. product_refs=[], basket_addition=null.\n\n"
                 + text
             ),
-            conversation_id=chat.conversation_id,
+            # Replay chat messages for the app, without importing a prior turn's private tool results.
+            conversation_id=None if mobile_mentor else chat.conversation_id,
             bot_model=selected_model,
-            known_input_tokens=chat.current_tokens,
+            known_input_tokens=0 if mobile_mentor else chat.current_tokens,
             file_contents=file_contents,
             image_contents=image_contents,
             user_id=user.id,
@@ -519,7 +536,8 @@ async def send_user_chat_message(db: AsyncSession, *, user: User, text: str, att
             current_conversation = (await db.execute(select(AIChat.conversation_id).where(AIChat.id == chat.id))).scalar_one()
             if current_conversation != starting_conversation_id:
                 raise HTTPException(409, "Контекст сопровождения изменился. Отправьте запрос заново.")
-            proposal_version = snapshot["profile_version"]
+        if nutrition_help == "suggest":
+            meal_context = tool_executor.meal_context or meal_context
         structured_output, initial_validation_errors = validate_structured_ai_chat_output(ai_result.get("structured_output") or ai_result.get("text"))
         if nutrition_help == "suggest" and structured_output is not None:
             from .companion.food_suggestions import suggestion_errors
@@ -538,6 +556,12 @@ async def send_user_chat_message(db: AsyncSession, *, user: User, text: str, att
         structured_retry: dict[str, Any] | None = None
         if companion_profile is not None and structured_output is None:
             first_result = ai_result
+            retry_kwargs = companion_kwargs
+            if mobile_mentor:
+                retry_kwargs = {
+                    **companion_kwargs,
+                    "companion_context": {**snapshot, "web_search": False},
+                }
             retry_result = await professor_client.send_message_v2(
                 input_text=_structured_output_retry_input(initial_validation_errors),
                 conversation_id=str(first_result.get("conversation_id") or chat.conversation_id),
@@ -550,7 +574,7 @@ async def send_user_chat_message(db: AsyncSession, *, user: User, text: str, att
                 function_tool_executor=None,
                 output_schema=output_schema,
                 output_schema_name="ai_chat_output",
-                **companion_kwargs,
+                **retry_kwargs,
             )
             ai_result = _combine_ai_results(first_result, retry_result)
             companion_profile = await companion_service.assert_session_active(db, user.id, companion_profile_id)
@@ -591,7 +615,8 @@ async def send_user_chat_message(db: AsyncSession, *, user: User, text: str, att
         cached_input_tokens = int(ai_result.get("cached_input_tokens") or 0)
         output_tokens = int(ai_result.get("output_tokens") or 0)
         openai_model = str(ai_result.get("openai_model") or "")
-        final_conversation_id = str(ai_result.get("conversation_id") or chat.conversation_id)
+        # A later turn on either transport should not inherit the app's raw tool outputs.
+        final_conversation_id = f"reset:{uuid4()}" if mobile_mentor else str(ai_result.get("conversation_id") or chat.conversation_id)
         reply_text = str(ai_result.get("text") or "").strip()
         if companion_profile is not None and structured_output is None:
             reply_text = "Не удалось подготовить корректную запись после повторной проверки. Данные не изменены. Отправьте последнее уточнение ещё раз."

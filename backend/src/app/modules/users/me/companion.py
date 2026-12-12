@@ -24,6 +24,7 @@ from src.app.services.ai.companion.schemas import (
     CourseReview, CourseReviewRequest, CourseSelection, CourseSelectionWithRationale, EntryData, Settings, StrictModel,
 )
 from src.app.services.ai.companion.food_suggestions import FoodSuggestionRead, MealSuggestionContext
+from src.app.services.ai.companion.mentor_context import MentorContextRequest, read_mentor_context
 from src.app.services.ai.companion.workout_drafts import WorkoutDraftRead, WorkoutDraftRequest
 from src.app.services.ai.companion.mentor import FavoriteMealsRead, MentorDashboard, ProgressSummary, dashboard
 from src.app.services.ai.companion.photos import ProgressPhotosRead, serialize_entries
@@ -67,6 +68,13 @@ async def native_access(request: Request, db: AsyncSession = Depends(get_db), us
 @companion_router.get("/availability")
 async def availability(request: Request, user: User = Depends(get_current_user)):
     return {"available": config.AI_COMPANION_ENABLED, "consent_version": config.AI_COMPANION_CONSENT_VERSION}
+
+
+@companion_router.post("/context")
+async def mentor_context(payload: MentorContextRequest, response: Response, user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
+    await require_ai_data_consent(db, user.id)
+    response.headers["Cache-Control"] = "no-store"
+    return await read_mentor_context(db, user.id, payload)
 
 
 @companion_router.get("")

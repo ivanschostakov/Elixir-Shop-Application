@@ -82,17 +82,20 @@ async def pending_cards(db, user_id):
     return [(m, c) for m in messages for c in (m.context_json or {}).get("dialogue_cards", []) if c["state"] == "pending"]
 
 
-async def snapshot(db, user_id):
+async def snapshot(db, user_id, *, include_recent_entries=True):
     flow = await workflow(db, user_id)
     consent = service.consent_is_current(await service.consent_for(db, user_id))
     if not consent:
         return {"protocol": 2, "draft": None, "focus": None, "version": flow.version if flow else 0}
     cards = await pending_cards(db, user_id)
     profile = await service.profile_for(db, user_id)
-    return {"protocol": 2, "version": flow.version if flow else 0, "draft": flow.draft if flow else {},
+    state = {"protocol": 2, "version": flow.version if flow else 0, "draft": flow.draft if flow else {},
             "focus": flow.focus if flow else {}, "settings": Settings.model_validate(profile.settings).model_dump(mode="json"),
-            "pending": [{"message_id": m.id, "card_id": c["id"], "operation": c["operation"]} for m, c in cards[:12]],
-            "recent_entries": [service.dump(e) for e in await service.entries_for(db, user_id, service.now_utc() - timedelta(days=7), service.now_utc() + timedelta(minutes=5), limit=20)]}
+            "pending": [{"message_id": m.id, "card_id": c["id"], "operation": c["operation"]} for m, c in cards[:12]]}
+    if include_recent_entries:
+        now = service.now_utc()
+        state["recent_entries"] = [service.dump(e) for e in await service.entries_for(db, user_id, now - timedelta(days=7), now + timedelta(minutes=5), limit=20)]
+    return state
 
 
 async def guard_for(db, user_id, kind):

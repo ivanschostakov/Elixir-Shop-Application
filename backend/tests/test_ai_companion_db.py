@@ -373,9 +373,15 @@ def test_companion_turn_persists_draft_private_upload_and_deduplicates(monkeypat
             seen = {}
             async def respond(**kwargs):
                 seen.update(kwargs)
-                await kwargs["resource_recorder"]("conversation", kwargs["conversation_id"])
+                context = await kwargs["function_tool_executor"]("get_mentor_context", {"sections": ["profile"]})
+                if has_consent:
+                    assert context["data"]["profile"] == profile.data
+                    assert "records" not in context["data"]
+                else:
+                    assert context == {"ok": False, "error": "personal_data_not_confirmed"}
+                await kwargs["resource_recorder"]("conversation", "conv_mentor_turn")
                 await kwargs["resource_recorder"]("response", "resp_mock")
-                return {"text": "Проверьте вес", "structured_output": {"assistant_text": "Проверьте вес", "companion_dialogue": DialogueTurn(operations=[DialogueOperation(kind="entry", entry=entry, summary="Записать вес", evidence="Вес 80 кг", certain=False)]).model_dump(mode="json")}, "openai_model": "mock", "input_tokens": 100, "output_tokens": 10, "conversation_id": kwargs["conversation_id"]}
+                return {"text": "Проверьте вес", "structured_output": {"assistant_text": "Проверьте вес", "companion_dialogue": DialogueTurn(operations=[DialogueOperation(kind="entry", entry=entry, summary="Записать вес", evidence="Вес 80 кг", certain=False)]).model_dump(mode="json")}, "openai_model": "mock", "input_tokens": 100, "output_tokens": 10, "conversation_id": "conv_mentor_turn"}
             professor = SimpleNamespace(create_conversation=AsyncMock(return_value="conv_mock"), send_message_v2=AsyncMock(side_effect=respond), _resolve_model_name=lambda _: "mock")
             result = await chat_service.send_user_chat_message(db, user=user, text="Вес 80 кг", attachments=[UploadFile(file=BytesIO(b"private attachment"), filename="note.txt")], professor_client=professor, allow_commerce=False, companion_profile=profile, client_request_id="request-turn-001", dialogue_protocol=2)
             read = AIChatWithMessagesRead.model_validate(result.chat)
@@ -388,9 +394,10 @@ def test_companion_turn_persists_draft_private_upload_and_deduplicates(monkeypat
             assert seen["input_text"] == "Вес 80 кг"
             assert "companion_context" in seen and not seen["companion_context"]["commerce_allowed"]
             assert seen["companion_context"]["channel"] == "app"
+            assert seen["companion_context"]["web_search"]
+            assert set(seen["companion_context"]) == {"channel", "as_of", "timezone", "commerce_allowed", "web_search"}
+            assert seen["conversation_id"] is None
             if not has_consent:
-                assert seen["companion_context"]["storage_consent_required"]
-                assert seen["companion_context"]["profile"] == {}
                 assert await service.consent_for(db, user.id) is None
             assert "calculate_course_supply" not in {t["name"] for t in seen["function_tools"]}
             repeat = await chat_service.send_user_chat_message(db, user=user, text="Вес 80 кг", attachments=[UploadFile(file=BytesIO(b"private attachment"), filename="note.txt")], professor_client=professor, allow_commerce=False, companion_profile=profile, client_request_id="request-turn-001", dialogue_protocol=2)
@@ -401,6 +408,39 @@ def test_companion_turn_persists_draft_private_upload_and_deduplicates(monkeypat
                 await act(db, user, "dialogue_confirm", message_id=read.messages[-1].id, action_id=card["id"], action_token=card["action_token"], consent_version=config.AI_COMPANION_CONSENT_VERSION, adult_confirmed=True)
                 assert service.consent_is_current(await service.consent_for(db, user.id))
                 assert len(list((await db.execute(select(AICompanionEntry))).scalars())) == 1
+    asyncio.run(run())
+
+
+def test_mentor_context_reads_only_requested_sections_and_owned_records(monkeypatch):
+    from fastapi import Response
+    from src.app.modules.users.me.companion import mentor_context
+    from src.app.services.ai.companion.mentor_context import MentorContextRequest
+    from src.app.services.ai.data_consent import AI_DATA_CONSENT_VERSION, AIDataConsentPayload, set_ai_data_consent
+
+    monkeypatch.setattr(config, "AI_COMPANION_ENABLED", True)
+
+    async def run():
+        async with database() as (db, user):
+            await enable(db, user)
+            await set_ai_data_consent(db, user.id, AIDataConsentPayload(granted=True, version=AI_DATA_CONSENT_VERSION))
+            other = User(name="Other", surname="Companion", password_hash="not-a-password")
+            db.add(other)
+            await db.flush()
+            await enable(db, other)
+            now = service.now_utc()
+            macros = Nutrition(kcal=100, protein=10, fat=0, carbs=15)
+            for owner, name in [(user, "Рис с овощами"), (user, "Суп"), (other, "Рис с рыбой")]:
+                await act(db, owner, "entry", entry=EntryData(kind="meal", name=name, occurred_at=now, nutrition=macros))
+            response = Response()
+            result = await mentor_context(MentorContextRequest(sections=["records"], diary_kind="meal", query="Рис"), response, user, db)
+            assert result["ok"] is True
+            assert response.headers["cache-control"] == "no-store"
+            assert set(result["data"]) == {"as_of", "timezone", "records"}
+            assert [item["data"]["name"] for item in result["data"]["records"]["entries"]] == ["Рис с овощами"]
+            nutrition = await mentor_context(MentorContextRequest(sections=["nutrition"]), Response(), user, db)
+            assert nutrition["data"]["nutrition"]["logged_today"]["kcal"] == "200"
+            assert "profile" not in nutrition["data"]
+
     asyncio.run(run())
 
 

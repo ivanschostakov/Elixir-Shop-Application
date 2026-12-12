@@ -5,7 +5,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import delete, select, update
+from sqlalchemy import Text, cast, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -175,10 +175,12 @@ async def current_plan(db: AsyncSession, user_id: int):
     return (await db.execute(select(AICompanionPlan).where(AICompanionPlan.user_id == user_id, AICompanionPlan.is_current.is_(True)).order_by(AICompanionPlan.id.desc()).limit(1))).scalar_one_or_none()
 
 
-async def entries_for(db, user_id, start, end, kind=None, limit=200, *, course_checkins=False):
+async def entries_for(db, user_id, start, end, kind=None, limit=200, *, course_checkins=False, query=None):
     stmt = select(AICompanionEntry).where(AICompanionEntry.user_id == user_id, AICompanionEntry.occurred_at >= start, AICompanionEntry.occurred_at < end)
     if kind:
         stmt = stmt.where(AICompanionEntry.kind == kind)
+    if query:
+        stmt = stmt.where(cast(AICompanionEntry.data, Text).icontains(query, autoescape=True))
     if course_checkins:
         stmt = stmt.where(AICompanionEntry.kind == "wellbeing", AICompanionEntry.data["course_checkin"].as_string().is_not(None))
     return list((await db.execute(stmt.order_by(AICompanionEntry.occurred_at.desc(), AICompanionEntry.id.desc()).limit(limit))).scalars().all())

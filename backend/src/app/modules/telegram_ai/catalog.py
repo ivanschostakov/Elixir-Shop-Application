@@ -1,4 +1,4 @@
-"""Read-only catalog boundary for the Telegram AI. No cart or customer tools."""
+"""Read-only app catalog shared by the mobile Mentor and Telegram AI."""
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
