@@ -7,6 +7,9 @@ AI_COMPANION_CONSENT_VERSION = "companion-v1"
 # Stable, dedicated Fernet key. Without it the private notes feature is disabled.
 AI_COMPANION_HEALTH_KEY = _env("AI_COMPANION_HEALTH_KEY", "")
 
+# Opt-in OpenAI request and response tracing for a single app account.
+AI_REQUEST_TRACE_USER_ID = _int_env("AI_REQUEST_TRACE_USER_ID", 0)
+
 # Dedicated Telegram bot bridge. Native attestation requirements remain unchanged.
 TELEGRAM_AI_BRIDGE_ENABLED = _bool_env("TELEGRAM_AI_BRIDGE_ENABLED", False)
 TELEGRAM_AI_BRIDGE_SECRET = _env("TELEGRAM_AI_BRIDGE_SECRET", "")

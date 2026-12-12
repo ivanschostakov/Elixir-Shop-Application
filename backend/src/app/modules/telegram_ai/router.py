@@ -138,6 +138,7 @@ async def start(payload: Start, db: AsyncSession = Depends(get_db)):
 @telegram_ai_router.post("/mentor/messages")
 async def message(payload: MessageInput, request: Request, db: AsyncSession = Depends(get_db)):
     from src.app.services.ai.chat import send_user_chat_message
+    from src.app.services.ai.request_trace import trace_ai_account
     from src.app.services.rate_limit import enforce_rate_limit
     user = await owned_user(db, payload.telegram_user_id)
     await enforce_rate_limit(request, scope="telegram_mentor", limit=10, window_seconds=60, key=str(user.id))
@@ -161,11 +162,12 @@ async def message(payload: MessageInput, request: Request, db: AsyncSession = De
             if total > 20_000_000:
                 raise HTTPException(413, "Вложения слишком большие")
             uploads.append(UploadFile(filename=item.filename, file=BytesIO(data), headers=Headers({"content-type": item.content_type})))
-        async with asyncio.timeout(540):
-            result = await send_user_chat_message(db, user=user, text=payload.text, attachments=uploads,
-                professor_client=get_professor_client(), allow_commerce=True, companion_profile=profile,
-                client_request_id="tg:" + payload.request_key[:61], dialogue_protocol=2,
-                telegram_transport=True, bot_model_override=payload.model)
+        with trace_ai_account(user.id, request.url.path):
+            async with asyncio.timeout(540):
+                result = await send_user_chat_message(db, user=user, text=payload.text, attachments=uploads,
+                    professor_client=get_professor_client(), allow_commerce=True, companion_profile=profile,
+                    client_request_id="tg:" + payload.request_key[:61], dialogue_protocol=2,
+                    telegram_transport=True, bot_model_override=payload.model)
         source = (await db.execute(select(AIMessage).where(AIMessage.user_id == user.id, AIMessage.client_request_id == "tg:" + payload.request_key[:61]))).scalar_one()
         next_user_id = (await db.execute(select(func.min(AIMessage.id)).where(AIMessage.user_id == user.id, AIMessage.id > source.id, AIMessage.sender == "user"))).scalar()
         replies = list((await db.execute(select(AIMessage).where(AIMessage.user_id == user.id, AIMessage.id > source.id, AIMessage.id < (next_user_id or 2**63-1), AIMessage.sender == "ai").order_by(AIMessage.id))).scalars())

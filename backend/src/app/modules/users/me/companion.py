@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import config
-from src.app.modules.auth.dependencies import get_current_user
+from src.app.modules.auth.dependencies import get_current_user, trace_current_user_ai
 from src.app.services.ai.companion import service
 from src.app.services.ai.companion.course_catalog import (
     available_course_products, course_category_index, course_product_cards, course_product_links, saved_course_products,
@@ -36,7 +36,7 @@ from src.database import get_db
 from src.database.models import User
 from .schemas.ai_chat import AIChatResponse
 
-companion_router = APIRouter(prefix="/ai-chat/companion", tags=["ai_companion"])
+companion_router = APIRouter(prefix="/ai-chat/companion", tags=["ai_companion"], dependencies=[Depends(trace_current_user_ai)])
 
 
 def device_timezone(request):

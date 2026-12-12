@@ -8,6 +8,7 @@ from src.app.services.admin.permissions import (
     AdminContext,
     get_current_admin_context,
 )
+from src.app.services.ai.request_trace import trace_ai_account
 from src.app.services.security import decode_access_token
 from src.database import get_db
 from src.database.crud.auth.user import get_user_by_id
@@ -38,6 +39,11 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
     if request is not None:
         request.state.user_session = user_session
     return user
+
+
+async def trace_current_user_ai(request: Request, user: User = Depends(get_current_user)):
+    with trace_ai_account(user.id, request.url.path):
+        yield
 
 
 async def get_optional_current_user(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme), db: AsyncSession = Depends(get_db)) -> User | None:

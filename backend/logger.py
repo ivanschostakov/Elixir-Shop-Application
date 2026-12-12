@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 from config import LOGS_DIR
+from src.app.services.ai.request_trace import configure_trace_logging
 
 
 class PerLoggerFileHandler(logging.Handler):
@@ -59,6 +60,7 @@ def setup_logging():
     root.handlers.clear()
     root.addHandler(sh)
     root.addHandler(ph)
+    configure_trace_logging(LOGS_DIR, fmt)
 
     for noisy_logger in ("httpx", "httpcore"):
         logging.getLogger(noisy_logger).setLevel(logging.WARNING)

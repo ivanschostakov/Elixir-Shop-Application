@@ -4,7 +4,6 @@ import json
 import logging
 import mimetypes
 import time
-import httpx
 
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -17,6 +16,7 @@ from openai.types.responses.tool import CodeInterpreter, CodeInterpreterContaine
 from config import AI_CONVERSATION_HARD_INPUT_TOKENS, AI_CONVERSATION_SOFT_INPUT_TOKENS, OPENAI_API_KEY, OPENAI_PROXY_URL
 from src.app.services.ai.chat_tools import tool_output_json
 from src.app.services.ai.companion.course_trace import trace_openai_call
+from src.app.services.ai.request_trace import TracingOpenAIHttpClient
 
 from .enums import BotModel
 
@@ -82,8 +82,8 @@ class ProfessorClient(AsyncClient):
     def __init__(self, api_key: str | None = OPENAI_API_KEY, proxy_url: str | None = OPENAI_PROXY_URL, **client_options):
         normalized_proxy_url = (proxy_url or "").strip() or None
         http_client = client_options.pop("http_client", None)
-        if http_client is None and normalized_proxy_url:
-            http_client = httpx.AsyncClient(proxy=normalized_proxy_url)
+        if http_client is None:
+            http_client = TracingOpenAIHttpClient(proxy=normalized_proxy_url, follow_redirects=not normalized_proxy_url)
         super().__init__(api_key=api_key, http_client=http_client, **client_options)
         self.__logger = logging.getLogger(self.__class__.__name__)
 

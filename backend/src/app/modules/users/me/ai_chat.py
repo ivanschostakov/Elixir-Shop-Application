@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 
 from config import AI_CHAT_MAX_AUDIO_BYTES
-from src.app.modules.auth.dependencies import get_current_user
+from src.app.modules.auth.dependencies import get_current_user, trace_current_user_ai
 from src.app.modules.users.me.schemas import (
     AIChatActionPayload,
     AIChatActionResponse,
@@ -26,7 +26,7 @@ from src.integrations.ai import get_professor_client
 if TYPE_CHECKING:
     from src.integrations.ai.client import ProfessorClient
 
-ai_chat_router = APIRouter(prefix="/ai-chat", tags=["ai_chat"])
+ai_chat_router = APIRouter(prefix="/ai-chat", tags=["ai_chat"], dependencies=[Depends(trace_current_user_ai)])
 
 
 @ai_chat_router.get("/data-consent")
