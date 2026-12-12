@@ -20,6 +20,14 @@ class CatalogRequest(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
 
 
+def catalog_product_ids(result):
+    ids = {p["product_id"] for p in result.get("items", [])}
+    if result.get("product"): ids.add(result["product"]["product_id"])
+    if result.get("product_id"): ids.add(result["product_id"])
+    if result.get("variant"): ids.add(result["variant"]["product_id"])
+    return ids
+
+
 def apply_visibility(result, products, policy):
     def variant(item):
         product = products.get(item["product_id"])
@@ -46,10 +54,7 @@ async def read_catalog(db, payload: CatalogRequest):
     result = await ShopAIToolExecutor(db, user_id=0).execute(payload.name, payload.arguments)
     if not result.get("ok"):
         return {"ok": False, "error": result.get("error", "catalog_unavailable")}
-    ids = {p["product_id"] for p in result.get("items", [])}
-    if result.get("product"): ids.add(result["product"]["product_id"])
-    if result.get("product_id"): ids.add(result["product_id"])
-    if result.get("variant"): ids.add(result["variant"]["product_id"])
+    ids = catalog_product_ids(result)
     products = {p.id: p for p in (await db.execute(select(Product).options(selectinload(Product.products_by_category).selectinload(ProductByCategory.category)).where(Product.id.in_(ids)))).scalars()} if ids else {}
     apply_visibility(result, products, await get_stock_visibility_policy(db))
     return {**result, "source": "mobile_app_catalog", "currency": "RUB",

@@ -48,6 +48,7 @@ class CompanionToolExecutor:
         self.catalog_read_allowed = catalog_read_allowed
         self.app_tools = app_tools
         self.calls = []
+        self.catalog_product_ids: set[int] = set()
         self.meal_context = None
 
     async def execute(self, name, arguments=None):
@@ -66,9 +67,11 @@ class CompanionToolExecutor:
             self.calls.append({"tool_name": name, "ok": result["ok"]})
             return result
         if self.catalog_read_allowed:
-            from src.app.modules.telegram_ai.catalog import CATALOG_NAMES, CatalogRequest, read_catalog
+            from src.app.modules.telegram_ai.catalog import CATALOG_NAMES, CatalogRequest, catalog_product_ids, read_catalog
             if name in CATALOG_NAMES:
                 result = await read_catalog(self.db, CatalogRequest(name=name, arguments=args))
+                if result.get("ok"):
+                    self.catalog_product_ids.update(catalog_product_ids(result))
                 self.calls.append({"tool_name": name, "ok": result.get("ok", False)})
                 return result
         if self.dialogue:

@@ -12,7 +12,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from config import AI_CHAT_ACTION_SECRET, AI_CHAT_ACTION_TOKEN_TTL_SECONDS
+from src.app.services.catalog_merchandising import apply_percent_discount, product_catalog_discount_percent
+from src.app.services.stock_visibility import StockVisibilityPolicy, get_stock_visibility_policy
 from .schemas import StructuredAIChatOutput, StructuredProductRef, AIActionTokenPayload
+from src.database.models import ProductByCategory
 from src.database.models.catalog.product import Product
 from src.database.models.catalog.variant import Variant
 from src.database.schemas import (
@@ -209,7 +212,7 @@ def _action_rows_from_button_rows(*, actions: list[AIInteractiveAction], button_
     return rows[:8]
 
 
-async def _load_products(session: AsyncSession, product_ids: set[int]) -> dict[int, Product]:
+async def _load_products(session: AsyncSession, product_ids: set[int], *, public_catalog: bool = False) -> dict[int, Product]:
     if not product_ids:
         return {}
     stmt = (
@@ -217,6 +220,10 @@ async def _load_products(session: AsyncSession, product_ids: set[int]) -> dict[i
         .options(selectinload(Product.variants))
         .where(Product.id.in_(product_ids), Product.is_visible_in_app.is_(True))
     )
+    if public_catalog:
+        stmt = stmt.where(Product.archived.is_(False)).options(
+            selectinload(Product.products_by_category).selectinload(ProductByCategory.category),
+        )
     products = list((await session.execute(stmt)).scalars().all())
     return {product.id: product for product in products}
 
@@ -236,12 +243,24 @@ async def _load_variants(session: AsyncSession, variant_ids: set[int]) -> dict[i
     return {variant.id: variant for variant in variants}
 
 
-def _build_product_card(product: Product, ref: StructuredProductRef) -> AIInteractiveProductCard:
-    in_stock_variants = [variant for variant in product.variants if not variant.archived and variant.stock > 0]
-    shown_variants = in_stock_variants[:6]
+def _build_product_card(
+    product: Product, ref: StructuredProductRef, *, stock_policy: StockVisibilityPolicy | None = None,
+) -> AIInteractiveProductCard:
+    discount = product_catalog_discount_percent(product) if stock_policy is not None else None
+    variant_rows = []
+    for variant in product.variants:
+        stock = stock_policy.visible_stock(variant.stock, product) if stock_policy is not None else variant.stock
+        if variant.archived or stock <= 0:
+            continue
+        variant_rows.append(AIInteractiveVariant(
+            id=variant.id, sku=variant.sku, name=variant.name, stock=stock,
+            price=apply_percent_discount(variant.price, discount) if discount is not None else variant.price,
+            image_url=_variant_image_url(variant), in_stock=True,
+        ))
+        if len(variant_rows) == 6:
+            break
     action_id_by_key: dict[str, str] = {}
     requested_button_keys = {alias for row in ref.button_rows for key in row for alias in _button_key_aliases(key)}
-    variant_rows = [AIInteractiveVariant(id=variant.id, sku=variant.sku, name=variant.name, stock=max(0, variant.stock), price=variant.price, image_url=_variant_image_url(variant), in_stock=variant.stock > 0) for variant in shown_variants]
     actions = [AIInteractiveAction(
         id=_make_action_id("product", product.id, "open"),
         type="open_product",
@@ -251,7 +270,7 @@ def _build_product_card(product: Product, ref: StructuredProductRef) -> AIIntera
     )]
     action_id_by_key["open_product"] = actions[0].id
 
-    for variant in shown_variants[:3]:
+    for variant in variant_rows[:3]:
         action = AIInteractiveAction(
             id=_make_action_id("product", product.id, "variant", variant.id),
             type="add_to_basket",
@@ -303,16 +322,21 @@ def _build_product_card(product: Product, ref: StructuredProductRef) -> AIIntera
         title=product.name,
         reason=_truncate(ref.reason, 500),
         image_url=product.image_url,
-        in_stock=bool(in_stock_variants),
+        in_stock=bool(variant_rows),
         variants=variant_rows,
         actions=actions,
         action_rows=action_rows,
     )
 
 
-async def build_ai_interactive_payload(session: AsyncSession, structured_output: StructuredAIChatOutput) -> AIInteractivePayload | None:
+async def build_ai_interactive_payload(
+    session: AsyncSession, structured_output: StructuredAIChatOutput, *, public_catalog: bool = False,
+) -> AIInteractivePayload | None:
     product_ids = {ref.product_id for ref in structured_output.product_refs}
-    products_by_id = await _load_products(session, product_ids)
+    if not product_ids:
+        return None
+    products_by_id = await _load_products(session, product_ids, public_catalog=public_catalog)
+    stock_policy = await get_stock_visibility_policy(session) if public_catalog and products_by_id else None
 
     cards: list[AIInteractiveProductCard] = []
     seen_product_ids: set[int] = set()
@@ -320,7 +344,7 @@ async def build_ai_interactive_payload(session: AsyncSession, structured_output:
         product = products_by_id.get(ref.product_id)
         if product is None or product.id in seen_product_ids: continue
         seen_product_ids.add(product.id)
-        cards.append(_build_product_card(product, ref))
+        cards.append(_build_product_card(product, ref, stock_policy=stock_policy))
 
     if not cards: return None
     return AIInteractivePayload(cards=cards)

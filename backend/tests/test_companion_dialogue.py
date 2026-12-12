@@ -1,5 +1,6 @@
 import asyncio
 from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
 
 import pytest
 from fastapi import HTTPException
@@ -355,6 +356,78 @@ def test_v2_provider_roundtrip_retry_and_read_only_catalog(monkeypatch):
             assert len(repeat.chat.messages) == 2
             assert len(list((await db.execute(select(AICompanionEntry))).scalars())) == 1
             professor.send_message_v2.assert_awaited_once()
+    asyncio.run(run())
+
+
+@db_test
+def test_mobile_mentor_catalog_card_and_explicit_basket_action(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from src.app.services.ai import chat as chat_service
+    from src.database.models import BasketItem, CatalogSettings, Product, Variant
+    from src.database.schemas.ai.chat import AIChatWithMessagesRead
+
+    monkeypatch.setattr(chat_service, "send_ai_reply_notification", AsyncMock())
+    monkeypatch.setattr(chat_service, "record_customer_event_safe", AsyncMock())
+
+    async def run():
+        async with database() as (db, user):
+            profile = await enable(db, user)
+            await set_ai_data_consent(db, user.id, AIDataConsentPayload(granted=True, version=AI_DATA_CONSENT_VERSION))
+            product = Product(sku="MENTOR-CARD", name="Catalog test item", in_stock=True, discount_percent=Decimal("15"))
+            unrelated = Product(sku="OTHER-CARD", name="Unrelated item", in_stock=True)
+            db.add_all([product, unrelated, CatalogSettings(id=1, stock_reduction_enabled=True, stock_reduction=2)])
+            await db.flush()
+            available = Variant(product_id=product.id, name="Full pack", price=Decimal("100"), stock=7)
+            unavailable = Variant(product_id=product.id, name="Small pack", price=Decimal("50"), stock=2)
+            db.add_all([available, unavailable])
+            await db.commit()
+
+            async def reply(**kwargs):
+                lookup = await kwargs["function_tool_executor"]("get_catalog_product", {"product_id": product.id})
+                assert lookup["ok"] and lookup["product"]["product_id"] == product.id
+                return {
+                    "structured_output": {
+                        "assistant_text": "Есть полная упаковка.",
+                        "product_refs": [
+                            {"product_id": product.id, "variant_id": available.id, "reason": "Полная упаковка доступна",
+                             "requested_actions": ["open_product", "checkout"], "button_rows": [["checkout"]]},
+                            {"product_id": unrelated.id, "reason": "Не запрашивался через каталог"},
+                        ],
+                        "basket_addition": {"items": [{"variant_id": available.id, "quantity": 2}]},
+                    },
+                    "conversation_id": "conv_mentor_turn", "openai_model": "mock",
+                }
+
+            provider = SimpleNamespace(
+                create_conversation=AsyncMock(return_value="conv_mock"),
+                send_message_v2=AsyncMock(side_effect=reply),
+            )
+            result = await chat_service.send_user_chat_message(
+                db, user=user, text="Покажи Catalog test item", attachments=None, professor_client=provider,
+                allow_commerce=False, companion_profile=profile, dialogue_protocol=2, client_request_id="mentor-catalog-card",
+            )
+            assert not result.basket_updated
+            assert (await db.scalars(select(BasketItem))).first() is None
+            read = AIChatWithMessagesRead.model_validate(result.chat)
+            message = read.messages[-1]
+            assert read.scope == "mentor"
+            card, = message.interactive.cards
+            assert card.product_id == product.id
+            variant, = card.variants
+            assert variant.id == available.id and variant.price == Decimal("85") and variant.stock == 5
+            assert {action.type for action in card.actions} == {"open_product", "add_to_basket", "open_checkout"}
+            add = next(action for action in card.actions if action.type == "add_to_basket")
+            action_request = dict(message_id=message.id, action_id=add.id, action_token=add.action_token, quantity=1)
+            with pytest.raises(HTTPException) as wrong_owner:
+                await chat_service.perform_user_ai_chat_action(db, user=SimpleNamespace(id=user.id + 1), **action_request)
+            assert wrong_owner.value.status_code == 403
+            added = await chat_service.perform_user_ai_chat_action(db, user=user, **action_request)
+            again = await chat_service.perform_user_ai_chat_action(db, user=user, **action_request)
+            assert added.basket_item_id == again.basket_item_id
+            basket_item, = (await db.scalars(select(BasketItem))).all()
+            assert basket_item.variant_id == available.id and basket_item.quantity == 1
+
     asyncio.run(run())
 
 

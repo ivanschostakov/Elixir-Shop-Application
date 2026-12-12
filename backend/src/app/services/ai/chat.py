@@ -303,6 +303,7 @@ async def get_or_create_user_chat(db: AsyncSession, *, user: User, professor_cli
 async def send_user_chat_message(db: AsyncSession, *, user: User, text: str, attachments: list[UploadFile] | None, professor_client: "ProfessorClient", allow_commerce: bool = True, companion_profile=None, client_request_id: str | None = None, dialogue_protocol: int = 1, telegram_transport: bool = False, bot_model_override: BotModel | None = None, meal_estimate: bool = False, nutrition_help: str | None = None, workout_request=None, course_help=None) -> AIChatSendResult:
     preview_only = meal_estimate or workout_request is not None
     mobile_mentor = companion_profile is not None and not telegram_transport
+    mentor_product_cards = mobile_mentor and not preview_only
     if workout_request is not None and (meal_estimate or companion_profile is None or not client_request_id):
         raise HTTPException(422, "Черновик тренировок требует профиля и отдельного ключа запроса")
     if nutrition_help not in {None, "suggest", "product"} or nutrition_help and not meal_estimate:
@@ -635,12 +636,20 @@ async def send_user_chat_message(db: AsyncSession, *, user: User, text: str, att
                 structured_output = structured_output.model_copy(update={"basket_addition": None})
             else:
                 structured_output = structured_output.model_copy(update={"companion_proposals": []})
-            if not allow_commerce:
+            if mobile_mentor:
+                verified_product_ids = tool_executor.catalog_product_ids if mentor_product_cards else set()
+                structured_output = structured_output.model_copy(update={
+                    "product_refs": [ref for ref in structured_output.product_refs if ref.product_id in verified_product_ids],
+                })
+            elif not allow_commerce:
                 # Enforce this even if a generated reply ignores the prompt.
                 structured_output = structured_output.model_copy(update={"product_refs": [], "basket_addition": None})
             reply_text = structured_output.assistant_text.strip() or reply_text
             assistant_context["structured_output"] = structured_output.model_dump(mode="json", exclude_none=True)
-            interactive_payload = await build_ai_interactive_payload(db, structured_output) if allow_commerce else None
+            if mentor_product_cards:
+                interactive_payload = await build_ai_interactive_payload(db, structured_output, public_catalog=True)
+            elif allow_commerce:
+                interactive_payload = await build_ai_interactive_payload(db, structured_output)
             if interactive_payload is not None:assistant_context["interactive"] = interactive_payload.model_dump(mode="json", exclude_none=True)
             if structured_output.basket_addition is not None:
                 applied_items: list[dict[str, int]] = []
@@ -779,7 +788,10 @@ async def send_user_chat_message(db: AsyncSession, *, user: User, text: str, att
 
 
 async def _get_locked_ai_message_for_action(session: AsyncSession, *, message_id: int, user_id: int) -> AIMessage | None:
-    stmt = select(AIMessage).join(AIChat, AIChat.id == AIMessage.chat_id).options(selectinload(AIMessage.attachments)).where(AIMessage.id == message_id, AIMessage.user_id == user_id, AIMessage.sender == MessageSender.AI, AIChat.scope == "ordinary").with_for_update(of=AIMessage)
+    stmt = select(AIMessage).join(AIChat, AIChat.id == AIMessage.chat_id).options(selectinload(AIMessage.attachments)).where(
+        AIMessage.id == message_id, AIMessage.user_id == user_id, AIMessage.sender == MessageSender.AI,
+        AIChat.scope.in_(("ordinary", "mentor")),
+    ).with_for_update(of=AIMessage)
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
