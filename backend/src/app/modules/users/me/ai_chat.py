@@ -5,6 +5,7 @@ from starlette import status
 
 from config import AI_CHAT_MAX_AUDIO_BYTES
 from src.app.modules.auth.dependencies import get_current_user, trace_current_user_ai
+from src.app.modules.users.me.ai_maintenance import maintenance_chat, require_ai_expert_online
 from src.app.modules.users.me.schemas import (
     AIChatActionPayload,
     AIChatActionResponse,
@@ -53,12 +54,16 @@ async def download_private_attachment(attachment_id: int, db: AsyncSession = Dep
 
 @ai_chat_router.get("", response_model=AIChatResponse, status_code=status.HTTP_200_OK)
 async def get_my_ai_chat(db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user), _app_integrity: None = Depends(require_app_integrity("ai-chat:read"))) -> AIChatResponse:
+    if notice := maintenance_chat(current_user.id, "ordinary"):
+        return notice
     chat = await get_ai_chat_by_user_id(db, current_user.id)
     return AIChatResponse(chat=chat, last_turn=None)
 
 
 @ai_chat_router.post("", response_model=AIChatResponse, status_code=status.HTTP_200_OK)
 async def send_my_ai_chat_message(request: Request, text: str = Form(...), attachments: list[UploadFile] | None = File(default=None), chat_mode: Literal["ordinary"] | None = Form(default=None), db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user), professor_client: "ProfessorClient" = Depends(get_professor_client), _app_integrity: None = Depends(require_app_integrity("ai-chat:send"))) -> AIChatResponse:
+    if notice := maintenance_chat(current_user.id, "ordinary"):
+        return notice
     await require_ai_data_consent(db, current_user.id)
     import config
     if config.AI_COMPANION_ENABLED and chat_mode != "ordinary":
@@ -101,6 +106,7 @@ async def perform_my_ai_chat_action(payload: AIChatActionPayload, request: Reque
 
 @ai_chat_router.post("/transcribe", response_model=AIChatTranscriptionResponse, status_code=status.HTTP_200_OK)
 async def transcribe_my_ai_chat_voice_message(request: Request, audio: UploadFile = File(...), db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user), professor_client: "ProfessorClient" = Depends(get_professor_client), _app_integrity: None = Depends(require_app_integrity("ai-chat:transcribe"))) -> AIChatTranscriptionResponse:
+    require_ai_expert_online()
     await require_ai_data_consent(db, current_user.id)
     await ensure_app_ai_access(db, request=request, user=current_user)
     await record_app_ai_activity(db, request=request, user=current_user, event_type="transcription_requested")

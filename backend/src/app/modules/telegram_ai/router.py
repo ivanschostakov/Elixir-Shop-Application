@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import Headers
 
 import config
+from src.app.modules.users.me.ai_maintenance import require_ai_expert_online
 from src.database import get_db
 from src.database.models import AIMessage, User
 from src.database.models.ai.companion import AICompanionReminder
@@ -135,7 +136,7 @@ async def start(payload: Start, db: AsyncSession = Depends(get_db)):
     return {"ok": True, "timezone": state["profile"]["settings"]["timezone"], "after_id": latest}
 
 
-@telegram_ai_router.post("/mentor/messages")
+@telegram_ai_router.post("/mentor/messages", dependencies=[Depends(require_ai_expert_online)])
 async def message(payload: MessageInput, request: Request, db: AsyncSession = Depends(get_db)):
     from src.app.services.ai.chat import send_user_chat_message
     from src.app.services.ai.request_trace import trace_ai_account

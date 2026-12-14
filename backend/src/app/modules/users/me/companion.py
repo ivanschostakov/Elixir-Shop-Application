@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import config
 from src.app.modules.auth.dependencies import get_current_user, trace_current_user_ai
+from src.app.modules.users.me.ai_maintenance import maintenance_chat, require_ai_expert_online
 from src.app.services.ai.companion import service
 from src.app.services.ai.companion.course_catalog import (
     available_course_products, course_category_index, course_product_cards, course_product_links, saved_course_products,
@@ -203,7 +204,7 @@ class CourseGoalRequest(StrictModel):
     language: Literal["ru", "en", "kz"] = "ru"
 
 
-@companion_router.post("/course-goal", response_model=CourseGoalSummary)
+@companion_router.post("/course-goal", response_model=CourseGoalSummary, dependencies=[Depends(require_ai_expert_online)])
 async def course_goal(payload: CourseGoalRequest, request: Request, user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
     from openai import APIError
     from src.app.services.rate_limit import enforce_rate_limit
@@ -247,7 +248,7 @@ async def course_questionnaire(db, user, payload):
     return profile, {"answers": answers, "medical": medical, "profile": details, "language": payload.language}
 
 
-@companion_router.post("/course-review", response_model=CourseReview)
+@companion_router.post("/course-review", response_model=CourseReview, dependencies=[Depends(require_ai_expert_online)])
 async def course_review(payload: CourseReviewRequest, request: Request, user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
     from openai import APIError
     from src.app.services.rate_limit import enforce_rate_limit
@@ -329,7 +330,7 @@ async def course_review(payload: CourseReviewRequest, request: Request, user: Us
     )
 
 
-@companion_router.post("/course-draft", response_model=CourseDraft)
+@companion_router.post("/course-draft", response_model=CourseDraft, dependencies=[Depends(require_ai_expert_online)])
 async def course_draft(payload: CourseDraftRequest, request: Request, user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
     if not trace_enabled(user.id):
         return await build_course_draft(payload, request, user, db)
@@ -562,7 +563,7 @@ class MealEstimateRead(StrictModel):
     next_meal: MealSuggestionContext | None = None
 
 
-@companion_router.post("/workout-draft", response_model=WorkoutDraftRead)
+@companion_router.post("/workout-draft", response_model=WorkoutDraftRead, dependencies=[Depends(require_ai_expert_online)])
 async def workout_draft(request: Request, payload: str = Form(..., max_length=200000), client_request_id: str = Form(..., min_length=8, max_length=64), attachments: list[UploadFile] | None = File(None), user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
     try:
         draft_request = WorkoutDraftRequest.model_validate_json(payload)
@@ -578,12 +579,16 @@ async def workout_draft(request: Request, payload: str = Form(..., max_length=20
 @companion_router.post("/messages")
 async def message(request: Request, text: str = Form(...), client_request_id: str = Form(..., min_length=8, max_length=64), attachments: list[UploadFile] | None = File(None), dialogue_protocol: int | None = Form(None), user: User = Depends(native_access), db: AsyncSession = Depends(get_db),
                   course_event_id: int | None = Form(None, gt=0), course_language: Literal["ru", "en", "kz"] = Form("ru")):
+    if notice := maintenance_chat(user.id, "mentor"):
+        return notice
     return await _message(request, text, client_request_id, attachments, dialogue_protocol, user, db,
                           course_event_id=course_event_id, course_language=course_language)
 
 
 @companion_router.get("/messages", response_model=AIChatResponse)
 async def read_messages(user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
+    if notice := maintenance_chat(user.id, "mentor"):
+        return notice
     from src.database.crud.ai.chat import get_ai_chat_by_user_id
     profile = await service.profile_for(db, user.id)
     if profile is None or not profile.enabled:
@@ -592,7 +597,7 @@ async def read_messages(user: User = Depends(native_access), db: AsyncSession = 
     return AIChatResponse(chat=await get_ai_chat_by_user_id(db, user.id, scope="mentor"), last_turn=None)
 
 
-@companion_router.post("/meal-estimate", response_model=MealEstimateRead)
+@companion_router.post("/meal-estimate", response_model=MealEstimateRead, dependencies=[Depends(require_ai_expert_online)])
 async def meal_estimate(request: Request, text: str = Form("", max_length=4000), client_request_id: str = Form(..., min_length=8, max_length=64), attachments: list[UploadFile] | None = File(None), user: User = Depends(native_access), db: AsyncSession = Depends(get_db), photo_attachment_id: int | None = Form(None, gt=0), original_id: int | None = Form(None, gt=0), original_version: int | None = Form(None, gt=0),
                         meal_type: Literal["breakfast", "lunch", "dinner", "extra"] | None = Form(None), meal_key: str | None = Form(None, max_length=64)):
     if isinstance(photo_attachment_id, int):
@@ -636,7 +641,7 @@ async def workout_library(from_date: date, to_date: date, user: User = Depends(n
     return {"entries": [service.dump(row) for row in sorted(rows.values(), key=lambda row: (row.occurred_at, row.id), reverse=True)], "may_have_more": len(recent) > 200 or len(running) > 50 or len(period) > 1000}
 
 
-@companion_router.post("/nutrition-help", response_model=MealEstimateRead)
+@companion_router.post("/nutrition-help", response_model=MealEstimateRead, dependencies=[Depends(require_ai_expert_online)])
 async def nutrition_help(request: Request, mode: Literal["suggest", "product"] = Form(...), text: str = Form("", max_length=4000), client_request_id: str = Form(..., min_length=8, max_length=64), attachments: list[UploadFile] | None = File(None), user: User = Depends(native_access), db: AsyncSession = Depends(get_db)):
     if not text.strip() and not attachments:
         raise HTTPException(422, "Напишите вопрос или добавьте фото")

@@ -17,6 +17,7 @@ class AIChatResponse(BaseModel):
     chat: AIChatWithMessagesRead | None
     last_turn: AIChatTurnMetaRead | None = None
     basket: BasketRead | None = None
+    maintenance: bool = False
 
 
 class AIChatActionPayload(BaseModel):
