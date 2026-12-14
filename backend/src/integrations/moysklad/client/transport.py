@@ -3,6 +3,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo
 import httpx
 from fastapi import HTTPException
 from config import MOY_SKLAD_BASE_URL, MOY_SKLAD_INCLUDED_PRODUCT_IDS, MOY_SKLAD_TIMEOUT_SECONDS, MOY_SKLAD_TOKEN, REDIS_URL, UFA_TZ
@@ -16,6 +17,7 @@ from .utils import moysklad_money
 
 _REFERENCE_LISTS = frozenset({"/entity/organization", "/entity/store", "/entity/country", "/entity/region"})
 _DELIVERY_NAME = "Доставка заказа"
+_MOYSKLAD_TZ = ZoneInfo("Europe/Moscow")
 
 
 class TransportMixin:
@@ -54,8 +56,9 @@ class TransportMixin:
 
     @staticmethod
     def _format_moment(moment: datetime) -> str:
-        normalized = moment if moment.tzinfo is not None else moment.replace(tzinfo=UFA_TZ)
-        return normalized.astimezone(UFA_TZ).strftime("%Y-%m-%d %H:%M:%S")
+        # Preserve the interpretation of legacy naive timestamps; the API expects MSK.
+        normalized = moment if moment.utcoffset() is not None else moment.replace(tzinfo=UFA_TZ)
+        return normalized.astimezone(_MOYSKLAD_TZ).strftime("%Y-%m-%d %H:%M:%S")
 
 
     async def client(self) -> httpx.AsyncClient:
