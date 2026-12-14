@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
@@ -50,6 +51,16 @@ class OpenAIUsageCost:
 
 
 _RATES: dict[str, tuple[OpenAITextRate, ...]] = {
+    "gpt-5.4": (
+        OpenAITextRate(
+            model_family="gpt-5.4",
+            effective_from=date.min,
+            input_usd_per_million=Decimal("2.50"),
+            cached_input_usd_per_million=Decimal("0.25"),
+            output_usd_per_million=Decimal("15.00"),
+            long_context_pricing=True,
+        ),
+    ),
     "gpt-5.6-sol": (
         OpenAITextRate(
             model_family="gpt-5.6-sol",
@@ -118,6 +129,8 @@ _RATES: dict[str, tuple[OpenAITextRate, ...]] = {
 
 def _model_family(model: str) -> str | None:
     normalized = model.strip().lower()
+    if re.fullmatch(r"gpt-5\.4(?:-\d{4}-\d{2}-\d{2})?", normalized):
+        return "gpt-5.4"
     if normalized == "gpt-5.6" or normalized.startswith("gpt-5.6-sol"):
         return "gpt-5.6-sol"
     for family in ("gpt-5.6-terra", "gpt-5.6-luna", "gpt-4.1-mini"):

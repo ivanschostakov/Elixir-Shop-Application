@@ -22,7 +22,7 @@ from .enums import BotModel
 
 FREE_VECTOR_STORE_ID = "vs_69e94b0c9e048191bf3cd7d79b6efbb6"
 PREMIUM_VECTOR_STORE_ID = "vs_69e94b468f6481919aec96887cf97ac9"
-AI_CHAT_MODEL = "gpt-5.6-sol"
+AI_CHAT_MODEL = "gpt-5.4"
 _professor_client: "ProfessorClient | None" = None
 course_review_trace = logging.getLogger("openai.course_review.trace")
 COURSE_WEB_DOMAINS = (

@@ -93,3 +93,17 @@ def test_file_search_tool_calls_are_included():
 
     assert result is not None
     assert result.cost_usd == Decimal("0.00750000")
+
+
+def test_gpt54_alias_and_snapshot_use_the_flagship_rate():
+    when = datetime(2026, 12, 14, tzinfo=timezone.utc)
+    for model in ("gpt-5.4", "gpt-5.4-2026-03-05"):
+        assert _cost(model, when, input_tokens=100_000, cached_tokens=50_000,
+                     output_tokens=10_000) == Decimal("0.28750000")
+    assert _cost("gpt-5.4", when, input_tokens=300_000, cached_tokens=100_000,
+                 output_tokens=10_000) == Decimal("1.27500000")
+    for model in ("gpt-5.4-mini", "gpt-5.4-pro-2026-03-05"):
+        assert calculate_openai_text_cost(
+            model=model, occurred_at=when, input_tokens=100_000,
+            cached_input_tokens=0, output_tokens=1_000,
+        ) is None

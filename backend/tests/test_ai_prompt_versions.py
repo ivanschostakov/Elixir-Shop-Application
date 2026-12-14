@@ -36,6 +36,6 @@ def test_ordinary_chat_uses_the_restored_tier_prompt(model, role, monkeypatch, t
     assert payload["instructions"] != other
     assert role in payload["instructions"]
     assert "### SECURITY / DEFENSE BLOCK" in payload["instructions"]
-    assert payload["model"] == "gpt-5.6-sol"
+    assert payload["model"] == "gpt-5.4"
     assert payload["reasoning"] == ProfessorClient._build_reasoning_payload(model)
     assert payload["conversation"] == {"id": "conv_test"}
