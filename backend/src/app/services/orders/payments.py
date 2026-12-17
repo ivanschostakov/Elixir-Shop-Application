@@ -7,7 +7,7 @@ import uuid
 from decimal import Decimal, InvalidOperation
 from sqlalchemy import select
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from ipaddress import ip_address
 from typing import Any
 from urllib.parse import urlsplit
@@ -766,7 +766,9 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
     urls = _intellectmoney_urls(request, order.id)
     ip_address = _detect_request_ip(request)
     user_name = " ".join(part for part in [order.recipient.name, order.recipient.surname] if part).strip() or f"Заказ {order.order_number}"
-    provider_expiry = await sbp_retries.start(session, order, order_number=provider_order_id)
+    expires_at, retry_supported = await sbp_retries.start(session, order, order_number=provider_order_id)
+    if expires_at <= datetime.now(timezone.utc):
+        raise HTTPException(409, "Время резерва истекло. Проверьте остатки и оформите заказ заново.")
     if automatic or direct:
         terms = _verified_terms(order)
     order = await update_order(
@@ -787,14 +789,12 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
         if automatic or direct:
             await _lock_provider_claim(session, order, None, terms)
         checkout_deadline.require_open(order)
-        expires_at = provider_expiry or (datetime.now() + timedelta(minutes=30))
-        expiry_arguments = {"expire_date": sbp_retries.expire_date(provider_expiry)} if provider_expiry else {}
         create_invoice_result = await _opening_bank_call(
             order, intellectmoney.create_invoice, order_id=provider_order_id,
             service_name=f"Заказ №{order.order_number}", amount_rub=order.grand_total,
             user_name=user_name, email=order.recipient.email, success_url=urls["success_url"],
             fail_url=urls["fail_url"], back_url=urls["back_url"], result_url=urls["result_url"],
-            preference="Sbp", **expiry_arguments,
+            preference="Sbp", expire_date=sbp_retries.expire_date(expires_at),
         )
 
         result_payload = create_invoice_result.get("Result") or {}
@@ -813,9 +813,9 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
         order = await update_order(session, order, OrderUpdate(payment_invoice_id=invoice_id), commit=True)
         if automatic or direct:
             await _lock_provider_claim(session, order, invoice_id, terms)
-        if owned_channel(order) or provider_expiry:
+        if owned_channel(order) or retry_supported:
             provider_invoice = await _verify_provider_purchase(order, invoice_id)
-            if provider_expiry:
+            if retry_supported:
                 sbp_retries.verify_expiry(order, provider_invoice)
         checkout_deadline.require_open(order)
         sbp_result = await _opening_bank_call(order, intellectmoney.sbp_payment, invoice_id=invoice_id, success_url=urls["success_url"], fail_url=urls["fail_url"], ip_address=ip_address)

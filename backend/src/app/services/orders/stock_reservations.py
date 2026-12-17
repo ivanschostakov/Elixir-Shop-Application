@@ -156,6 +156,7 @@ async def release_local_reservation(db, order):
 async def expire_local_reservations():
     from src.database import SessionLocal
     from src.app.services.admin.alerts import raise_admin_alert
+    from .manual_review import finish_expired_identity_review
 
     now = datetime.now(timezone.utc)
     stock = Order.checkout_snapshot["stock_reservation"]
@@ -201,6 +202,7 @@ async def expire_local_reservations():
                     await release_local_reservation(db, order)
                     order.is_canceled = True
                     order.payment_status = "canceled"
+                    await finish_expired_identity_review(db, order)
                     from .payment_effects import queue_payment_effects
                     await queue_payment_effects(db, order)
                     await db.commit()

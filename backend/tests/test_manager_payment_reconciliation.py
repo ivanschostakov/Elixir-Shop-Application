@@ -85,6 +85,33 @@ def test_waiting_does_not_poll_gateway_or_open_payment(case):
     case.db.add.assert_not_called()
 
 
+def test_moysklad_payment_without_offset_uses_moscow_time(case):
+    received_at = case.order.created_at + timedelta(minutes=22)
+    case.payment["moment"] = (received_at + timedelta(hours=3)).replace(tzinfo=None).isoformat(sep=" ")
+
+    assert apply(case) == {"order_id": 18, "paid": True}
+    assert case.order.payment_paid_at == received_at
+
+
+@pytest.mark.parametrize("gross_kopecks, expected", [
+    (300000, "к оплате деньгами было 0,00 ₽, на баланс приходилось 3 000,00 ₽"),
+    (300001, "отличается от суммы приложения до списания 3000.00 ₽"),
+])
+def test_pending_manager_balance_quote_does_not_compare_gross_to_cash(case, gross_kopecks, expected):
+    case.order.payment_provider = "manager"
+    case.order.payment_invoice_id = None
+    case.order.grand_total = Decimal("0.00")
+    case.order.checkout_snapshot["settlement_payment"] = {
+        "version": 1, "status": "awaiting_invoice", "counterparty_id": str(case.cid),
+        "gross_rubles": "3000.00", "quoted_cash_rubles": "0.00", "maximum_balance_rubles": "3000.00",
+    }
+    case.remote["sum"] = gross_kopecks
+
+    with pytest.raises(ValueError, match=expected):
+        asyncio.run(reconcile._moysklad_payment(case.client, case.order, None))
+    case.client.get_paymentin.assert_not_awaited()
+
+
 @pytest.mark.parametrize("problem, text", [
     ("price", "разница 0,01 ₽"),
     ("bonus", "списание бонусов"),

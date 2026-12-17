@@ -9,9 +9,10 @@ from sqlalchemy.orm import Session
 
 from src.app.modules.admin.orders import list_order_reviews
 from src.app.services.admin import jobs
+from src.app.services.benefits import app_welcome
 from src.app.services.orders import checkout_deadline, manager_delivery, manual_review, payments, sbp_retries
 from src.database import SessionLocal
-from src.database.models import AdminAlert, IntegrationRun, Order, OrderBenefitApplication
+from src.database.models import AdminAlert, IntegrationRun, LoyaltyBonusCredit, Order, OrderBenefitApplication
 from src.integrations.moysklad.identity import CounterpartyReviewRequired
 from test_automatic_checkout_db import _due, _run, checkout, guest_email, registered_user, stub_amocrm, variant_factory
 from test_orders_api import _get_order, sync_engine
@@ -25,11 +26,25 @@ def status(client, oid, headers):
 
 
 @pytest.mark.parametrize("source", ["basket", "draft"])
-def test_identity_review_keeps_order_without_reserving_or_charging(client, checkout, monkeypatch, source):
+@pytest.mark.parametrize("mobile_welcome", [False, True])
+def test_identity_review_keeps_order_without_reserving_or_charging(
+    client, checkout, registered_user, monkeypatch, source, mobile_welcome
+):
     candidates = [uuid4(), uuid4()]
     monkeypatch.setattr(manual_review, "unresolved_identity", AsyncMock(side_effect=CounterpartyReviewRequired(
         "телефону", [{"id": str(cid)} for cid in candidates])))
     monkeypatch.setattr("config.MOY_SKLAD_ORDER_SYNC_ENABLED", True)
+    if mobile_welcome:
+        monkeypatch.setitem(registered_user["headers"], "X-App-Platform", "ios")
+        now = datetime.now(timezone.utc)
+        uid = registered_user["user_id"]
+        with Session(sync_engine) as db:
+            db.add(LoyaltyBonusCredit(
+                user_id=uid, idempotency_key=f"welcome:user:{uid}", source_kind=app_welcome.KIND,
+                points=app_welcome.FACE_VALUE, status="local", earned_at=now, available_at=now,
+                expires_at=now + timedelta(days=5),
+            ))
+            db.commit()
     oid, headers = checkout.submit(source)
     order = _get_order(oid)
     assert order.checkout_snapshot[manual_review.IDENTITY]
@@ -52,6 +67,7 @@ def test_identity_review_keeps_order_without_reserving_or_charging(client, check
     assert set(page.items[0].counterparty_ids) == set(candidates)
     assert page.items[0].title_ru == "Найдено несколько карточек по телефону"
     assert str(candidates[0]) not in page.items[0].message
+    assert ("При оформлении действовала приветственная скидка" in page.items[0].message) == mobile_welcome
     checkout.export.assert_not_awaited()
     checkout.invoice.assert_not_awaited()
 

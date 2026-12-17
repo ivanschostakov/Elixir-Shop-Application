@@ -132,7 +132,7 @@ async def create_order_from_basket_for_user(session: AsyncSession, *, user: User
     session.add_all(order_items)
     await session.flush()
     if identity_error:
-        await flag_identity(session, order, identity_error)
+        await flag_identity(session, order, identity_error, mobile_welcome=mobile_welcome)
     else:
         await _persist_order_benefit_applications(session, order=order, user=user, resolved_benefits=resolved_benefits)
         from src.app.services.orders.stock_reservations import reserve_order_stock

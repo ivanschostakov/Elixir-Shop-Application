@@ -171,21 +171,23 @@ async def record_manager_review(db, order, *, document_conflict=False, reason=No
         order.status = STATUS_LABELS_BY_CODE["waiting_response"][0]
 
 
-async def start(db, order, *, order_number):
+async def start(db, order, *, order_number) -> tuple[datetime, bool]:
+    now = datetime.now(timezone.utc)
     hold_end = _hold_end(order)
     snapshot = order.checkout_snapshot or {}
     if (not snapshot.get("sbp_retry_supported") or snapshot.get("ms_checkout_version") != 2
             or not has_exported_reservation(order)
-            or not hold_end or hold_end - datetime.now(timezone.utc) < MINIMUM_PAYMENT_WINDOW):
+            or not hold_end or hold_end - now < MINIMUM_PAYMENT_WINDOW):
         order.checkout_snapshot = {**snapshot, REFERENCE_KEY: order_number}
-        review_at = datetime.now(timezone.utc) + LEGACY_REVIEW_WINDOW
-        await _queue_handoff(db, order, deadline=min(hold_end, review_at) if hold_end else review_at)
-        return None
+        review_at = now + LEGACY_REVIEW_WINDOW
+        expiry = (min(hold_end, review_at) if hold_end else review_at).replace(microsecond=0)
+        await _queue_handoff(db, order, deadline=expiry)
+        return expiry, False
     expiry = _invoice_end(hold_end)
     _update(order, attempt=0, reference=order_number, moysklad_order_number=order_number,
             expiry=expiry.isoformat(), history=[])
     await _queue_handoff(db, order, deadline=hold_end)
-    return expiry
+    return expiry, True
 
 
 def verify_expiry(order, invoice):

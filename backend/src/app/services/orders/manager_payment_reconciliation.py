@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from sqlalchemy import String, cast, func, literal, or_, select
@@ -20,7 +21,7 @@ from src.integrations.moysklad.client import get_moysklad_client
 from src.integrations.moysklad.idempotency import build_customerorder_external_code
 from src.integrations.moysklad.settlement_checkout import (
     INVOICE_SPENT_ATTRIBUTE, ORDER_SPENT_ATTRIBUTE, SOURCE_KIND, attributes, display_spent_rubles, entity_id, money,
-    verify_ruble_currency,
+    order_settlement, verify_ruble_currency,
 )
 from src.integrations.moysklad.webhook_settings import webhook_account
 from src.normalize import coerce_uuid
@@ -35,6 +36,7 @@ RECEIPT = "external_payment_reconciliation"
 KEY_PREFIX = "app:manager-payment:"
 MAX_AGE = timedelta(days=30)
 UNPAID = ("created", "pending", "error", "hold", "partial")
+MOSCOW = ZoneInfo("Europe/Moscow")
 
 
 class _Review(ValueError):
@@ -205,6 +207,20 @@ def _valid_doc(doc, doc_id, agent, org):
             and (doc.get("state") or {}).get("stateType") != "Unsuccessful")
 
 
+def _unconfirmed_manager_quote(order, agent):
+    settlement = order_settlement(order) or {}
+    if (order.payment_provider != "manager" or order.payment_invoice_id
+            or settlement.get("status") != "awaiting_invoice"
+            or coerce_uuid(settlement.get("counterparty_id")) != agent):
+        return None
+    quoted_cash = money(settlement["quoted_cash_rubles"])
+    gross = money(settlement["gross_rubles"])
+    balance = money(settlement["maximum_balance_rubles"])
+    if quoted_cash != order.grand_total or quoted_cash + balance != gross:
+        raise _Review("Не удалось подтвердить зафиксированные условия оплаты или резерва.")
+    return gross, quoted_cash, balance
+
+
 async def _moysklad_payment(client, order, terms, *, allow_mixed=False, expected_payment_id=None, discover_direct=False):
     identity = order.checkout_snapshot.get("moysklad_document_identity") or {}
     agent, org = (coerce_uuid(identity.get(x)) for x in ("counterparty_id", "organization_id"))
@@ -247,7 +263,16 @@ async def _moysklad_payment(client, order, terms, *, allow_mixed=False, expected
             raise _Review("Счёт МойСклада не принадлежит этому заказу, организации или контрагенту.")
 
     gross = money(remote.get("sum"))
-    expected = money(terms["gross_rubles"] if terms else order.grand_total)
+    quote = _unconfirmed_manager_quote(order, agent) if terms is None else None
+    if quote:
+        expected, quoted_cash, balance = quote
+        if balance > 0 and gross == expected * 100:
+            raise _Review("Оплата с балансом ещё не сверена. При оформлении к оплате деньгами было "
+                          f"{rubles(quoted_cash)}, на баланс приходилось {rubles(balance)}. "
+                          f"В МойСкладе по заказу отражено {rubles(paid / 100)}. "
+                          "Проверьте фактическое поступление и списание с баланса.")
+    else:
+        expected = money(terms["gross_rubles"] if terms else order.grand_total)
     issues = []
     if gross != expected * 100:
         issues.append(f"Сумма заказа МойСклада {gross / 100:.2f} ₽ отличается от суммы приложения до списания {expected:.2f} ₽.")
@@ -307,7 +332,7 @@ async def _moysklad_payment(client, order, terms, *, allow_mixed=False, expected
         raise _Review("Валюта счёта или входящего платежа отличается от валюты заказа.")
     moment = datetime.fromisoformat(payment["moment"])
     if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=config.UFA_TZ)
+        moment = moment.replace(tzinfo=MOSCOW)
     if not order.created_at <= moment + timedelta(minutes=1) <= datetime.now(timezone.utc) + timedelta(minutes=2):
         raise _Review("Дата платежа не совпадает с периодом заказа.")
     state = (remote.get("state") or {}).get("name")

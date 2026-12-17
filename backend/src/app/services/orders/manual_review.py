@@ -2,7 +2,7 @@
 from re import findall
 from sqlalchemy import select
 
-from src.app.services.order_review_copy import identity_copy
+from src.app.services.order_review_copy import identity_copy, rubles
 from src.database.models import AdminAlert
 from src.database.models.orders.history import STATUS_LABELS_BY_CODE
 from src.integrations.moysklad.identity import CounterpartyReviewRequired
@@ -46,7 +46,7 @@ async def unresolved_identity(db, user):
         raise CounterpartyReviewRequired("данным профиля", [{"id": cid} for cid in candidates])
 
 
-async def flag_identity(db, order, error):
+async def flag_identity(db, order, error, *, mobile_welcome=False):
     from src.app.services.admin.alerts import raise_admin_alert
 
     if not is_open(order):
@@ -54,12 +54,42 @@ async def flag_identity(db, order, error):
     order.checkout_snapshot = {**(order.checkout_snapshot or {}), IDENTITY: True}
     order.status = STATUS_LABELS_BY_CODE["waiting_response"][0]
     title, message = identity_copy(error.field, len(error.candidates))
+    if mobile_welcome and order.currency == "RUB":
+        from src.app.services.benefits import app_welcome
+
+        credit, available = await app_welcome.wallet(db, order.user_id)
+        maximum = app_welcome.discount(available, order.basket_subtotal)
+        if credit and maximum > 0:
+            expires = credit.expires_at.astimezone(app_welcome.MOSCOW)
+            message += (
+                f" При оформлении действовала приветственная скидка до {rubles(maximum)}"
+                f" со сроком до {expires:%d.%m.%Y %H:%M} МСК. "
+                "Перед выставлением счёта проверьте её остаток и пересчитайте сумму заказа."
+            )
     if error.candidates:
         message += " Карточки МойСклада: " + ", ".join(error.candidates)
     await raise_admin_alert(db, severity="error", source="moysklad", code=IDENTITY,
         title_ru=title, title_en="Review MoySklad customer", message=message,
         fingerprint=f"order:identity-review:{order.id}", entity_type="order", entity_id=order.id,
         path=f"/sales/orders/{order.id}")
+
+
+async def finish_expired_identity_review(db, order):
+    snapshot = order.checkout_snapshot or {}
+    hold = snapshot.get("stock_reservation") or {}
+    if (not identity_review(order) or not order.is_canceled or order.is_paid or order.is_shipped
+            or order.payment_status != "canceled" or order.payment_paid_at
+            or order.payment_provider == "intellectmoney" or order.payment_invoice_id
+            or order.moysklad_customerorder_id or order.moysklad_invoiceout_id or order.amocrm_lead_id
+            or hold.get("status") != "released" or hold.get("remote_export_attempted")):
+        return False
+
+    from src.app.services.admin.alerts import resolve_admin_alert
+
+    await resolve_admin_alert(db, fingerprint=f"order:identity-review:{order.id}")
+    order.checkout_snapshot = {key: value for key, value in snapshot.items() if key != IDENTITY}
+    order.status = STATUS_LABELS_BY_CODE["canceled"][0]
+    return True
 
 
 def response(order, *, payment=False):
