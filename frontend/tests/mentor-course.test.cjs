@@ -82,7 +82,7 @@ function courseFlow(initialState = {}) {
             slots[i] = { deps, cleanup: callback() }
         },
     }
-    const goals = [], drafts = [], writes = [], entries = [], reads = [], catalogReads = [], openedProducts = [], questions = [], departures = []
+    const goals = [], drafts = [], writes = [], entries = [], reads = [], catalogReads = [], openedProducts = [], questions = [], departures = [], editors = []
     let resume = null
     const journal = { id: 25, name: "Paper journal", image_url: "", price_from: "790", usefulness_score: 93,
         rationale_headline: "Ежедневные записи", rationale: "Подходит для ежедневных записей о привычках." }
@@ -130,6 +130,7 @@ function courseFlow(initialState = {}) {
         "./companion-timezones": timezone, "./mentor-course-data": data,
         "./mentor-course-appointment": symbols("CourseAppointment CourseAppointmentReview CourseAppointmentSchedule CourseToggle"),
         "./mentor-course-diary": symbols("CourseCalendar CourseCheckinForm CourseCheckinSaved CourseDayEvent CourseHistory CourseWeekStrip"),
+        "./mentor-course-intake": symbols("CourseIntakeChoices CourseIntakePreview CourseIntakeStatus"),
         "./mentor-course-overview": { ...symbols("CourseOverview CoursePages"), courseIntakeRowHeight: 70 },
         "./mentor-course-survey": symbols("CourseProgramDetails CourseSurvey"),
         "./mentor-health-notes": symbols("CourseMedicalStep"),
@@ -139,7 +140,7 @@ function courseFlow(initialState = {}) {
     const controller = { clock: "America/Chicago|360|2026-12-08", state: {
         profile: { id: 1, version: 1, enabled: true, settings: {}, data: { sex: "male", age: 35, height_cm: 175, activity: "light" } },
         mentor: { latest_weight: { data: { weight_kg: 74 } } }, ...initialState,
-    }, async perform(action) {
+    }, setEditor(editor) { editors.push(editor) }, async perform(action) {
         writes.push(action)
         const previous = this.state.profile
         if (action.kind === "entry") entries.push({ id: 1, version: 1, occurred_at: action.entry.occurred_at, data: action.entry })
@@ -165,7 +166,7 @@ function courseFlow(initialState = {}) {
     }
     const press = label => find("CourseButton", label).onPress()
     const flush = () => new Promise(resolve => setImmediate(resolve))
-    return { find, findMaybe, press, flush, goals, drafts, writes, reads, catalogReads, openedProducts, questions, controller,
+    return { find, findMaybe, press, flush, goals, drafts, writes, reads, catalogReads, openedProducts, questions, editors, controller,
         returnFromProduct() { slots.length = 0; resume = departures.at(-1) }, closeCount: () => closeCount }
 }
 
@@ -391,7 +392,8 @@ test("choose for me opens the AI draft with multiple selected products and saves
     assert.deepEqual(flow.writes[0].course_program.catalog_plan.products.map(item => item.product_id), [25, 26])
 })
 
-for (const partial of [false, true]) test(`an intake draft is saved for consultation (partial: ${partial})`, async () => {
+for (const outcome of ["approved", "amended", "rejected"]) test(`an intake draft is saved for consultation and reviewed (${outcome})`, async () => {
+    const partial = outcome === "amended"
     const intakeProposal = { plan: { name: "Fixture schedule", timezone: "UTC", items: [] },
         source_title: "Fixture source", source_url: "https://example.test/source",
         ...(partial ? { missing_products: ["Unresolved fixture"] } : {}) }
@@ -406,7 +408,7 @@ for (const partial of [false, true]) test(`an intake draft is saved for consulta
     flow.press("Выбрать за меня")
     await flow.flush()
     assert.equal(flow.drafts[0].include_intake_proposal, true)
-    assert.deepEqual(flow.find("CourseAppointmentSchedule").plan, intakeProposal.plan)
+    assert.deepEqual(flow.find("CourseIntakePreview").proposal, intakeProposal)
     assert.deepEqual(flow.writes, [])
     flow.press("Сохранить для консультации")
     await flow.flush()
@@ -414,18 +416,24 @@ for (const partial of [false, true]) test(`an intake draft is saved for consulta
     assert.equal(flow.writes.length, 1)
     assert.equal(flow.writes[0].kind, "course_program")
     assert.deepEqual(flow.writes[0].course_program.intake_proposal, intakeProposal)
-    if (partial) {
-        assert.ok(flow.find("CourseText", "Unresolved fixture"))
-        assert.equal(flow.findMaybe("CourseButton", "Врач одобрил"), undefined)
-        assert.equal(flow.find("CourseButton", "Исправить после консультации").disabled, true)
-        flow.find("CourseField", "Комментарий врача").onChangeText("Уточнили расписание")
-        assert.equal(flow.find("CourseButton", "Исправить после консультации").disabled, false)
+    assert.deepEqual(flow.find("CourseIntakePreview").proposal, intakeProposal)
+    assert.equal(flow.find("CourseIntakeChoices").canApprove, !partial)
+    assert.equal(flow.find("CourseButton", "Сохранить решение").disabled, true)
+    flow.find("CourseIntakeChoices").onChange(outcome)
+    const action = { approved: "Сохранить и включить расписание", amended: "Внести правки", rejected: "Сохранить отказ" }[outcome]
+    const approved = outcome === "approved"
+    const comment = flow.find("CourseField", approved ? "Комментарий врача (необязательно)" : "Комментарий врача")
+    assert.equal(flow.find("CourseButton", action).disabled, !approved)
+    if (!approved) comment.onChangeText("  Решение после консультации  ")
+    assert.equal(flow.find("CourseButton", action).disabled, false)
+    flow.press(action)
+    await flow.flush()
+    if (outcome === "amended") {
+        assert.equal(flow.writes.length, 1)
+        assert.equal(flow.editors[0].intakeNote, "Решение после консультации")
+        assert.deepEqual(flow.editors[0].proposal.plan, intakeProposal.plan)
         return
     }
-    assert.equal(flow.find("CourseButton", "Врач одобрил").disabled, true)
-    flow.find("CourseField", "Комментарий врача").onChangeText("Согласовано на консультации")
-    flow.press("Врач одобрил")
-    await flow.flush()
     assert.equal(flow.writes[1].kind, "course_intake_review")
-    assert.deepEqual(flow.writes[1].intake_decision, { outcome: "approved", note: "Согласовано на консультации" })
+    assert.deepEqual(flow.writes[1].intake_decision, { outcome, note: approved ? "" : "Решение после консультации" })
 })

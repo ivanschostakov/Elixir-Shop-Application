@@ -802,9 +802,11 @@ def test_course_intake_consultation_stages_the_plan_and_applies_the_decision_onc
             if outcome == "amended":
                 modified = proposed_plan.model_dump(mode="json")
                 modified["items"][0]["stages"][0]["times"] = ["15:00"]
+            decision = {"outcome": outcome}
+            if outcome != "approved":
+                decision["note"] = "Recorded after consultation"
             action = Action(kind="course_intake_review", request_key=str(uuid4()), expected_version=profile.version,
-                            intake_decision={"outcome": outcome, "note": "Recorded after consultation"},
-                            plan=modified, plan_reminders=True)
+                            intake_decision=decision, plan=modified, plan_reminders=True)
             if outcome == "approved" and (not has_plan or partial):
                 with pytest.raises(HTTPException, match="Внесите расписание"):
                     await service.apply_action(db, user.id, action)
@@ -816,6 +818,7 @@ def test_course_intake_consultation_stages_the_plan_and_applies_the_decision_onc
             events = (await db.scalars(select(AICompanionEvent))).all()
             reminders = (await db.scalars(select(AICompanionReminder).where(AICompanionReminder.kind == "course"))).all()
             assert profile.course_program["intake_decision"]["outcome"] == outcome
+            assert profile.course_program["intake_decision"]["note"] == decision.get("note", "")
             assert len(events) == len(reminders) == (0 if outcome == "rejected" else 1)
             if events:
                 assert events[0].scheduled_at.hour == (15 if outcome == "amended" else 12)

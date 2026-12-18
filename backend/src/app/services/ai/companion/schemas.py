@@ -467,7 +467,13 @@ class CourseIntakeProposal(StrictModel):
 
 class CourseIntakeDecision(StrictModel):
     outcome: Literal["approved", "amended", "rejected"]
-    note: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ""
+
+    @model_validator(mode="after")
+    def require_note_unless_approved(self):
+        if self.outcome != "approved" and not self.note:
+            raise ValueError("Укажите комментарий врача")
+        return self
 
 
 class EntryData(StrictModel):

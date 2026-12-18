@@ -16,7 +16,7 @@ from src.app.services.ai.companion import course_catalog, course_trace
 from src.app.services.ai.companion.course_intake import (
     CourseIntakeProviderUnavailable, GeneratedStage, propose_course_intakes,
 )
-from src.app.services.ai.companion.schemas import Action, CourseDraftRequest, CourseReviewRequest
+from src.app.services.ai.companion.schemas import Action, CourseDraftRequest, CourseIntakeDecision, CourseReviewRequest
 from src.app.services.stock_visibility import StockVisibilityPolicy
 from src.integrations import ai
 
@@ -65,6 +65,18 @@ def test_generated_stage_uses_a_numeric_schema_for_amount():
     assert GeneratedStage.model_validate(generated_stage()).amount == Decimal("0.125")
     with pytest.raises(ValidationError):
         GeneratedStage.model_validate(generated_stage(amount=0))
+
+
+@pytest.mark.parametrize("fields, note", [({}, ""), ({"note": "  "}, ""), ({"note": "  OK  "}, "OK")])
+def test_course_approval_accepts_an_optional_note(fields, note):
+    decision = CourseIntakeDecision.model_validate({"outcome": "approved", **fields})
+    assert decision.note == note
+
+
+@pytest.mark.parametrize("outcome", ["amended", "rejected"])
+def test_course_amendment_and_rejection_require_a_note(outcome):
+    with pytest.raises(ValidationError, match="Укажите комментарий врача"):
+        CourseIntakeDecision.model_validate({"outcome": outcome, "note": "  "})
 
 
 def test_schedule_is_generated_for_all_products_without_source_text():

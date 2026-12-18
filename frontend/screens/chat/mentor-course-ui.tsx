@@ -8,8 +8,8 @@ import { mentorText as mt } from "@/i18n/mentor-translations"
 import { MentorHomeHeader } from "./mentor-home"
 import { MentorQuestionIcon, type MentorQuestionIconName } from "./mentor-question-icon"
 
-const light = { surface: "#FFFFFF", text: "#151515", muted: "#626262", soft: "#F3F3F1", border: "#E4E5E3", green: "#3C7658", accent: "#326A4E", pale: "#E7F0E9", warning: "#FFF4E2", warningText: "#73501D" }
-const dark = { surface: "#171A1D", text: "#F2F5F3", muted: "#B1B9B4", soft: "#242927", border: "#414944", green: "#347353", accent: "#9CD9B4", pale: "#263D30", warning: "#392F21", warningText: "#F3D5A0" }
+const light = { surface: "#FFFFFF", text: "#151515", muted: "#626262", soft: "#F3F3F1", border: "#E4E5E3", green: "#3C7658", accent: "#326A4E", pale: "#E7F0E9", warning: "#FFF4E2", warningText: "#73501D", intakeBackground: "#F6F8F5", intakeCard: "#FFFFFF" }
+const dark = { surface: "#171A1D", text: "#F2F5F3", muted: "#B1B9B4", soft: "#242927", border: "#414944", green: "#347353", accent: "#9CD9B4", pale: "#263D30", warning: "#392F21", warningText: "#F3D5A0", intakeBackground: "#171A1D", intakeCard: "#242927" }
 const Palette = createContext(light)
 export const useCourseColors = () => useContext(Palette)
 
@@ -22,10 +22,11 @@ export function CourseFrame({ title, page, step, steps = 2, onBack, onSettings, 
     title: string; page: string; step?: number; steps?: number; onBack: () => void; onSettings?: () => void; footer?: ReactNode; overlay?: ReactNode; children: ReactNode
 }) {
     const colors = useCourseColors()
+    const intake = page === "intake"
     return <AppFormLayout style={styles.frame} testID={"mentor-course-" + page}>
-        <View style={styles.screen} pointerEvents={overlay ? "none" : "auto"}
+        <View style={[styles.screen, intake && { backgroundColor: colors.intakeBackground }]} pointerEvents={overlay ? "none" : "auto"}
             accessibilityElementsHidden={!!overlay} importantForAccessibility={overlay ? "no-hide-descendants" : "auto"}>
-            <MentorHomeHeader title={title} onBack={onBack} onSettings={onSettings} settingsLabel={mt("Настройки курса")} />
+            <MentorHomeHeader title={title} leftAlignTitle={intake} onBack={onBack} onSettings={onSettings} settingsLabel={mt("Настройки курса")} />
             {!!step && <View style={styles.stepRow}>
                 <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: steps, now: step }} style={[styles.progressTrack, { backgroundColor: colors.soft }]}>
                     <View style={[styles.progress, { width: `${step * 100 / steps}%`, backgroundColor: colors.green }]} />
@@ -33,8 +34,8 @@ export function CourseFrame({ title, page, step, steps = 2, onBack, onSettings, 
                 <Text style={[styles.step, { color: colors.muted }]}>{step}/{steps}</Text>
             </View>}
             {page === "home" ? <View style={[styles.body, styles.fixedBody]}>{children}</View> :
-            <ScrollView key={page} style={styles.scroll} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">{children}</ScrollView>}
-            {footer ? <View style={styles.footer}>{footer}</View> : null}
+            <ScrollView key={page} style={styles.scroll} contentContainerStyle={[styles.body, intake && styles.intakeBody]} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">{children}</ScrollView>}
+            {footer ? <View style={[styles.footer, intake && styles.intakeFooter]}>{footer}</View> : null}
         </View>
         {overlay}
     </AppFormLayout>
@@ -136,6 +137,8 @@ const styles = StyleSheet.create({
     body: { paddingHorizontal: 22, paddingTop: 10, paddingBottom: 14, gap: 14, flexGrow: 1 },
     fixedBody: { flex: 1, minHeight: 0, flexGrow: 1, gap: 9 },
     footer: { paddingHorizontal: 22, paddingTop: 5, paddingBottom: 12, gap: 4 },
+    intakeBody: { paddingHorizontal: 16, paddingTop: 8, gap: 12 },
+    intakeFooter: { paddingHorizontal: 16, paddingTop: 8 },
     text: { fontSize: 16, lineHeight: 22, flexShrink: 1 },
     title: { fontSize: 30, lineHeight: 36, fontWeight: "800" },
     heading: { fontSize: 17, lineHeight: 22, fontWeight: "800" },

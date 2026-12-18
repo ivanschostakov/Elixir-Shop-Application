@@ -19,15 +19,15 @@ type Props = {
     onMealGroup?: (type: MealType, key?: string) => void; onWater?: () => void; onFoodHelp?: (mode: "suggest" | "product") => void
 }
 
-export function MentorHomeHeader({ onBack, onSettings, title, backLabel, settingsLabel }: { onBack: () => void; onSettings?: () => void; title?: string; backLabel?: string; settingsLabel?: string }) {
+export function MentorHomeHeader({ onBack, onSettings, title, backLabel, settingsLabel, leftAlignTitle }: { onBack: () => void; onSettings?: () => void; title?: string; backLabel?: string; settingsLabel?: string; leftAlignTitle?: boolean }) {
     const colors = useMentorPalette()
     const { isDark } = useTheme()
     const label = backLabel ?? (title ? mt("Назад") : mt("На главную магазина"))
     return <View style={styles.header}>
         <AppIconButton action="back" dark={isDark} label={label} onPress={onBack} appearance="plain" color={colors.text} style={styles.iconButton} />
-        {title ? <Text accessibilityRole="header" style={[styles.headerTitle, { color: colors.text }]}>{title}</Text> :
+        {title ? <Text accessibilityRole="header" style={[styles.headerTitle, leftAlignTitle && styles.leftHeaderTitle, { color: colors.text }]}>{title}</Text> :
             <View style={styles.brand}><MentorQuestionIcon name="leaf" size={27} color={colors.green} /><Text accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit style={[styles.brandName, { color: colors.text }]}>{mt("Наставник")}</Text></View>}
-        {onSettings ? <AppIconButton action="settings" dark={isDark} label={settingsLabel ?? mt("Настройки наставника")} onPress={onSettings} backgroundColor={colors.soft} color={colors.green} style={styles.iconButton} /> : <View style={styles.iconButton} />}
+        {onSettings ? <AppIconButton action="settings" dark={isDark} label={settingsLabel ?? mt("Настройки наставника")} onPress={onSettings} backgroundColor={colors.soft} color={colors.green} style={styles.iconButton} /> : leftAlignTitle ? null : <View style={styles.iconButton} />}
     </View>
 }
 
@@ -85,6 +85,7 @@ export const mentorHomeStyles = StyleSheet.create({ body: { width: "100%", maxWi
 const styles = StyleSheet.create({
     screen: { flex: 1 }, header: { minHeight: 56, flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 16, paddingBottom: 6 }, iconButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
     brand: { flex: 1, flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 7 }, brandName: { fontSize: 22, fontWeight: "800", flexShrink: 1, letterSpacing: -0.5 }, headerTitle: { flex: 1, fontSize: 22, fontWeight: "700", textAlign: "center" },
+    leftHeaderTitle: { fontSize: 25, fontWeight: "800", letterSpacing: -0.5, textAlign: "left" },
     body: { ...mentorHomeStyles.body, flex: 1, paddingBottom: 8 }, today: { gap: 4 }, title: { fontSize: 32, lineHeight: 38, fontWeight: "800", letterSpacing: -0.8 }, date: { fontWeight: "500", fontSize: 16, lineHeight: 22 },
     action: { minHeight: 46, flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 9, borderWidth: 1, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 12 }, actionText: { fontSize: 17, lineHeight: 23, fontWeight: "700", flexShrink: 1 },
     sectionHeader: { minHeight: 33, flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }, sectionTitle: { fontSize: 24, lineHeight: 30, fontWeight: "800", letterSpacing: -0.5 },

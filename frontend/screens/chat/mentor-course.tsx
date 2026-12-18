@@ -6,7 +6,7 @@ import { formatProductPrice } from "@/components/content/product-content"
 import { mentorText as mt } from "@/i18n/mentor-translations"
 import { draftMentorCourse, getCompanionEvents, getCompanionHealthNotes, getCourseCatalog, reviewCourseQuestionnaire } from "@/services/api/companion"
 import type {
-    CompanionAction, CompanionEvent, CourseCatalogProduct, CourseDraft, CourseDraftChoice, CourseHealthNotes, CourseIntakeProposal,
+    CompanionAction, CompanionEvent, CourseCatalogProduct, CourseDraft, CourseDraftChoice, CourseHealthNotes, CourseIntakeDecision, CourseIntakeProposal,
     CourseProfileDetails, CourseProgram, CourseQuestionnaire, CourseReview,
 } from "@/services/api/companion"
 import { addFavouriteProduct, getFavouriteProductStatus, removeFavouriteProduct } from "@/services/api/favourites"
@@ -17,11 +17,11 @@ import { calendarDate, companionCalendarDay, deviceCompanionTimezone, shiftCalen
 import { appointmentDraft, appointmentPlan, blankCourseAnswers, blankCourseProfile, courseAnswersForSex, courseDayLabel, courseProfileDetails, courseRhythmTime, courseWeek, hasCourseHealthAnswers, missingCourseProfile, nextCourseWeek, type AppointmentDraft } from "./mentor-course-data"
 import { CourseAppointment, CourseAppointmentReview, CourseAppointmentSchedule, CourseToggle } from "./mentor-course-appointment"
 import { CourseDayEvent, CourseWeekStrip } from "./mentor-course-diary"
+import { CourseIntakeChoices, CourseIntakePreview, CourseIntakeStatus } from "./mentor-course-intake"
 import { CourseOverview, CoursePages, courseIntakeRowHeight } from "./mentor-course-overview"
 import { CourseProgramDetails, CourseSurvey } from "./mentor-course-survey"
 import { CourseButton, CourseCard, CourseField, CourseFrame, CourseIconButton, CourseModeControl, CourseRow, CourseSurface, CourseText, courseLayout, useCourseColors } from "./mentor-course-ui"
 import { MentorReminderTime } from "./mentor-reminder-time"
-import { MentorQuestionIcon } from "./mentor-question-icon"
 import { CourseMedicalStep } from "./mentor-health-notes"
 
 type Controller = ReturnType<typeof useCompanion>
@@ -100,6 +100,7 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, re
     const [productFeedback, setProductFeedback] = useState(restored?.productFeedback ?? "")
     const [draftFeedback, setDraftFeedback] = useState(restored?.draftFeedback ?? "")
     const [intakeNote, setIntakeNote] = useState("")
+    const [intakeOutcome, setIntakeOutcome] = useState<CourseIntakeDecision["outcome"] | null>(null)
     const [feedbackDialog, setFeedbackDialog] = useState<"products" | "draft" | null>(null)
     const [pending, setPending] = useState(false)
     const [failure, setFailure] = useState("")
@@ -260,14 +261,14 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, re
         await storeProgram(value, survey.questionnaire.details, survey.notes, draftCourse.preview_token)
         if (mounted.current) {
             setSurvey(null); setDraftCourse(null); setViewMode("program")
-            setIntakeNote(""); setStack(draftProgram.intake_proposal ? ["home", "intake"] : ["home"])
+            setIntakeNote(""); setIntakeOutcome(null); setStack(draftProgram.intake_proposal ? ["home", "intake"] : ["home"])
         }
     })
     const recordIntakeDecision = (outcome: "approved" | "rejected") => run(async () => {
         await c.perform({ kind: "course_intake_review", expected_version: profile?.version,
             intake_decision: { outcome, note: intakeNote.trim() } })
         if (mounted.current) {
-            setIntakeNote("")
+            setIntakeNote(""); setIntakeOutcome(null)
             if (outcome === "approved") { setViewMode("appointment"); home() }
         }
     })
@@ -328,30 +329,9 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, re
     const overview = (full = false) => program && <CourseOverview program={program} plan={plan?.data}
         products={selectedProducts ?? []} variantProducts={currentSelection?.variantProducts ?? {}} onProduct={openProduct}
         onDescription={() => go("overview")} full={full} />
-    const intakeSourceLink = (url: string, title?: string | null) => <Pressable accessibilityRole="link" onPress={() => {
+    const openIntakeSource = (url: string) => {
         void Linking.openURL(url).catch(error => setFailure(getErrorMessage(error)))
-    }}><CourseText type="accent">{title || mt("Источник")}</CourseText></Pressable>
-    const intakePreview = (proposal: CourseIntakeProposal) => <>
-        <CourseText type="heading">{mt("Черновик расписания приёмов")}</CourseText>
-        {proposal.plan ? <CourseAppointmentSchedule plan={proposal.plan} />
-            : <CourseText type="muted">{mt("Расписание заполняется после консультации.")}</CourseText>}
-        {proposal.source_url && intakeSourceLink(proposal.source_url, proposal.source_title)}
-        {!!proposal.missing_products?.length && <>
-            <CourseText type="heading">{mt("Уточнить схему у врача")}</CourseText>
-            <CourseText>{proposal.missing_products.join(", ")}</CourseText>
-        </>}
-        {!!proposal.references?.length && <>
-            <CourseText type="heading">{mt("Материалы для консультации")}</CourseText>
-            {proposal.references.map((item, index) => <CourseCard key={index}>
-                <CourseText type="heading">{item.product_name || item.source_title}</CourseText>
-                {!!item.excerpt && <CourseText>{item.excerpt}</CourseText>}
-                {item.suggested_times && <CourseText type="muted">{mt("Время в черновике предварительное. Уточните его у врача.")}</CourseText>}
-                {item.source_url ? intakeSourceLink(item.source_url, item.source_title)
-                    : item.product_name && item.source_title !== item.product_name && !!item.source_title
-                        && <CourseText type="muted">{item.source_title}</CourseText>}
-            </CourseCard>)}
-        </>}
-    </>
+    }
     const productCards = (items: CourseCatalogProduct[], canSelect = false, explanations: CourseDraftChoice[] = []) => items.map(item => {
         const selected = checked.includes(item.id)
         const explanation = explanations.find(choice => choice.product_id === item.id)?.explanation
@@ -460,7 +440,7 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, re
                 </>}
                 {draftCourse.intake_proposal ? <>
                     <CourseText type="muted">{mt("Покажите черновик врачу до начала приёмов.")}</CourseText>
-                    {intakePreview(draftCourse.intake_proposal)}
+                    <CourseIntakePreview proposal={draftCourse.intake_proposal} onOpenSource={openIntakeSource} />
                 </> : confirmedProducts.length > 0 && <>
                     <CourseText type="heading">{mt("Расписание приёмов")}</CourseText>
                     <CourseText type="muted">{mt("Для выбранных вариантов нет проверенной схемы приёмов.")}</CourseText>
@@ -474,26 +454,35 @@ function CourseNavigator({ controller: c, active, onClose, onChat, onProduct, re
             const proposal = program?.intake_proposal
             if (!proposal) break
             const canApprove = !!proposal.plan && !proposal.missing_products?.length
-            title = mt("Решение после консультации")
             const decision = program.intake_decision
+            const outcome = intakeOutcome === "approved" && !canApprove ? null : intakeOutcome
+            const canSubmit = !!outcome && (outcome === "approved" || !!intakeNote.trim())
+            title = mt("После консультации")
             content = <>
-                {decision ? <>
-                    <CourseText type="heading">{mt({ approved: "Врач одобрил", amended: "Врач исправил", rejected: "Врач отклонил" }[decision.outcome])}</CourseText>
+                <CourseIntakeStatus decision={decision} />
+                {decision ? !!decision.note && <>
+                    <CourseText type="heading">{mt("Комментарий врача")}</CourseText>
                     <CourseText>{decision.note}</CourseText>
                 </> : <>
-                    <CourseText type="muted">{mt("Покажите черновик врачу до начала приёмов.")}</CourseText>
-                    {intakePreview(proposal)}
-                    <CourseField label={mt("Комментарий врача")} value={intakeNote} onChangeText={setIntakeNote}
-                        multiline maxLength={500} editable={!busy} />
-                    {plan && canApprove && <CourseText type="muted">{mt("Одобрение заменит будущие события действующего расписания.")}</CourseText>}
+                    <CourseIntakePreview proposal={proposal} onOpenSource={openIntakeSource} />
+                    <CourseIntakeChoices value={outcome} canApprove={canApprove} busy={busy} onChange={setIntakeOutcome} />
+                    <CourseField label={outcome === "approved" ? mt("Комментарий врача (необязательно)") : mt("Комментарий врача")}
+                        value={intakeNote} onChangeText={setIntakeNote}
+                        multiline maxLength={500} editable={!busy} style={[styles.intakeComment, { backgroundColor: colors.intakeCard }]} />
+                    {plan && outcome === "approved" && <CourseText type="muted">{mt("Одобрение заменит будущие события действующего расписания.")}</CourseText>}
                 </>}
             </>
-            if (!decision) footer = <>
-                {canApprove && button("Врач одобрил", () => recordIntakeDecision("approved"), "primary", !intakeNote.trim())}
-                {button(proposal.plan ? "Исправить после консультации" : "Внести расписание после консультации",
-                    () => editIntakes(proposal), canApprove ? "link" : "primary", !intakeNote.trim())}
-                {button("Врач отклонил", () => recordIntakeDecision("rejected"), "link", !intakeNote.trim())}
-            </>
+            if (!decision) {
+                const label = outcome === "amended" ? proposal.plan ? "Внести правки" : "Внести расписание"
+                    : outcome === "approved" ? "Сохранить и включить расписание"
+                    : outcome === "rejected" ? "Сохранить отказ" : "Сохранить решение"
+                footer = button(label, () => {
+                    if (!canSubmit || !outcome) return
+                    Keyboard.dismiss()
+                    if (outcome === "amended") editIntakes(proposal)
+                    else recordIntakeDecision(outcome)
+                }, "primary", !canSubmit)
+            }
             break
         }
         case "profile":
@@ -600,4 +589,5 @@ const styles = StyleSheet.create({
     feedbackPanel: { width: "100%", maxWidth: 480, alignSelf: "center" },
     productActions: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 },
     productImage: { width: "100%", aspectRatio: 1.5, borderRadius: 14 },
+    intakeComment: { minHeight: 60 },
 })
