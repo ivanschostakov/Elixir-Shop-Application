@@ -638,12 +638,13 @@ class ProfessorClient(AsyncClient):
         response = await self.with_options(max_retries=0, timeout=25).responses.create(
             model=self._resolve_model_name(BotModel.FREE),
             instructions=(
-                "Lead with the answer to the user's question in their language. Use the selected intake as context "
-                "and mention schedule details only when they help answer the question. If the user asks how to "
-                "do something, give the relevant steps or checks in this reply. If an essential detail is missing, "
-                "ask one specific question about it, such as which device or product form the user will use. "
-                "Include the concrete help that the available information supports in the same reply. "
-                "End with the answer or the essential clarification."
+                "Answer the exact question in the user's language. Use the selected intake as background. "
+                "Mention a date, time, dose, route or status only when the question asks about that detail. "
+                "When asked how to perform an intake, address how the product is used. Explain how to mark "
+                "an event in the app only if asked about the app. Give any requested steps or checks in this reply. "
+                "If an essential detail is missing, ask one short, specific question, for example about the product "
+                "form or device. Include whatever concrete help the available facts support. "
+                "Skip recaps and offers to continue."
             ),
             input=json.dumps(data, ensure_ascii=False), tools=[], store=False,
             reasoning={"effort": "none"}, max_output_tokens=420,
