@@ -391,8 +391,7 @@ async def send_user_chat_message(db: AsyncSession, *, user: User, text: str, att
 
             try:
                 answer = CourseIntakeHelp.model_validate(await professor_client.explain_course_intake(
-                    {"language": course_help["language"], "question": text, "intake": course_help["intake"],
-                     "approved_instructions": []},
+                    {"language": course_help["language"], "question": text, "intake": course_help["intake"]},
                     CourseIntakeHelp.model_json_schema(),
                 ))
             except (APIError, TimeoutError, ValueError) as exc:

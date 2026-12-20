@@ -855,8 +855,11 @@ def test_course_help_is_private_read_only_and_idempotent(monkeypatch):
             assert all(message.is_sensitive for message in result.chat.messages)
             provider.explain_course_intake.assert_awaited_once()
             sent = provider.explain_course_intake.call_args.args[0]
-            assert sent["intake"] == request["course_help"]["intake"]
-            assert "profile" not in sent
+            assert sent == {
+                "language": request["course_help"]["language"],
+                "question": request["text"],
+                "intake": request["course_help"]["intake"],
+            }
             assert not (await db.scalars(select(AICompanionEntry))).all()
 
     asyncio.run(run())
