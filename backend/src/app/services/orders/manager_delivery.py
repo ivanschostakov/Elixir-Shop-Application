@@ -61,14 +61,15 @@ def response(order):
     if not accepted(order):
         raise settlement_pending()
     r = receipt(order)
+    verified = r.get("verified") is True
     settlement = order_settlement(order)
-    cash_known = r["verified"] and r["reason"] != "payment_reconciliation" and (
+    cash_known = verified and r["reason"] != "payment_reconciliation" and (
         not settlement or settlement.get("status") == "confirmed")
     return {**_payment_status_payload(order), "payment_method": "later", "payment_status": "pending",
-            "status_code": "created" if r["verified"] and r["reason"] != "payment_reconciliation" else "waiting_response",
+            "status_code": "created" if verified and r["reason"] != "payment_reconciliation" else "waiting_response",
             "invoice_id": None, "qr_url": None, "qr_image": None, "can_retry": False,
             "amount_rubles": float(order.grand_total) if cash_known else None,
-            "ms_reservation_confirmed": r["verified"], "awaiting_settlement": False,
+            "ms_reservation_confirmed": verified, "awaiting_settlement": False,
             "manager_review": r["reason"] != "selected_manager", "manager_handoff_reason": r["reason"],
             "manager_handoff_confirmed": True}
 

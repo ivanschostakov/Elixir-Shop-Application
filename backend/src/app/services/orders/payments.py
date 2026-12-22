@@ -138,7 +138,16 @@ def _detect_request_ip(request: Request) -> str:
 
     return "127.0.0.1"
 
+def _sbp_qr_available(order: Order, invoice_id: str | None) -> bool:
+    return bool(invoice_id and order.payment_invoice_id == invoice_id
+                and order.payment_status in {"created", "pending"}
+                and not (order.is_paid or order.is_canceled or order.is_shipped
+                         or sbp_retries.tracking(order).get("handoff")))
+
+
 def _payment_status_payload(order: Order, *, payment_step: str | None = None, qr_url: str | None = None, qr_image: str | None = None, expires_at: datetime | None = None) -> dict[str, Any]:
+    if (qr_url or qr_image) and not _sbp_qr_available(order, order.payment_invoice_id):
+        qr_url = qr_image = None
     payload = {"status": "success", "order_id": order.id, "order_code": order.order_code, "order_number": customer_order_number(order), "payment_method": order.payment_method, "payment_status": order.payment_status, "payment_step": payment_step, "invoice_id": order.payment_invoice_id, "qr_url": qr_url, "qr_image": qr_image, "is_paid": bool(order.payment_status != "refunded" and (order.is_paid or order.payment_status == "paid")), "can_retry": order.payment_status in {"canceled", "error"}, }
     settlement = order_settlement(order)
     waiting_amount = (awaiting_quoted_invoice(order) if direct_balance_checkout(order)
@@ -481,10 +490,15 @@ async def _checked_sbp_payment_payload(
     order = await _ensure_persisted_paid_state(session, order)
     if sbp_retries.tracking(order).get("handoff") and manual_review.is_open(order):
         return manual_review.response(order, payment=True), False
-    if direct and (str(order.payment_invoice_id) != checked_invoice_id or order.is_paid or order.is_canceled or order.is_shipped
-                   or order.payment_status not in {"created", "pending"}
-                   or payment_step not in PENDING_PAYMENT_STEPS):
-        return {**_payment_status_payload(order, payment_step=payment_step), "can_retry": False}, False
+    provider_confirmed_dead = provider_checked and (
+        payment_step == "Error"
+        or _payment_status_from_code(payment_status_code) in DEAD_PAYMENT_STATUSES
+    )
+    if not _sbp_qr_available(order, checked_invoice_id) or payment_step not in PENDING_PAYMENT_STEPS:
+        result = _payment_status_payload(order, payment_step=payment_step)
+        if direct:
+            result["can_retry"] = False
+        return result, provider_confirmed_dead
     try:
         if balance:
             await verify_balance_order(session, order, reserved=True)
@@ -500,15 +514,10 @@ async def _checked_sbp_payment_payload(
         await _pin_pending_qr(session, order, invoice_id=checked_invoice_id, payment_step=payment_step,
                               qr_url=qr_url, qr_image=saved_qr_image)
         order = await _move_lead_to_pending_payment(session, order, qr_invoice_id=checked_invoice_id)
-        if direct and (order.is_paid or order.is_canceled or order.is_shipped
-                       or order.payment_invoice_id != checked_invoice_id or order.payment_status not in {"pending", "created"}):
+        if not _sbp_qr_available(order, checked_invoice_id):
             return {**_payment_status_payload(order, payment_step=payment_step), "can_retry": False}, False
         await _record_invoice_sent(session, order)
 
-    provider_confirmed_dead = provider_checked and (
-        payment_step == "Error"
-        or _payment_status_from_code(payment_status_code) in DEAD_PAYMENT_STATUSES
-    )
     payload = _payment_status_payload(order, payment_step=payment_step, qr_url=qr_url, qr_image=saved_qr_image)
     if direct:
         payload["can_retry"] = False
@@ -834,13 +843,20 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
         state_result = await _opening_bank_call(order, intellectmoney.get_bank_card_payment_state, invoice_id=invoice_id)
         parsed_state = intellectmoney.parse_payment_state(state_result)
         payment_step = parsed_state["payment_step"] or parsed_sbp["payment_step"]
-        if direct:
-            status_code = (state_result.get("Result") or {}).get("PaymentStatus")
-            if status_code not in (None, "") and str(status_code) != "3":
-                if str(status_code) not in {"4", "5", "6", "7", "8"}:
-                    raise HTTPException(409, "Unknown provider payment status")
-                order = await reconcile_sbp_payment(session, order, payment_status_code=int(status_code), invoice_id=invoice_id)
-                return {**_payment_status_payload(order, payment_step=payment_step), "can_retry": False}
+        status_raw = (state_result.get("Result") or {}).get("PaymentStatus")
+        if status_raw not in (None, "") and str(status_raw) not in {"3", "4", "5", "6", "7", "8"}:
+            raise HTTPException(409, "Unknown provider payment status")
+        result_code = int(status_raw) if status_raw not in (None, "", 3, "3") else None
+        if result_code is not None or payment_step not in PENDING_PAYMENT_STEPS:
+            # The bank can return a pending step and a final result in the same response.
+            final_status = _payment_status_from_code(result_code) or _payment_status_from_step(payment_step)
+            if final_status in {"paid", "refunded"}:
+                await _verify_provider_purchase(order, invoice_id)
+            order = await reconcile_sbp_payment(session, order, payment_step=payment_step,
+                                               payment_status_code=result_code, invoice_id=invoice_id)
+            if sbp_retries.tracking(order).get("handoff") and manual_review.is_open(order):
+                return manual_review.response(order, payment=True)
+            return {**_payment_status_payload(order, payment_step=payment_step), "can_retry": False}
         qr_url = _qr_link(parsed_state["qr_url"]) or _qr_link(parsed_sbp["qr_url"])
         qr_image = parsed_state["qr_image"] or parsed_sbp["qr_image"]
         log.info(
@@ -851,19 +867,17 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
         saved_qr_image = await _resolve_payment_qr_image(request, order, qr_image=qr_image, qr_url=qr_url)
         log.info("IntellectMoney SBP QR resolved order_number=%s invoice_id=%s saved_qr_image=%s returned_qr_image=%s returned_qr_url_present=%s", order.order_number, invoice_id, saved_qr_image, _qr_debug(qr_image), bool(qr_url))
 
-        if payment_step not in PENDING_PAYMENT_STEPS:
-            if _payment_status_from_step(payment_step) == "paid":
-                await _verify_provider_purchase(order, invoice_id)
-            order = await reconcile_sbp_payment(session, order, payment_step=payment_step, invoice_id=invoice_id)
-            if direct:
+        await _lock_payment_state(session, order)
+        if not _sbp_qr_available(order, invoice_id):
+            return {**_payment_status_payload(order, payment_step=payment_step), "can_retry": False}
+        order = await update_order(session, order, OrderUpdate(payment_status="pending"), commit=True)
+        if saved_qr_image or qr_url:
+            await _pin_pending_qr(session, order, invoice_id=invoice_id, payment_step=payment_step,
+                                  qr_url=qr_url, qr_image=saved_qr_image, expires_at=expires_at)
+            order = await _move_lead_to_pending_payment(session, order, qr_invoice_id=invoice_id)
+            if not _sbp_qr_available(order, invoice_id):
                 return {**_payment_status_payload(order, payment_step=payment_step), "can_retry": False}
-        else:
-            order = await update_order( session, order, OrderUpdate(payment_status=_payment_status_from_step(payment_step)), commit=True)
-            if saved_qr_image or qr_url:
-                await _pin_pending_qr(session, order, invoice_id=invoice_id, payment_step=payment_step,
-                                      qr_url=qr_url, qr_image=saved_qr_image, expires_at=expires_at)
-                order = await _move_lead_to_pending_payment(session, order, qr_invoice_id=invoice_id)
-                await _record_invoice_sent(session, order)
+            await _record_invoice_sent(session, order)
 
         return _payment_status_payload(order, payment_step=payment_step, qr_url=qr_url, qr_image=saved_qr_image, expires_at=expires_at)
 
