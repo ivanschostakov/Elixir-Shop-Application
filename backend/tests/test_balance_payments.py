@@ -189,7 +189,7 @@ def test_app_credit_records_payment_reference_and_has_no_expiry(monkeypatch, kin
     invalidate = AsyncMock()
     monkeypatch.setattr(settlement_cache, "invalidate_account_settlement", invalidate)
     user = SimpleNamespace(id=1, moysklad_counterparty_id=CID)
-    credit = SimpleNamespace(id=1, user_id=1, source_kind=kind, points=1000,
+    credit = SimpleNamespace(id=1, user_id=1, source_kind=kind, points=1000, order_id=None,
         status="failed", idempotency_key="welcome:user:1", expires_at="old", sync_error="old")
     db = payment_db(user)
     post_payment = AsyncMock(return_value={"id": str(PAYMENT)})
@@ -252,7 +252,7 @@ def test_pending_rewards_are_not_available_checkout_money(monkeypatch):
 def test_failed_post_is_retained_for_idempotent_retry(monkeypatch):
     monkeypatch.setattr(loyalty, "LOYALTY_USE_SETTLEMENT_BALANCE", True)
     user = SimpleNamespace(id=1, moysklad_counterparty_id=CID)
-    credit = SimpleNamespace(id=1, user_id=1, source_kind="welcome", points=1000,
+    credit = SimpleNamespace(id=1, user_id=1, source_kind="welcome", points=1000, order_id=None,
         status="pending", idempotency_key="welcome:user:1", moysklad_paymentin_id=None)
     db = payment_db(user)
     db.get.side_effect = lambda model, identifier: user if model is User else credit
@@ -277,7 +277,7 @@ def test_cache_failure_cannot_turn_posted_credit_into_failed(monkeypatch):
     monkeypatch.setattr(loyalty, "LOYALTY_USE_SETTLEMENT_BALANCE", True)
     monkeypatch.setattr(settlement_cache, "invalidate_account_settlement", AsyncMock(side_effect=RuntimeError('cache unavailable')))
     user = SimpleNamespace(id=1, moysklad_counterparty_id=CID)
-    credit = SimpleNamespace(id=1, user_id=1, source_kind="welcome", points=1000,
+    credit = SimpleNamespace(id=1, user_id=1, source_kind="welcome", points=1000, order_id=None,
         status="failed", idempotency_key="welcome:user:1")
     db = payment_db(user)
     monkeypatch.setattr(loyalty, "create_bonus_balance_payment", AsyncMock(return_value={"id": str(PAYMENT)}))
@@ -293,7 +293,7 @@ def test_welcome_already_owned_by_another_credit_is_linked_without_duplicating_w
     monkeypatch.setattr(settlement_cache, "invalidate_account_settlement", AsyncMock())
     user = SimpleNamespace(id=2, moysklad_counterparty_id=CID)
     owner = SimpleNamespace(id=1, source_kind="welcome", status="applied")
-    item = SimpleNamespace(id=2, user_id=2, source_kind="welcome", points=1000,
+    item = SimpleNamespace(id=2, user_id=2, source_kind="welcome", points=1000, order_id=None,
         status="failed", idempotency_key="welcome:user:2", moysklad_paymentin_id=None)
     db = payment_db(user, owner)
     post_payment = AsyncMock(return_value={"id": str(PAYMENT)})

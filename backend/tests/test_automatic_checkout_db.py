@@ -46,7 +46,7 @@ def test_manager_payment_worker_recovers_existing_handoff_and_archives_old_callb
     from src.integrations.moysklad.idempotency import build_customerorder_external_code
 
     monkeypatch.setattr(recovery.config, "LOYALTY_USE_SETTLEMENT_BALANCE", True)
-    order_id, _ = checkout.submit()
+    order_id, headers = checkout.submit()
     order = _get_order(order_id)
     oid, iid, pid, buyer, org, currency = (uuid4() for _ in range(6))
     amount = int(order.grand_total * 100)
@@ -58,6 +58,12 @@ def test_manager_payment_worker_recovers_existing_handoff_and_archives_old_callb
             "manager_delivery": {"state": "confirmed", "reason": "payment_reconciliation",
                                  "original_method": "sbp", "lead": str(crm_id), "ms_order": str(oid)},
         })
+
+    status = client.get("/api/v1/payments/status", headers=headers, params={"order_id": order_id})
+    assert status.status_code == 200, status.text
+    assert status.json()["manager_handoff_confirmed"] and status.json()["manager_review"]
+    assert not status.json()["ms_reservation_confirmed"]
+    assert status.json()["amount_rubles"] is None and status.json()["invoice_id"] is None
 
     def ref_id(kind, doc_id):
         return {"meta": {"href": f"https://example.test/entity/{kind}/{doc_id}", "type": kind}}
@@ -74,7 +80,7 @@ def test_manager_payment_worker_recovers_existing_handoff_and_archives_old_callb
                   "moment": datetime.now(timezone.utc).isoformat(),
                   "operations": [{**ref_id("invoiceout", iid), "linkedSum": amount}]}
     ms = SimpleNamespace(get_customer_order=AsyncMock(return_value=ms_order),
-        get_invoiceout=AsyncMock(return_value=ms_invoice), _get_entity_by_id=AsyncMock(return_value=ms_payment),
+        get_invoiceout=AsyncMock(return_value=ms_invoice), get_paymentin=AsyncMock(return_value=ms_payment),
         get_currency_identity=AsyncMock(return_value={"id": str(currency), "isoCode": "RUB", "code": "643"}))
     gateway = SimpleNamespace(shop_id="test-shop")
     monkeypatch.setattr(recovery, "get_moysklad_client", lambda: ms)

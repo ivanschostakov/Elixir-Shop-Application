@@ -86,6 +86,7 @@ def test_balance_checkout_api_uses_only_mocked_external_services(
     applied = Decimal("999.38") if scenario in {"rounded", "rounded_historical"} else min(gross, balance)
     cash = gross - applied
     remote, invoice = documents(str(gross), str(cash), display_spent_rubles(applied))
+    remote["name"] = "07-SETTLEMENT-TEST"
     if scenario == "zero_balance":
         remote["attributes"] = []
     remote["invoicesOut"] = [ref(IID)]
@@ -225,10 +226,14 @@ def test_balance_checkout_api_uses_only_mocked_external_services(
         crm.amocrm_client.add_lead_note.assert_not_awaited()
         return
     if scenario == "ambiguous_gateway":
-        assert response.status_code >= 500, response.text
-        assert _get_order(order_id).payment_invoice_id is None
-        retry = client.post("/api/v1/payments/create", headers=headers, json={"order_id": order_id})
-        assert retry.status_code == 409, retry.text
+        replay = client.post("/api/v1/payments/create", headers=headers, json={"order_id": order_id})
+        for result in (response, replay):
+            assert result.status_code == 200, result.text
+            data = result.json()
+            assert data["manager_review"] and not data["manager_handoff_confirmed"] and not data["can_retry"]
+            assert data["invoice_id"] is None and data["qr_url"] is None
+        order = _get_order(order_id)
+        assert order.payment_invoice_id is None and order.payment_provider == "intellectmoney"
         gateway.assert_awaited_once()
         return
     if scenario in {"not_ready", "manager_wait"}:
@@ -302,6 +307,7 @@ def test_balance_checkout_api_uses_only_mocked_external_services(
         gateway.assert_not_awaited()
     else:
         assert gateway.call_args.kwargs["amount_rub"] == cash
+        assert gateway.call_args.kwargs["order_id"] == remote["name"]
         if scenario in {"retry", "not_ready"}:
             retry = client.post("/api/v1/payments/create", headers=headers, json={"order_id": order_id})
             assert retry.status_code == 200, retry.text

@@ -29,10 +29,12 @@ if "PIL" not in sys.modules:
 from config import POSTGRES_DB, POSTGRES_HOST, POSTGRES_PASSWORD, POSTGRES_PORT, POSTGRES_USER
 from src.integrations.amocrm import amocrm_client
 from src.database.models import (
+    AdminAlert,
     AppReferralPurchase,
     Basket,
     BonusProgramPurchase,
     DeliveryRecipient,
+    IntegrationRun,
     LoyaltyBonusCredit,
     Order,
     OrderDraft,
@@ -903,7 +905,7 @@ def _stub_sbp_export(monkeypatch, order_id):
     snapshot["stock_reservation"] = {**snapshot["stock_reservation"], "status": "exported", "remote_quantities": {href: 2}}
     snapshot["moysklad_document_identity"] = {"counterparty_id": str(CID), "organization_id": str(ORG)}
     remote, invoice = documents(str(order.grand_total), str(order.grand_total), 0)
-    remote.update(payedSum=0, invoicesOut=[ref(IID)], positions={"meta": {"size": 1}, "rows": [{"quantity": 2, "reserve": 2,
+    remote.update(name="07-TESTMS1", payedSum=0, invoicesOut=[ref(IID)], positions={"meta": {"size": 1}, "rows": [{"quantity": 2, "reserve": 2,
         "stock": {"quantity": 5, "reserve": 2}, "assortment": {"meta": {"href": href, "type": "product"}}}]})
     ms = SimpleNamespace(get_customer_order=AsyncMock(return_value=remote), get_invoiceout=AsyncMock(return_value=invoice),
         get_currency_identity=AsyncMock(return_value={"id": str(CURRENCY), "isoCode": "RUB", "code": "643"}))
@@ -928,6 +930,7 @@ def test_create_payment_sbp_returns_qr_payload(client: TestClient, registered_us
     _stub_sbp_export(monkeypatch, order_id)
 
     async def fake_create_invoice(**kwargs):
+        assert kwargs["order_id"] == "07-TESTMS1"
         return {"Result": {"InvoiceId": "invoice-1"}}
 
     async def fake_sbp_payment(**kwargs):
@@ -1035,7 +1038,7 @@ def test_create_payment_reuses_active_intellectmoney_invoice(client: TestClient,
     assert calls == {"create_invoice": 1, "sbp_payment": 1, "status": 2}
 
 
-def test_v2_explicit_retry_does_not_replace_provider_confirmed_dead_invoice(client: TestClient, registered_user, variant_factory, stub_amocrm, monkeypatch):
+def test_v2_payment_replay_does_not_replace_failed_invoice(client: TestClient, registered_user, variant_factory, stub_amocrm, monkeypatch):
     catalog = variant_factory(stock=5, price=Decimal("25.00"))
     draft = _create_ready_draft(client, registered_user["headers"], catalog["variant_id"])
     order_response = client.post(
@@ -1082,12 +1085,14 @@ def test_v2_explicit_retry_does_not_replace_provider_confirmed_dead_invoice(clie
     assert first_response.status_code == 200, first_response.text
     assert retry_response.status_code == 200, retry_response.text
     retry_payload = retry_response.json()
-    assert retry_payload["payment_status"] == "error" and not retry_payload["can_retry"]
-    assert retry_payload["invoice_id"] == "invoice-1"
+    assert retry_payload["manager_review"] and not retry_payload["can_retry"]
+    assert retry_payload["invoice_id"] is None and retry_payload["qr_url"] is None
+    stored = _get_order(order_id)
+    assert stored.payment_invoice_id == "invoice-1" and stored.payment_status == "error"
     assert calls == {"create_invoice": 1, "sbp_payment": 1, "status": 2}
 
 
-def test_retry_payment_can_switch_method_after_intellectmoney_payment_dies(client: TestClient, registered_user, variant_factory, stub_amocrm, monkeypatch):
+def test_legacy_sbp_failure_does_not_switch_methods_with_existing_invoice(client: TestClient, registered_user, variant_factory, stub_amocrm, monkeypatch):
     catalog = variant_factory(stock=5, price=Decimal("25.00"))
     draft = _create_ready_draft(client, registered_user["headers"], catalog["variant_id"])
     order_response = client.post(
@@ -1096,8 +1101,9 @@ def test_retry_payment_can_switch_method_after_intellectmoney_payment_dies(clien
         json={"draft_id": draft["id"], "payment_method": "sbp"},
     )
     order_id = order_response.json()["id"]
-    # Legacy orders without the versioned export contract can switch methods.
-    snapshot = order_response.json()["checkout_snapshot"]
+    assert order_response.status_code == 200, order_response.text
+    _stub_sbp_export(monkeypatch, order_id)
+    snapshot = _get_order(order_id).checkout_snapshot
     snapshot.pop("ms_checkout_version", None)
     _update_order(order_id, checkout_snapshot=snapshot)
     status_calls = 0
@@ -1135,17 +1141,18 @@ def test_retry_payment_can_switch_method_after_intellectmoney_payment_dies(clien
     assert first_response.status_code == 200, first_response.text
     assert retry_response.status_code == 200, retry_response.text
     retry_payload = retry_response.json()
-    assert retry_payload["payment_method"] == "later"
-    assert retry_payload["payment_status"] == "pending"
-    assert retry_payload["invoice_id"] is None
+    assert retry_payload["manager_review"] and not retry_payload["manager_handoff_confirmed"]
+    assert retry_payload["invoice_id"] is None and not retry_payload["can_retry"]
 
     stored_order = _get_order(order_id)
-    assert stored_order.payment_method == "later"
-    assert stored_order.payment_provider == "manager"
-    assert stored_order.payment_invoice_id is None
+    assert stored_order.payment_method == "sbp"
+    assert stored_order.payment_provider == "intellectmoney"
+    assert stored_order.payment_invoice_id == "dead-invoice-1"
+    assert stored_order.payment_status == "error"
 
 
-def test_create_payment_sbp_error_keeps_order_retryable(client: TestClient, registered_user, variant_factory, stub_amocrm, monkeypatch):
+@pytest.mark.parametrize("bank_result", [{"PaymentStep": "Error"}, {"PaymentStep": "Created", "PaymentStatus": "4"}])
+def test_failed_sbp_does_not_expose_stale_qr(client: TestClient, registered_user, variant_factory, stub_amocrm, monkeypatch, bank_result):
     catalog = variant_factory(stock=5, price=Decimal("25.00"))
     draft = _create_ready_draft(client, registered_user["headers"], catalog["variant_id"])
 
@@ -1162,12 +1169,13 @@ def test_create_payment_sbp_error_keeps_order_retryable(client: TestClient, regi
         return {"Result": {"InvoiceId": "invoice-error-1"}}
 
     async def fake_sbp_payment(**kwargs):
-        return {"Result": {"State": {"Code": 0, "Desc": "Успешно обработан"}}}
+        return {"Result": {"PaymentStep": "Created",
+                           "Form3DS": '{"SbpQrCodeUrl":"https://example.test/stale-qr"}'}}
 
     async def fake_get_bank_card_payment_state(**kwargs):
         return {
             "Result": {
-                "PaymentStep": "Error",
+                **bank_result,
                 "Message": "Операция просрочена",
                 "State": {"Code": 0, "Desc": "Успешно обработан"},
             }
@@ -1189,17 +1197,45 @@ def test_create_payment_sbp_error_keeps_order_retryable(client: TestClient, regi
 
     assert payment_response.status_code == 200, payment_response.text
     payload = payment_response.json()
-    assert payload["payment_status"] == "error"
-    assert payload["can_retry"] is True
-    assert stub_amocrm["status_updates"][-1] == {
-        "lead_id": 67890,
-        "status_id": amocrm_client.STATUS_IDS["waiting_response"],
-    }
+    assert payload["manager_review"] and not payload["manager_handoff_confirmed"]
+    assert payload["can_retry"] is False
+    assert payload["qr_url"] is None and payload["qr_image"] is None
 
     stored_order = _get_order(order_id)
     assert stored_order.payment_status == "error"
     assert stored_order.is_active is True
     assert stored_order.is_canceled is False
+    assert stored_order.payment_invoice_id == "invoice-error-1"
+    assert stored_order.checkout_snapshot["sbp_retries"]["handoff"]
+    assert not stub_amocrm["status_updates"]
+
+
+def test_paid_callback_during_sbp_opening_is_not_overwritten_by_pending_qr(
+    client, registered_user, variant_factory, stub_amocrm, monkeypatch,
+):
+    headers = registered_user["headers"]
+    draft = _create_ready_draft(client, headers, variant_factory()["variant_id"])
+    response = client.post("/api/v1/users/me/orders", headers=headers,
+                           json={"draft_id": draft["id"], "payment_method": "sbp"})
+    assert response.status_code == 200, response.text
+    order_id = response.json()["id"]
+    _stub_sbp_export(monkeypatch, order_id)
+    gateway = "src.app.services.orders.intellectmoney"
+    monkeypatch.setattr(f"{gateway}.create_invoice", AsyncMock(return_value={"InvoiceId": "race-invoice-1"}))
+    pending = {"Result": {"PaymentStep": "Created", "Form3DS": '{"SbpQrCodeUrl":"https://example.test/old"}'}}
+    monkeypatch.setattr(f"{gateway}.sbp_payment", AsyncMock(return_value=pending))
+
+    async def read_after_paid_callback(**kwargs):
+        _update_order(order_id, payment_status="paid", is_paid=True, payment_paid_at=datetime.now(timezone.utc))
+        return pending
+
+    monkeypatch.setattr(f"{gateway}.get_bank_card_payment_state", read_after_paid_callback)
+    response = client.post("/api/v1/payments/create", headers=headers, json={"order_id": order_id})
+    assert response.status_code == 200, response.text
+    payment = response.json()
+    assert payment["is_paid"] and payment["payment_status"] == "paid"
+    assert payment["qr_url"] is None and payment["qr_image"] is None
+    assert _get_order(order_id).payment_status == "paid"
 
 
 @pytest.mark.parametrize("referral_sync_fails", [False, True])
@@ -1408,14 +1444,14 @@ def test_intellectmoney_refund_reverses_unified_reward_purchase(
 
 
 @pytest.mark.parametrize(
-    ("payment_status_code", "expected_payment_status", "expected_amocrm_status_id", "expected_is_active", "expected_is_canceled"),
+    ("payment_status_code", "expected_payment_status", "requires_review"),
     [
-        (4, "canceled", amocrm_client.STATUS_IDS["canceled"], False, True),
-        (6, "hold", amocrm_client.STATUS_IDS["waiting_response"], True, False),
-        (8, "refunded", amocrm_client.STATUS_IDS["refund_declined"], False, True),
+        (4, "error", True),
+        (6, "hold", True),
+        (8, "refunded", False),
     ],
 )
-def test_intellectmoney_webhook_updates_amocrm_status_for_non_paid_results(
+def test_intellectmoney_webhook_routes_non_paid_results(
     client: TestClient,
     registered_user,
     variant_factory,
@@ -1423,9 +1459,7 @@ def test_intellectmoney_webhook_updates_amocrm_status_for_non_paid_results(
     monkeypatch,
     payment_status_code: int,
     expected_payment_status: str,
-    expected_amocrm_status_id: int,
-    expected_is_active: bool,
-    expected_is_canceled: bool,
+    requires_review: bool,
 ):
     catalog = variant_factory(stock=5, price=Decimal("21.00"))
     draft = _create_ready_draft(client, registered_user["headers"], catalog["variant_id"])
@@ -1463,18 +1497,26 @@ def test_intellectmoney_webhook_updates_amocrm_status_for_non_paid_results(
     )
 
     assert webhook_response.status_code == 200, webhook_response.text
-    assert stub_amocrm["status_updates"][-1] == {
-        "lead_id": 67890,
-        "status_id": expected_amocrm_status_id,
-    }
-
     stored_order = _get_order(order_id)
     assert stored_order.payment_provider == "intellectmoney"
     assert stored_order.payment_invoice_id == payment_id
     assert stored_order.payment_status == expected_payment_status
-    assert stored_order.status == amocrm_client.STATUS_WORDS[expected_amocrm_status_id]
-    assert stored_order.is_active is expected_is_active
-    assert stored_order.is_canceled is expected_is_canceled
+    status_id = amocrm_client.STATUS_IDS["waiting_response" if requires_review else "refund_declined"]
+    assert stored_order.status == amocrm_client.STATUS_WORDS[status_id]
+    assert stored_order.is_active is requires_review
+    assert stored_order.is_canceled is not requires_review
+    if requires_review:
+        assert stored_order.checkout_snapshot["sbp_retries"]["handoff"]
+        assert not stub_amocrm["status_updates"]
+        with Session(sync_engine) as db:
+            assert db.scalar(select(AdminAlert.id).where(
+                AdminAlert.fingerprint == f"sbp-retry-handoff:{order_id}",
+            )) is not None
+            assert db.scalar(select(IntegrationRun.status).where(
+                IntegrationRun.idempotency_key == f"app:sbp-retry-handoff:{order_id}:payment_failed",
+            )) == "queued"
+    else:
+        assert stub_amocrm["status_updates"][-1] == {"lead_id": 67890, "status_id": status_id}
 
 
 def test_list_orders_supports_history_filters_and_history_fields(

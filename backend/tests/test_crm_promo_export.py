@@ -47,7 +47,7 @@ def verified(code, owner=OWNER):
     ({"ms_order_promo": "Partner"}, None),
     ({"entered_code": "NOT-APPLIED", "ms_order_promo": None}, None),
     ({"entered_code": "Legacy"}, None),
-    ({"applications": [{"source_kind": "app_welcome", "code": "WELCOME"}]}, None),
+    ({"applications": [{"source_kind": "app_welcome", "code": "WELCOME", "discount_amount": "1000.00"}]}, None),
     ({}, None),
 ])
 def test_amo_creation_and_ms_export_agree(monkeypatch, benefits, expected):

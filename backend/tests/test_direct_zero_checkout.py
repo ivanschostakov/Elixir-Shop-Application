@@ -37,7 +37,8 @@ def benefits(buyer, automatic):
 def draft():
     item = Obj(product_id=7, variant_id=1, product_name="Item", variant_name="Standard", product_sku="TEST-7",
                quantity=1, unit_price=Decimal("15.00"), line_total=Decimal("15.00"))
-    return Obj(recipient=Obj(name="Test", surname="Buyer", email="test@example.test", phone="+79991234567"),
+    return Obj(recipient=Obj(name="Test", surname="Buyer", email="test@example.test", phone="+79991234567",
+                            is_profile_snapshot=False),
                items=[item], basket_subtotal=item.line_total, delivery_total=Decimal(0), currency="RUB", comment=None)
 
 

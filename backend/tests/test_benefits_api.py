@@ -307,6 +307,7 @@ def test_benefit_check_uses_owned_order_draft_context(monkeypatch):
         currency="RUB",
         items=draft_items,
         delivery_total=Decimal("199.00"),
+        delivery_address=None,
     )
     quote_items = [
         {
@@ -342,6 +343,9 @@ def test_benefit_check_uses_owned_order_draft_context(monkeypatch):
 
     class FakeDB:
         committed = False
+
+        async def get(self, model, identifier):
+            return None
 
         async def commit(self):
             self.committed = True
@@ -382,7 +386,7 @@ def test_benefit_check_uses_owned_order_draft_context(monkeypatch):
 def test_basket_quote_uses_real_lines_and_keeps_delivery_outside_promo(monkeypatch):
     from unittest.mock import AsyncMock
 
-    basket = SimpleNamespace(currency="RUB", delivery_total=Decimal("352.10"), items=[
+    basket = SimpleNamespace(currency="RUB", delivery_total=Decimal("352.10"), delivery_address=None, items=[
         SimpleNamespace(product_id=11, quantity=1,
                         product=SimpleNamespace(system_id=uuid.uuid4(), sku="PRODUCT", discount_percent=0),
                         variant=SimpleNamespace(system_id=uuid.uuid4(), sku="VARIANT", price=Decimal("10890.00"))),
@@ -401,7 +405,7 @@ def test_basket_quote_uses_real_lines_and_keeps_delivery_outside_promo(monkeypat
     monkeypatch.setattr(benefits_module, "get_basket_by_user_id", get_basket)
     monkeypatch.setattr(benefits_module, "discountable_subtotal_for_lines", discountable)
     monkeypatch.setattr(benefits_module, "resolve_benefits_for_user", resolve)
-    db = SimpleNamespace(commit=AsyncMock())
+    db = SimpleNamespace(commit=AsyncMock(), get=AsyncMock(return_value=None))
     result = asyncio.run(benefits_module.check_my_benefits(
         BenefitCheckPayload(use_basket=True, code="ROMANI", subtotal=Decimal("1"), currency="USD"),
         request=Request({"type": "http", "headers": []}), db=db, current_user=SimpleNamespace(id=7),

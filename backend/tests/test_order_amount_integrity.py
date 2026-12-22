@@ -139,8 +139,10 @@ def test_checkout_rejects_missing_or_invalid_recipient_fields(field, value):
 
 @pytest.mark.parametrize("source", ["basket", "draft"])
 def test_phone_is_checked_before_stock_quotes_and_order_creation(monkeypatch, source):
-    value = SimpleNamespace(id=1, items=[SimpleNamespace(product_id=7)], recipient=SimpleNamespace(phone="", is_profile_snapshot=False), delivery_address=object())
-    user = SimpleNamespace(id=44)
+    recipient = SimpleNamespace(name="Anna", surname="Tester", email="anna@example.test", phone="",
+                                is_profile_snapshot=False)
+    value = SimpleNamespace(id=1, items=[SimpleNamespace(product_id=7)], recipient=recipient, delivery_address=object())
+    user = SimpleNamespace(id=44, moysklad_counterparty_id=ENTITY_ID)
     async def get(*args, **kwargs): return value
     async def no_existing(*args, **kwargs): return None
     monkeypatch.setattr("src.app.services.referrals.program.ensure_default_reward_program",
@@ -157,6 +159,7 @@ def test_phone_is_checked_before_stock_quotes_and_order_creation(monkeypatch, so
         call = creation.create_order_from_draft_for_user(session, user=user, draft_id=1, payment_method="sbp")
     with pytest.raises(HTTPException) as exc: asyncio.run(call)
     assert exc.value.status_code == 422
+    assert "телефон получателя" in exc.value.detail
 
 
 @pytest.mark.parametrize("status", [429, 500, 503])
