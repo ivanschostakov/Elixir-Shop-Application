@@ -2,6 +2,17 @@ const assert = require("node:assert/strict")
 const test = require("node:test")
 const loadTs = require("./load-ts.cjs")
 
+test("a confirmed revision displays current cash while an older QR response is cached", () => {
+    const { laterCheckoutState, visibleOrderTotal } = loadTs("screens/payment/payment-state.ts")
+    const order = { id: 42, payment_method: "later", payment_status: "pending", status_code: "invoice_sent",
+        grand_total: "3157.62", checkout_snapshot: { ms_checkout_version: 2 }, ms_reservation_confirmed: false,
+        company_order: { payment_revision_applied: true } }
+    const oldQr = { order_id: 42, payment_method: "sbp", payment_status: "pending", amount_rubles: 4157.62 }
+    assert.equal(visibleOrderTotal(order, oldQr), "3157.62")
+    assert.equal(laterCheckoutState(order, oldQr), "ready")
+    assert.equal(laterCheckoutState({ ...order, status_code: "created" }), "calculating")
+})
+
 const constants = loadTs("screens/checkout/checkout-screen.constants.ts")
 const {
     buildAvailableRecipients, checkoutTotalKopecks, getProfileRecipientUpdate, getRecipientFormErrors,

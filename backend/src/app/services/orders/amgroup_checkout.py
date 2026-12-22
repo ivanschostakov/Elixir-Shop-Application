@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from src.database.models import IntegrationRun, Order
-from src.integrations.amocrm.constants import AMGROUP_NEW_ORDER_STATUS_ID, CF, STATUS_IDS, TELEGRAM_NEW_ORDER_STATUS_ID
+from src.integrations.amocrm.constants import AMGROUP_NEW_ORDER_STATUS_ID, CF, CHECKOUT_PAYMENT_ENUMS, STATUS_IDS, TELEGRAM_NEW_ORDER_STATUS_ID
 from src.integrations.amocrm.payloads import build_order_lead_custom_fields
 from src.integrations.amocrm.schemas.common import AmoValue
 from src.integrations.moysklad.amgroup import linked_lead_id, uses_amgroup
@@ -62,6 +62,8 @@ def _verified_lead_fields(lead, order, remote):
 
 
 def _payment_target(order, crm):
+    from .company_order_payment import manager_payment_ready
+
     if order.is_shipped or order.delivery_created_at:
         return None
     if (order.is_canceled or not order.is_active) and order.payment_status in {"paid", "hold", "partial", "error"}:
@@ -73,6 +75,8 @@ def _payment_target(order, crm):
         if settlement_status not in {"ready_for_accounting", "accounted"}:
             return None
     target = crm._payment_status_to_amocrm_status_id(order.payment_status)
+    if manager_payment_ready(order) and order.moysklad_invoiceout_id:
+        return STATUS_IDS["pending_payment"]
     if (not target and order.payment_status in {"created", "pending"} and order.payment_invoice_id
             and order.checkout_snapshot.get("sbp_ready_invoice_id") == str(order.payment_invoice_id)
             and order.payment_method == "sbp"):
@@ -104,6 +108,7 @@ def _changed_fields(fields, current):
 
 async def sync_amgroup_lead(db, order):
     from . import crm
+    from .company_order_payment import manager_payment_ready
     from .company_order_view import company_view, requires_company_payment_review
     from .fulfillment_payloads import normalize_address_for_cf
 
@@ -160,6 +165,10 @@ async def sync_amgroup_lead(db, order):
     if invoice_id:
         fields.update({CF["ms_invoice_id"]: str(invoice_id),
                        CF["ms_invoice_url"]: f"https://online.moysklad.ru/app/#invoiceout/edit?id={invoice_id}"})
+    if not terms_changed and manager_payment_ready(order):
+        fields.update({CF["cash_due"]: float(order.grand_total), CF["balance_spent"]: 0,
+                       CF["checkout_payment_method"]: AmoValue(enum_id=CHECKOUT_PAYMENT_ENUMS["later"]),
+                       CF["payment"]: "Оплата позже"})
     if settlement and settlement.get("status") == "confirmed":
         receipt = (order.checkout_snapshot or {}).get("external_payment_reconciliation") or {}
         direct_manager_receipt = (order.is_paid and order.payment_provider == "manager"

@@ -352,8 +352,8 @@ export default function PaymentScreen({ CheckoutForm }: { CheckoutForm?: Compone
         () => order?.items ?? orderDraft?.items ?? [],
         [order?.items, orderDraft?.items],
     )
-    const resolvedPaymentMethod =
-        resolvePaymentMethod(payment?.payment_method)
+    const resolvedPaymentMethod = companyOrder?.payment_revision_applied ? "later"
+        : resolvePaymentMethod(payment?.payment_method)
         ?? resolvePaymentMethod(order?.payment_method)
         ?? selectedMethod
     const totalLabel = useMemo(() => {

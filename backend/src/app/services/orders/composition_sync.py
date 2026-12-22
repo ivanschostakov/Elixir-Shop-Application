@@ -93,7 +93,7 @@ def composition_direction(app, ms, amo):
     return "conflicting_revisions"
 
 
-async def inspect_composition(db, order, ms_client, amo_client, *, publish_view=False):
+async def inspect_composition(db, order, ms_client, amo_client, *, publish_view=False, retry_qr=True):
     if not order.moysklad_customerorder_id or not order.amocrm_lead_id:
         return {"outcome": "not_linked"}
     from .manager_payment_reconciliation import native_amgroup_order
@@ -113,7 +113,7 @@ async def inspect_composition(db, order, ms_client, amo_client, *, publish_view=
         from .company_order_view import save_company_view
 
         try:
-            view_result = await save_company_view(db, order, remote)
+            view_result = await save_company_view(db, order, remote, client=ms_client, retry_qr=retry_qr)
         except (ValueError, KeyError, TypeError, InvalidOperation) as exc:
             view_result = {"customer_view": "incomplete", "customer_view_reason": str(exc)}
     transport = amo_client.transport
@@ -189,7 +189,7 @@ async def queue_amo_composition(db, payload):
     return len(rows)
 
 
-async def _inspect_delivery(payload):
+async def _inspect_delivery(payload, *, retry_qr=True):
     lead_id = payload.get("lead_id")
     ms_id = coerce_uuid((payload.get("event") or {}).get("id"))
     if not lead_id and not ms_id:
@@ -201,15 +201,16 @@ async def _inspect_delivery(payload):
             return {"outcome": "no_unique_app_order"}
         order = orders[0]
         return {"code": order.order_code, **await inspect_composition(
-            db, order, get_moysklad_client(), get_amocrm_client(), publish_view=True,
+            db, order, get_moysklad_client(), get_amocrm_client(), publish_view=True, retry_qr=retry_qr,
         )}
 
 
 async def drain_composition_shadow(stop_event):
     if not config.ORDER_SYNC_COMPOSITION_SHADOW_ENABLED:
         return
+    from .company_order_events import _retry_reason
     from .company_order_view import canary_codes, company_order_events_enabled
-    from .moysklad_payment_events import _claim, _complete
+    from .moysklad_payment_events import MAX_ATTEMPTS, _claim, _complete
 
     event = WebhookDelivery.payload_json
     account = webhook_account()
@@ -227,9 +228,9 @@ async def drain_composition_shadow(stop_event):
             if item:
                 row_id, lease, attempts, payload = item
                 try:
-                    result = await asyncio.wait_for(_inspect_delivery(payload), timeout=120)
+                    result = await asyncio.wait_for(_inspect_delivery(payload, retry_qr=attempts < MAX_ATTEMPTS), timeout=120)
                     await _complete(row_id, lease, attempts, payload, result=result,
-                                    error="superseded" if result.get("customer_view") == "superseded" else None)
+                                    error=_retry_reason(result, "customerorder"))
                 except Exception as exc:
                     await _complete(row_id, lease, attempts, payload, error=type(exc).__name__)
         except Exception:

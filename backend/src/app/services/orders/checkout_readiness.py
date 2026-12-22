@@ -10,6 +10,7 @@ from src.integrations.moysklad.settlement_checkout import awaiting_quoted_invoic
 from .robot_handoff import confirmed_handoff
 from .stock_reservations import has_exported_reservation
 from .manager_delivery import accepted as manager_delivery_accepted
+from .company_order_payment import manager_payment_ready
 
 
 def checkout_preparing(order) -> bool:
@@ -18,7 +19,7 @@ def checkout_preparing(order) -> bool:
         return False
     if order.is_paid or order.is_canceled or order.is_shipped or get_order_status_code(order) not in {"created", "invoice_sent"}:
         return False
-    if manager_delivery_accepted(order):
+    if manager_delivery_accepted(order) or manager_payment_ready(order):
         return False
     if not order.moysklad_customerorder_id or (not order.amocrm_lead_id and (
             not uses_amgroup(order) or order.payment_method == "later")):

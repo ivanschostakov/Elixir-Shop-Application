@@ -1,13 +1,16 @@
 from copy import deepcopy
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
 
 from src.app.services.admin import alerts
-from src.app.services.orders import automatic_checkout
+from src.app.services.orders import amgroup_checkout, automatic_checkout, payments, sbp_retries, settlement_payment
+from src.app.services.orders import company_order_events
 from src.app.services.orders import company_order_view as view
 from src.database.schemas.orders.order import CompanyOrderView
 from src.integrations.moysklad.client.common import CUSTOMER_ORDER_ATTR_IDS
@@ -161,3 +164,125 @@ async def test_only_allowlisted_order_is_updated_and_a_new_amount_hides_old_qr(c
     monkeypatch.setattr(view.config, "ORDER_SYNC_CUSTOMER_VIEW_CANARY_CODES", {order.order_code})
     order.is_paid = True
     assert not view.requires_company_payment_review(order)
+
+
+@pytest.fixture
+def unpaid_revision(company_order, monkeypatch):
+    order, remote = company_order
+    order.grand_total = Decimal("120")
+    order.status = ""
+    order.is_active = True
+    order.payment_paid_at = None
+    order.moysklad_invoiceout_id = None
+    order.payment_provider = "intellectmoney"
+    order.checkout_snapshot["settlement_payment"]["counterparty_id"] = remote["agent"]["id"]
+    remote["payedSum"] = 0
+    remote["updated"] = "2026-12-09 04:01:00.000"
+    remote["positions"]["rows"][0]["discount"] = 5
+    remote["sum"] = 12500
+    invoice = {**{key: remote[key] for key in ("applicable", "agent", "organization", "rate", "payedSum", "sum")},
+               "id": str(uuid4()), "customerOrder": {"id": remote["id"]}}
+    remote["invoicesOut"] = [{"id": invoice["id"]}]
+    client = SimpleNamespace(get_invoiceout=AsyncMock(return_value=invoice))
+    db = SimpleNamespace(refresh=AsyncMock(), scalar=AsyncMock(return_value=None), commit=AsyncMock(), add=Mock())
+    monkeypatch.setattr(view.config, "ORDER_SYNC_CUSTOMER_VIEW_CANARY_CODES", {order.order_code})
+
+    @asynccontextmanager
+    async def lock(*args, **kwargs):
+        yield
+
+    monkeypatch.setattr(settlement_payment, "settlement_lock", lock)
+    monkeypatch.setattr(amgroup_checkout, "queue_amgroup_sync", AsyncMock())
+    monkeypatch.setattr(alerts, "resolve_admin_alert", AsyncMock())
+    monkeypatch.setattr(alerts, "raise_admin_alert", AsyncMock())
+    return order, remote, invoice, client, db
+
+
+@pytest.mark.anyio
+async def test_unpaid_order_uses_revised_amount_through_checkout(unpaid_revision, monkeypatch):
+    order, remote, invoice, client, db = unpaid_revision
+    order.payment_provider, order.payment_method, order.payment_invoice_id = "manager", "later", None
+    bank = AsyncMock()
+    monkeypatch.setattr(payments, "_verify_provider_purchase", bank)
+
+    # An order already flagged by the previous code can be processed again.
+    order.checkout_snapshot[view.VIEW_KEY] = view.build_company_view(order, remote)
+    assert await view.save_company_view(db, order, remote, client=client) == {
+        "customer_view": "updated", "payment_revision": "applied",
+    }
+    assert order.grand_total == Decimal("125") and not order.is_paid
+    assert str(order.moysklad_invoiceout_id) == invoice["id"]
+    assert not view.requires_company_payment_review(order)
+    bank.assert_not_awaited()
+    alerts.raise_admin_alert.assert_not_awaited()
+    alerts.resolve_admin_alert.assert_awaited_once_with(db, fingerprint="order:company-revision:9")
+
+    response = await automatic_checkout.checkout_response(db, order, object(), submit=True)
+    assert response["amount_rubles"] == 125 and response["invoice_ready"]
+    assert response["invoice_id"] is None and response["qr_url"] is None
+    assert await view.save_company_view(db, order, remote, client=client) == {"customer_view": "unchanged"}
+    db.add.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_revised_payment_hides_qr_until_bank_closes_invoice(unpaid_revision, monkeypatch):
+    order, remote, _, client, db = unpaid_revision
+    bank_invoice = {"OrderId": "test-order", "State": "Created", "InvoiceRefundsData": [],
+                    "LeftToPayAmount": {"Amount": 120, "Currency": "RUB"},
+                    "ExpireDate": (datetime.now(timezone.utc) + timedelta(minutes=3)).isoformat()}
+    bank = AsyncMock(return_value=bank_invoice)
+    monkeypatch.setattr(payments, "_verify_provider_purchase", bank)
+
+    result = await view.save_company_view(db, order, remote, client=client)
+    assert company_order_events._retry_reason(result, "customerorder") == "waiting_for_old_qr"
+    assert order.grand_total == Decimal("120") and order.payment_invoice_id == "old-qr"
+    response = payments.payment_reconciliation_response(order)
+    assert response["qr_url"] is None and response["invoice_id"] is None
+    alerts.raise_admin_alert.assert_not_awaited()
+
+    bank_invoice["State"] = "Refund"
+    bank_invoice["LeftToPayAmount"]["Amount"] = 0
+    bank_invoice["PayerAmount"] = None
+    bank_invoice["ExpireDate"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    assert (await view.save_company_view(db, order, remote, client=client))["payment_revision"] == "applied"
+    assert order.grand_total == Decimal("125") and order.payment_invoice_id is None
+    assert sbp_retries.archived_event(order, "old-qr", "test-order")
+    assert not order.is_paid and not view.requires_company_payment_review(order)
+
+
+@pytest.mark.anyio
+async def test_revised_amount_is_visible_before_the_new_invoice_is_available(unpaid_revision):
+    order, remote, _, client, db = unpaid_revision
+    order.payment_provider, order.payment_method, order.payment_invoice_id = "manager", "later", None
+    invoice_refs = remote.pop("invoicesOut")
+    assert (await view.save_company_view(db, order, remote, client=client))["payment_revision"] == "applied"
+    response = await automatic_checkout.checkout_response(db, order, object(), submit=True)
+    assert response["amount_rubles"] == 125 and response["awaiting_settlement"]
+    assert not response["invoice_ready"] and response["invoice_id"] is None
+
+    remote["invoicesOut"] = invoice_refs
+    assert (await view.save_company_view(db, order, remote, client=client))["payment_revision"] == "applied"
+    response = await automatic_checkout.checkout_response(db, order, object(), submit=True)
+    assert response["amount_rubles"] == 125 and response["invoice_ready"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("evidence", ["received_in_moysklad", "invoice_disagrees", "bank_partial", "real_refund"])
+async def test_revised_payment_retains_review_on_conflicting_evidence(unpaid_revision, monkeypatch, evidence):
+    order, remote, invoice, client, db = unpaid_revision
+    bank_invoice = {"OrderId": "test-order", "State": "PartPaid", "InvoiceRefundsData": [],
+                    "LeftToPayAmount": {"Amount": 75, "Currency": "RUB"}}
+    bank = AsyncMock(return_value=bank_invoice)
+    monkeypatch.setattr(payments, "_verify_provider_purchase", bank)
+    if evidence == "received_in_moysklad":
+        remote["payedSum"] = 5000
+    elif evidence == "invoice_disagrees":
+        invoice["sum"] = 12000
+    elif evidence == "real_refund":
+        bank_invoice.update(State="Refund", InvoiceRefundsData=[{}])
+
+    assert await view.save_company_view(db, order, remote, client=client) == {"customer_view": "updated"}
+    assert order.payment_invoice_id == "old-qr" and order.grand_total == Decimal("120")
+    assert view.requires_company_payment_review(order)
+    alerts.raise_admin_alert.assert_awaited_once()
+    db.add.assert_not_called()

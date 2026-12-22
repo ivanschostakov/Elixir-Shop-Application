@@ -381,6 +381,8 @@ async def replace(db, request, order, previous_id):
     key = settlement["counterparty_id"] if settlement else f"order:{order.id}"
     async with settlement_lock(key, payment=True):
         order = await get_order_by_id(db, order_id)
+        if review := payments.payment_reconciliation_response(order):
+            return review
         state = tracking(order)
         if manual_review.identity_review(order) and manual_review.is_open(order):
             return manual_review.response(order)
@@ -466,6 +468,7 @@ async def replace(db, request, order, previous_id):
 
 async def handoff(db, order, *, opening_attempt=None, expiring_invoice=None):
     from . import manager_delivery, payments
+    from .company_order_view import company_view
 
     settlement = order_settlement(order)
     key = settlement["counterparty_id"] if settlement else f"order:{order.id}"
@@ -473,6 +476,8 @@ async def handoff(db, order, *, opening_attempt=None, expiring_invoice=None):
         await payments._lock_payment_state(db, order)
         if _closed(order) or manual_review.identity_review(order):
             return {"skipped": "closed"}
+        if (company_view(order) or {}).get("payment_revision_waiting_for_qr"):
+            return {"skipped": "company_payment_revision_waits_for_bank"}
         state = tracking(order)
         if (state.get("closed_for_manager") and order.payment_provider == "manager"
                 and not order.payment_invoice_id):

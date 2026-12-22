@@ -27,6 +27,7 @@ from src.integrations.moysklad.webhook_settings import webhook_account
 from src.normalize import coerce_uuid
 
 from . import manager_delivery, sbp_retries
+from .company_order_payment import manager_payment_ready
 from .manual_review import WAITING_RECEIPT
 from .payment_rejection import PaymentRejected
 
@@ -104,6 +105,8 @@ def _payment_canary_codes():
 def _rollout_managed(order):
     if not _rollout_enabled() or not native_amgroup_order(order):
         return False
+    if manager_payment_ready(order) and order.moysklad_customerorder_id and order.amocrm_lead_id:
+        return True
     handoff = manager_delivery.receipt(order)
     if (order.checkout_snapshot.get("ms_checkout_version") != 2 or handoff.get("state") != "confirmed"
             or not order.amocrm_lead_id or not order.moysklad_customerorder_id
@@ -135,7 +138,11 @@ def eligible_from_payment(order, now):
             or order.payment_method != "later" or order.payment_provider != "manager" or order.payment_invoice_id
             or not order.moysklad_customerorder_id or not order.amocrm_lead_id
             or order.checkout_snapshot.get("ms_checkout_version") != 2
-            or order.checkout_snapshot.get(RECEIPT) or sbp_retries.tracking(order).get("history")):
+            or order.checkout_snapshot.get(RECEIPT)):
+        return False
+    if manager_payment_ready(order):
+        return True  # The previous chargeable invoice was verified closed before repricing.
+    if sbp_retries.tracking(order).get("history"):
         return False
     handoff = manager_delivery.receipt(order)
     return (handoff.get("state") == "confirmed" and handoff.get("verified") is True

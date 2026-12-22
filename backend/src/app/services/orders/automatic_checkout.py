@@ -22,6 +22,7 @@ from .settlement_payment import RobotInvoicePending
 from .crm import ensure_order_has_amocrm_lead
 from .invoice_preparation import InvoicePreparationPending
 from .checkout_lifecycle import OPERATION, WINDOW, public_issue
+from .company_order_payment import revision as company_payment_revision
 from src.database.models.orders.history import STATUS_LABELS_BY_CODE, get_order_status_code
 
 log = logging.getLogger(__name__)
@@ -146,6 +147,8 @@ async def checkout_response(db, order, request, *, submit=False, automatic=False
         return review
     if manual_review.identity_review(order) and manual_review.is_open(order):
         return manual_review.response(order)
+    if revised := payments.revised_company_payment_response(order):
+        return revised
     if not run and not (automatic and (order.checkout_snapshot or {}).get("ms_checkout_version") == 2):
         return None
     if order.is_paid or order.payment_status in {"paid", "refunded", "canceled"} or order.is_canceled:
@@ -365,6 +368,8 @@ async def complete_checkout(db, order_id, intent):
         return {"skipped": "superseded"}
     if manual_review.identity_review(order):
         return {"skipped": "identity_review"}
+    if company_payment_revision(order):
+        return {"skipped": "company_payment_revised"}
     if checkout_deadline.manager_due(intent, order):
         return await checkout_deadline.route_due(db, order_id)
     explicit_manager = (method == "later" and (order.checkout_snapshot or {}).get("manager_order_handoff")
@@ -378,6 +383,8 @@ async def complete_checkout(db, order_id, intent):
     try:
         async with payments.settlement_lock(key, payment=True):
             order = await get_order_by_id(db, order_id)
+            if company_payment_revision(order):
+                return {"skipped": "company_payment_revised"}
             if robot_handoff.ticket(order) and not (order.is_canceled or order.is_paid or order.is_shipped):
                 if intent.get("payment_submitted") or intent.get("terms") != _approved_terms(order):
                     raise HTTPException(409, "Manager handoff terms changed")

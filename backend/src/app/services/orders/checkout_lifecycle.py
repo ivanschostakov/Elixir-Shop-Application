@@ -102,10 +102,12 @@ def public_issue(run, order=None):
 
 
 async def record_state(db, run, state):
+    from .company_order_payment import revision
+
     if not is_checkout(run):
         return
     order = await db.get(Order, int(run.target_id), with_for_update=True)
-    if not order or order.is_canceled or order.payment_status in {"canceled", "refunded"}:
+    if not order or order.is_canceled or order.payment_status in {"canceled", "refunded"} or revision(order):
         return
     managed = (order.checkout_snapshot or {}).get("manager_delivery") or {}
     if managed and (order.is_paid or order.is_shipped or order.payment_status == "paid"):
@@ -142,8 +144,9 @@ async def record_state(db, run, state):
 
 async def notify_result(db, order_id, state):
     from src.app.services.push_notifications import send_push_to_user
+    from .company_order_payment import revision
     order = await db.get(Order, order_id)
-    if not order or order.is_canceled or order.payment_status in {"refunded", "canceled"}:
+    if not order or order.is_canceled or order.payment_status in {"refunded", "canceled"} or revision(order):
         return {"sent": False}
     managed = (order.checkout_snapshot or {}).get("manager_delivery") or {}
     if managed and (not delivery_accepted(order) or state == "checkout_failed"):

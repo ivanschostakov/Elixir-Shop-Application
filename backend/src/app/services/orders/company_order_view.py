@@ -1,4 +1,4 @@
-"""Customer-facing facts from the accounting order, separate from checkout terms."""
+"""Publish verified MoySklad order facts and reconcile unpaid price changes."""
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
@@ -146,15 +146,32 @@ def requires_company_payment_review(order):
                 and order.payment_status not in {"paid", "refunded", "canceled"})
 
 
-def company_payment_issue():
-    return {"code": REVISION_REVIEW, "message": REVISION_MESSAGE, "retrying": False, "retry_until": None}
+def company_payment_issue(order):
+    waiting = bool((company_view(order) or {}).get("payment_revision_waiting_for_qr"))
+    message = "Заказ изменился. Ждём закрытия предыдущего счёта СБП." if waiting else REVISION_MESSAGE
+    return {"code": REVISION_REVIEW, "message": message, "retrying": waiting, "retry_until": None}
 
 
-async def save_company_view(db, order, remote, *, fulfillment=None, observed_at=None):
-    """Never write checkout amounts, items, buyer identity or payment state."""
+async def save_company_view(db, order, remote, *, fulfillment=None, observed_at=None, client=None, retry_qr=True):
     view = build_company_view(order, remote)
     if not _view_enabled(order):
         return {"customer_view": "shadow"}
+    from .company_order_payment import revision
+    from .settlement_payment import settlement_lock
+
+    # Use checkout's lock order before taking the order row lock. A bank
+    # callback takes the row lock and may have applied payment in the interim.
+    settlement = order_settlement(order)
+    key = settlement.get("counterparty_id") if settlement else f"order:{order.id}"
+    if client is not None and key and (view["payment_revision_pending"] or revision(order)):
+        async with settlement_lock(key, payment=True):
+            return await _save_view(db, order, remote, view, fulfillment, observed_at, client, retry_qr)
+    return await _save_view(db, order, remote, view, fulfillment, observed_at, None, retry_qr)
+
+
+async def _save_view(db, order, remote, view, fulfillment, observed_at, client, retry_qr):
+    from .company_order_payment import WAITING_FOR_QR, apply_unpaid_revision, revision
+
     stamp = order.updated_at
     await db.refresh(order, with_for_update=True)
     if order.updated_at != stamp or not _verified_identity(order, remote):
@@ -178,20 +195,30 @@ async def save_company_view(db, order, remote, *, fulfillment=None, observed_at=
             view.update(fulfillment=fulfillment, fulfillment_observed_at=observed_at)
     if "fulfillment" not in view and previous_fulfillment is not None:
         view.update(fulfillment=previous_fulfillment, fulfillment_observed_at=latest_observed)
-    if previous == view:
+    result = None
+    waiting_for_invoice = (revision(order) and not revision(order).get("invoice_id") and remote.get("invoicesOut"))
+    if client is not None and (view["payment_revision_pending"] or waiting_for_invoice):
+        result = await apply_unpaid_revision(db, client, order, remote, view)
+        if result == WAITING_FOR_QR and not retry_qr:
+            result = None
+        if result == "applied":
+            view["payment_revision_pending"] = False
+        elif result == WAITING_FOR_QR:
+            view["payment_revision_waiting_for_qr"] = True
+    if previous == view and result != "applied":
+        if result == WAITING_FOR_QR:
+            return {"customer_view": "unchanged", "payment_revision": result}
         return {"customer_view": "unchanged"}
-    # Only the customer-facing projection changes automatically. The payable order revision
-    # and the original quote remain separate until their reconciliation succeeds.
     order.checkout_snapshot = {**order.checkout_snapshot, VIEW_KEY: view}
     from src.app.services.admin.alerts import raise_admin_alert, resolve_admin_alert
 
     fingerprint = f"order:company-revision:{order.id}"
-    if requires_company_payment_review(order):
+    if requires_company_payment_review(order) and result != WAITING_FOR_QR:
         await raise_admin_alert(db, severity="warning", source="moysklad", code=REVISION_REVIEW,
             title_ru="В МойСкладе изменилась сумма или доставка", title_en="Order terms changed in MoySklad",
             message="Сверьте итог заказа с покупателем и проверьте старый QR. Не запрашивайте повторную оплату.",
             fingerprint=fingerprint, entity_type="order", entity_id=order.id, path=f"/sales/orders/{order.id}")
-    else:
+    elif not requires_company_payment_review(order):
         await resolve_admin_alert(db, fingerprint=fingerprint)
     await db.commit()
-    return {"customer_view": "updated"}
+    return {"customer_view": "updated", **({"payment_revision": result} if result else {})}

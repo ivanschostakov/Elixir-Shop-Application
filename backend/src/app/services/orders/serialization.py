@@ -11,6 +11,7 @@ from .serialization_utils import build_order_item_image_url, get_products_by_id,
 from .stock_reservations import has_exported_reservation
 from .checkout_readiness import customer_order_status
 from .company_order_view import VIEW_KEY, company_payment_issue, company_view, requires_company_payment_review
+from .company_order_payment import KEY as PAYMENT_REVISION_KEY, manager_payment_ready
 from . import manager_delivery, sbp_retries
 from .manual_review import WAITING_RECEIPT, identity_review, is_open as reviewable, waiting_receipt_issue
 from .robot_handoff import confirmed_handoff
@@ -45,7 +46,7 @@ def _serialize_order(request: Request, order: Order, *, products_by_id: dict[int
     items = [_serialize_order_item(request, item, products_by_id=products_by_id, variants_by_id=variants_by_id) for item in order.items]
     code = get_order_status_code(order) if run else customer_order_status(order)
     issue = None
-    if run and not (order.is_paid or order.is_shipped or order.is_canceled) and get_order_history_bucket(order) == "active":
+    if run and not (order.is_paid or order.is_shipped or order.is_canceled or manager_payment_ready(order)) and get_order_history_bucket(order) == "active":
         issue = public_issue(run, order)
         if run.status in {"queued", "running", "retrying"}:
             code = "processing"
@@ -73,8 +74,10 @@ def _serialize_order(request: Request, order: Order, *, products_by_id: dict[int
     company_review = received_issue is not None or requires_company_payment_review(order)
     if company_review:
         code = "waiting_response"
-        issue = received_issue or company_payment_issue()
+        issue = received_issue or company_payment_issue(order)
     view = company_view(order)
+    if view and manager_payment_ready(order) and not company_review:
+        view = {**view, "payment_revision_applied": True}
     return OrderRead(
         manager_handoff_reason=delivered.get("reason"),
         manager_handoff_confirmed=manager_confirmed,
@@ -100,7 +103,8 @@ def _serialize_order(request: Request, order: Order, *, products_by_id: dict[int
         delivery_string=(view or {}).get("delivery_address") or order.delivery_string,
         selected_delivery_service=order.selected_delivery_service,
         selected_delivery_payload=order.selected_delivery_payload,
-        checkout_snapshot={key: value for key, value in (order.checkout_snapshot or {}).items() if key not in {VIEW_KEY, WAITING_RECEIPT}},
+        checkout_snapshot={key: value for key, value in (order.checkout_snapshot or {}).items()
+                           if key not in {VIEW_KEY, WAITING_RECEIPT, PAYMENT_REVISION_KEY}},
         ms_reservation_confirmed=delivered["verified"] if delivered else has_exported_reservation(order),
         payment_method="later" if delivered else order.payment_method,
         payment_provider=order.payment_provider,

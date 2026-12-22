@@ -57,6 +57,10 @@ export function laterCheckoutState(order: OrderRead | null, payment: PaymentStat
         || order.is_canceled || order.is_paid || !["draft", "pending"].includes(order.payment_status)) return null
     const current = payment?.order_id === order.id ? payment : null
     if (current?.is_paid || (current?.payment_status && FINAL_STOP_STATUSES.has(current.payment_status))) return null
+    if (order.company_order?.payment_revision_applied) {
+        return (current?.payment_method === "later" ? current.invoice_ready : order.status_code === "invoice_sent")
+            ? "ready" : "calculating"
+    }
     if ((current ? current.ms_reservation_confirmed : order.ms_reservation_confirmed) !== true) return "reserving"
     const settlement = order.checkout_snapshot.settlement_payment as { status?: string } | undefined
     if (current ? current.awaiting_settlement || current.invoice_ready === false : settlement && settlement.status !== "confirmed") return "calculating"
@@ -73,6 +77,7 @@ export function visibleOrderReference(order: OrderRead | null, payment: PaymentS
 
 export function visibleOrderTotal(order: OrderRead | null, payment: PaymentStatusRead | null = null) {
     if (!order) return null
+    if (order.company_order?.payment_revision_applied) return order.grand_total
     const current = payment?.order_id === order.id ? payment : null
     const state = laterCheckoutState(order, current)
     const { statusCode } = checkoutStatus(order, current)

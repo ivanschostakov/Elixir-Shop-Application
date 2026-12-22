@@ -29,6 +29,7 @@ from src.integrations.moysklad.order_sync import MOY_SKLAD_INVOICEOUT_STATE_PAID
 from .crm import _move_lead_to_pending_payment, _order_state_patch_for_amocrm_status, _payment_status_to_amocrm_status_id
 from . import checkout_deadline, manual_review, sbp_retries
 from .company_order_view import company_payment_issue, requires_company_payment_review
+from .company_order_payment import manager_payment_ready
 from src.app.services.referrals.paid_orders import sync_paid_order_referral_to_app_safe
 from .payment_qr_storage import build_order_payment_qr_url, find_order_payment_qr_path, save_order_payment_qr
 from .payment_attempt import PaymentDocuments, payment_backoff, settlement_pending
@@ -161,8 +162,16 @@ def payment_reconciliation_response(order):
     issue = manual_review.waiting_receipt_issue(order)
     if issue or requires_company_payment_review(order):
         return {**manual_review.response(order), "manager_handoff_confirmed": False,
-                "checkout_issue": issue or company_payment_issue()}
+                "checkout_issue": issue or company_payment_issue(order)}
     return None
+
+
+def revised_company_payment_response(order):
+    if not manager_payment_ready(order):
+        return None
+    ready = bool(order.moysklad_invoiceout_id)
+    return {**_payment_status_payload(order), "amount_rubles": float(order.grand_total), "invoice_ready": ready,
+            "awaiting_settlement": not ready, "status_code": "invoice_sent" if ready else "created", "can_retry": False}
 
 
 def _accepted_manager_order(order, accepts_pending_amount):
@@ -645,6 +654,8 @@ async def _create_payment_for_order(session: AsyncSession, *, request: Request, 
         return review
     if manual_review.identity_review(order):
         return manual_review.response(order)
+    if revised := revised_company_payment_response(order):
+        return revised
     if sbp_retries.tracking(order).get("handoff"):
         return manual_review.response(order, payment=True)
 
@@ -948,6 +959,8 @@ async def get_payment_status_for_order(session: AsyncSession, *, request: Reques
         return review
     if manual_review.identity_review(order) and manual_review.is_open(order):
         return manual_review.response(order)
+    if revised := revised_company_payment_response(order):
+        return revised
     if sbp_retries.tracking(order).get("handoff") and manual_review.is_open(order):
         if manager_delivery.accepted(order):
             return manager_delivery.response(order)

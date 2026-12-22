@@ -177,6 +177,7 @@ class CompanyOrderView(BaseModel):
     delivery_address: str | None
     tracking_number: str | None
     payment_revision_pending: bool
+    payment_revision_applied: bool = False
 
 
 class OrderRead(OrderBase):

@@ -14,11 +14,12 @@ from src.integrations.moysklad.webhook_settings import FULFILLMENT_ENTITIES, web
 from src.normalize import coerce_uuid
 
 from .company_fulfillment import read_fulfillment, resolve_order_references
+from .company_order_payment import WAITING_FOR_QR
 from .company_order_view import (
     MAX_CANARIES, VIEW_KEY, _verified_identity, canary_codes, company_order_events_enabled,
     save_company_view,
 )
-from .moysklad_payment_events import _claim, _complete
+from .moysklad_payment_events import MAX_ATTEMPTS, _claim, _complete
 
 
 log = logging.getLogger(__name__)
@@ -39,7 +40,7 @@ async def enqueue_recheck(db, *, codes, bucket):
         await db.commit()
 
 
-async def refresh_company_order(db, client, event, *, codes):
+async def refresh_company_order(db, client, event, *, codes, retry_qr=True):
     identity = coerce_uuid(event.get("id"))
     kind, action = event.get("type"), event.get("action")
     if ((codes is not None and not codes) or not identity or kind not in FULFILLMENT_ENTITIES | {"customerorder"}
@@ -63,11 +64,11 @@ async def refresh_company_order(db, client, event, *, codes):
     orders = (await db.scalars(base.where(or_(*clauses)).order_by(Order.id).limit(MAX_CANARIES + 1))).all()
     if not orders or len(orders) > MAX_CANARIES or len({o.moysklad_customerorder_id for o in orders}) != len(orders):
         return {"outcome": "no_unique_app_order"}
-    results = [await _refresh_linked_order(db, client, order) for order in orders]
+    results = [await _refresh_linked_order(db, client, order, retry_qr=retry_qr) for order in orders]
     return results[0] if len(results) == 1 else {"orders": results}
 
 
-async def _refresh_linked_order(db, client, order):
+async def _refresh_linked_order(db, client, order, *, retry_qr=True):
     await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"company-order-view:{order.id}"))))
     await db.refresh(order)
     observed_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
@@ -79,7 +80,8 @@ async def _refresh_linked_order(db, client, order):
     except (ValueError, KeyError, TypeError):
         # A stale or incomplete chain isn't evidence that an existing refund vanished.
         fulfillment = None
-    result = await save_company_view(db, order, remote, fulfillment=fulfillment, observed_at=observed_at)
+    result = await save_company_view(db, order, remote, fulfillment=fulfillment, observed_at=observed_at,
+                                     client=client, retry_qr=retry_qr)
     return {"code": order.order_code, "fulfillment": "verified" if fulfillment is not None else "incomplete", **result}
 
 
@@ -87,6 +89,8 @@ def _retry_reason(result, kind):
     outcomes = result.get("orders", [result])
     if any(row.get("customer_view") == "superseded" for row in outcomes):
         return "superseded"
+    if any(row.get("payment_revision") == WAITING_FOR_QR for row in outcomes):
+        return WAITING_FOR_QR
     if kind in FULFILLMENT_ENTITIES and any(row.get("fulfillment") == "incomplete" for row in outcomes):
         return "fulfillment_documents_incomplete"
     return None
@@ -117,7 +121,9 @@ async def drain_company_orders(stop_event):
                 try:
                     async with SessionLocal() as db:
                         event_scope = None if event_rollout and payload.get("account_id") == str(account) else codes
-                        result = await asyncio.wait_for(refresh_company_order(db, client, payload["event"], codes=event_scope), 110)
+                        result = await asyncio.wait_for(refresh_company_order(
+                            db, client, payload["event"], codes=event_scope, retry_qr=attempts < MAX_ATTEMPTS,
+                        ), 110)
                     await _complete(row_id, lease, attempts, payload, result=result,
                                     error=_retry_reason(result, payload["event"]["type"]))
                 except Exception as exc:

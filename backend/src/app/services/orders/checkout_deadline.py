@@ -140,12 +140,16 @@ async def deliver(db, order, *, original_method, reconcile_payment=False):
 
 async def route_due(db, order_id):
     """Do not acquire the worker's settlement lock or wait for an export/QR retry."""
+    from .company_order_payment import revision
+
     run = await intent_row(db, order_id)
     if not run or CLOCK not in run.input_json:
         return {"skipped": "legacy_intent"}
     order = await get_order_by_id(db, order_id)
     if not order or order.is_paid or order.is_shipped or order.is_canceled or order.payment_status in {"paid", "refunded", "canceled"}:
         return {"skipped": "closed"}
+    if revision(order):
+        return {"skipped": "company_payment_revised"}
     from .manual_review import identity_review
     if identity_review(order):
         return {"skipped": "identity_review"}
@@ -168,6 +172,8 @@ async def route_due(db, order_id):
         from .manual_review import is_open
         if not is_open(order):
             return {"skipped": "closed"}
+        if revision(order):
+            return {"skipped": "company_payment_revised"}
         await record_manager_review(db, order)
     await db.commit()  # Persist the fence before CRM I/O; release the intent-row lock.
     return await deliver(db, order, original_method="sbp", reconcile_payment=reconcile)

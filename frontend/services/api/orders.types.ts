@@ -73,6 +73,7 @@ export type CompanyOrderView = {
     delivery_address: string | null
     tracking_number: string | null
     payment_revision_pending: boolean
+    payment_revision_applied?: boolean
 }
 
 export type OrderRead = ManagerHandoff & {
