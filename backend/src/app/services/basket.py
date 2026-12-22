@@ -160,13 +160,17 @@ async def _get_serialized_basket(request: Request, db: AsyncSession, user: User)
 
 async def _serialize_checkout_basket(request, db, basket, *, user, stock_policy):
     from src.app.services.checkout_promotions import calculate_promotions, mobile_promotions
+    from src.app.services.free_delivery import free_delivery_applies
 
     view = serialize_basket(request, basket, user=user, stock_policy=stock_policy)
     plan = await calculate_promotions(db, basket.items, user=user, address=basket.delivery_address,
                                      currency=basket.currency, enabled=mobile_promotions(request.headers))
-    if not plan.applied:
+    if view.delivery_total and await free_delivery_applies(db, view.total_amount, basket.currency):
+        view.delivery_total = Decimal("0.00")
+    elif plan.applied:
+        view.delivery_total = plan.delivery(view.delivery_total)
+    else:
         return view
-    view.delivery_total = plan.delivery(view.delivery_total)
     view.grand_total = view.total_amount + view.delivery_total
     for entry, gift in zip((e for e in plan.applied if e.gift), plan.gift_snapshots(), strict=True):
         variant = entry.gift.variant

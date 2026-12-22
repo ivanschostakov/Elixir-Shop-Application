@@ -56,6 +56,8 @@ export type BasketRead = {
     total_quantity: number
     total_amount: string
     delivery_total: string
+    carrier_delivery_total?: string
+    free_delivery_eligible?: boolean
     grand_total: string
     currency: string
     delivery_period_min: number | null

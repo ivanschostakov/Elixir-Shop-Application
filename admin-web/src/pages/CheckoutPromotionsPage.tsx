@@ -23,6 +23,8 @@ type Promotion = {
 }
 type FormData = Omit<Promotion, "id" | "updated_at"> & { gift_on?: boolean; gift_kind?: "product" | "variant"; discount_on?: boolean; bonus_on?: boolean }
 type PreviewData = { applies: boolean; discount: string; delivery: string; total: string; gifts: { name: string; quantity: number }[] }
+type FreeDeliverySettings = { enabled: boolean; minimum_subtotal: string }
+type FreeDeliveryForm = { enabled: boolean; minimum_subtotal: number }
 const initial: FormData = { title: "", public_text: "", enabled: false, priority: 0, starts_at: null, ends_at: null,
   rules: { match: "any", targets: [], shipping: "none", stack: false, min_quantity: 1, audience: "any" } }
 
@@ -50,6 +52,56 @@ function payloadFor(form: FormData) {
     rules: { ...rules, min_quantity: rules.min_quantity ?? 1, min_cart: rules.min_cart ?? 0, min_matched: rules.min_matched ?? 0,
       shipping_amount: rules.shipping === "amount" ? rules.shipping_amount : null,
       gift: gift_on ? gift : null, discount: discount_on ? rules.discount : null, bonus: bonus_on ? rules.bonus : null } }
+}
+
+function FreeDeliverySection() {
+  const { locale } = useLanguage()
+  const l = (ru: string, en: string) => locale === "ru" ? ru : en
+  const queryClient = useQueryClient()
+  const queryKey = ["free-delivery-settings"]
+  const url = "/checkout-promotions/free-delivery"
+  const query = useQuery({ queryKey, queryFn: () => apiRequest<FreeDeliverySettings>(url) })
+  const save = useMutation({
+    mutationFn: (values: FreeDeliveryForm) => apiRequest<FreeDeliverySettings>(url, {
+      method: "PUT", body: JSON.stringify(values),
+    }),
+    onSuccess: (settings) => {
+      queryClient.setQueryData(queryKey, settings)
+      void message.success(l("Настройка доставки сохранена", "Delivery settings saved"))
+    },
+    onError: (error: Error) => void message.error(error.message),
+  })
+
+  return <section aria-labelledby="free-delivery-title">
+    <Typography.Title level={4} id="free-delivery-title">{l("Бесплатная доставка", "Free delivery")}</Typography.Title>
+    <QueryState loading={query.isLoading} error={query.isError} onRetry={() => void query.refetch()} />
+    {query.data && <Form<FreeDeliveryForm>
+      key={`${query.data.enabled}:${query.data.minimum_subtotal}`}
+      layout="vertical"
+      initialValues={{ enabled: query.data.enabled, minimum_subtotal: Number(query.data.minimum_subtotal) }}
+      onFinish={values => save.mutate(values)}
+    >
+      <Row gutter={16} align="bottom">
+        <Col xs={24} sm={4} lg={3}>
+          <Form.Item name="enabled" label={l("Включена", "Enabled")} valuePropName="checked">
+            <Switch aria-label={l("Бесплатная доставка", "Free delivery")} disabled={save.isPending} />
+          </Form.Item>
+        </Col>
+        <Col xs={24} sm={9} lg={6}>
+          <Form.Item name="minimum_subtotal" label={l("Сумма товаров от, ₽", "Merchandise subtotal from, RUB")}
+            rules={[{ required: true, type: "number", min: 0.01, max: 1000000,
+              message: l("Введите сумму от 0,01 до 1 000 000 ₽", "Enter an amount from 0.01 to 1,000,000 RUB") }]}>
+            <InputNumber min={0.01} max={1000000} precision={2} step={1000} style={{ width: "100%" }} disabled={save.isPending} />
+          </Form.Item>
+        </Col>
+        <Col xs={24} sm={5} lg={4}>
+          <Form.Item>
+            <Button htmlType="submit" loading={save.isPending}>{l("Сохранить", "Save")}</Button>
+          </Form.Item>
+        </Col>
+      </Row>
+    </Form>}
+  </section>
 }
 
 export function CheckoutPromotionsPage() {
@@ -110,6 +162,7 @@ export function CheckoutPromotionsPage() {
 
   return <div className="page-stack">
     <PageHeader title={l("Акции", "Promotions")} actions={<Button type="primary" icon={<PlusOutlined />} onClick={() => edit("new")}>{l("Добавить акцию", "New promotion")}</Button>} />
+    <FreeDeliverySection />
     <QueryState loading={query.isLoading} error={query.isError} onRetry={() => void query.refetch()} />
     <Table<Promotion> rowKey="id" dataSource={query.data ?? []} scroll={{ x: 620 }} columns={[
       { title: l("Акция", "Promotion"), dataIndex: "title" },

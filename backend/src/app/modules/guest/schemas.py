@@ -44,6 +44,7 @@ class GuestBasketQuoteRead(BaseModel):
     items_count: int = Field(ge=0)
     total_quantity: int = Field(ge=0)
     total_amount: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+    free_delivery_eligible: bool = False
     delivery_total: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
     grand_total: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
     currency: str

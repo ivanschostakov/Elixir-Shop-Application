@@ -255,3 +255,33 @@ test("guest CDEK pickup quotes use local cart items and carry the delivery fee i
     assert.equal(quoteRequests[1][0], "/v1/delivery/cdek/calculate")
     assert.equal(quoteRequests[1][1].draft_id, 42)
 })
+
+test("guest free delivery keeps the carrier tariff and restores it below the threshold", async () => {
+    let quoted = {
+        user_id: 0, items: [{ variant_id: 17 }], total_amount: "20000.00", free_delivery_eligible: true,
+        delivery_total: "0.00", currency: "RUB",
+    }
+    let basket = { ...quoted }
+    const guest = loadTs("services/guest-cart.ts", {
+        "expo-secure-store": { getItemAsync: async () => JSON.stringify([{ variant_id: 17, quantity: 2 }]) },
+        "react-native": { Platform: { OS: "android" } },
+        "@/hooks/basket/basket-store": {
+            getBasketSnapshot: () => basket,
+            setBasketSnapshot: (nextBasket) => { basket = nextBasket },
+        },
+        "@/services/api/guest": { quoteGuestBasket: async () => quoted },
+    })
+
+    await guest.updateGuestBasketCheckout({ new_delivery_address: {
+        provider: "YANDEX", mode: "pickup", full_address: "Test address",
+        delivery_calculation: { delivery_sum: 299, currency: "RUB", period_min: 1, period_max: 2 },
+    } })
+    assert.equal(basket.carrier_delivery_total, "299.00")
+    assert.equal(basket.delivery_total, "0.00")
+    assert.equal(basket.grand_total, "20000.00")
+
+    quoted = { ...quoted, total_amount: "19999.99", free_delivery_eligible: false }
+    const reducedBasket = await guest.getGuestBasket()
+    assert.equal(reducedBasket.delivery_total, "299.00")
+    assert.equal(reducedBasket.grand_total, "20298.99")
+})

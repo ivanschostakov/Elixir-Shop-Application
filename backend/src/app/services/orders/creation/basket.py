@@ -12,6 +12,7 @@ from src.app.services.discounts import discountable_subtotal_for_lines
 from src.app.services.catalog_merchandising import catalog_unit_price
 from src.app.services.catalog_access import require_catalog_products
 from src.app.services.checkout_promotions import calculate_promotions, lock_promotion_use
+from src.app.services.free_delivery import free_delivery_applies
 from src.app.services.delivery_quotes import calculate_authoritative_cdek_quote
 from src.app.services.recommendations import record_purchase
 from src.app.services.stock_visibility import get_stock_visibility_policy
@@ -78,7 +79,8 @@ async def create_order_from_basket_for_user(session: AsyncSession, *, user: User
         await session.flush()
 
     carrier_delivery = basket.delivery_total
-    delivery_total = promotion.delivery(carrier_delivery) if promotion.applied else carrier_delivery
+    free_delivery = bool(carrier_delivery) and await free_delivery_applies(session, basket_subtotal, basket.currency)
+    delivery_total = Decimal("0.00") if free_delivery else promotion.delivery(carrier_delivery) if promotion.applied else carrier_delivery
     snapshot_items.extend(promotion.gift_snapshots())
     checkout_source = SimpleNamespace(delivery_address=basket.delivery_address, delivery_address_id=basket.delivery_address_id, recipient=basket.recipient, recipient_id=basket.recipient_id, items=snapshot_items, basket_subtotal=basket_subtotal, delivery_total=delivery_total, grand_total=basket_subtotal + delivery_total, currency=basket.currency, delivery_period_min=basket.delivery_period_min, delivery_period_max=basket.delivery_period_max, comment=None,)
     selected_delivery_service, selected_delivery_payload = await _build_selected_delivery_payload(checkout_source, cdek_quote=authoritative_quote)
@@ -119,6 +121,7 @@ async def create_order_from_basket_for_user(session: AsyncSession, *, user: User
     if promotion.applied:
         await lock_promotion_use(session, promotion, basket.items, address=basket.delivery_address, user=user,
                                  currency=basket.currency, carrier_delivery=carrier_delivery)
+    if promotion.applied or free_delivery:
         checkout_snapshot["checkout_promotions"] = promotion.snapshot(carrier_delivery)
     delivery_string = _delivery_string(selected_delivery_service, normalize_address_for_cf(selected_delivery_payload.get("address")))
 

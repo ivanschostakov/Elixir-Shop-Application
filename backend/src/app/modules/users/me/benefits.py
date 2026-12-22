@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from src.app.services.platform_availability import mobile_shop_request
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -56,6 +58,7 @@ async def list_review_promotions(_current_user: User = Depends(get_current_user)
 @my_benefits_router.post("/check", response_model=BenefitCheckRead, status_code=status.HTTP_200_OK)
 async def check_my_benefits(payload: BenefitCheckPayload, request: Request, db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)) -> BenefitCheckRead:
     from src.app.services.checkout_promotions import calculate_promotions, mobile_promotions
+    from src.app.services.free_delivery import free_delivery_applies
 
     subtotal = payload.subtotal
     discountable_subtotal = payload.discountable_subtotal
@@ -110,6 +113,8 @@ async def check_my_benefits(payload: BenefitCheckPayload, request: Request, db: 
         currency=currency, enabled=mobile_promotions(request.headers)) if source is not None else None
     if plan and plan.applied:
         delivery_total = plan.delivery(delivery_total)
+    if delivery_total and await free_delivery_applies(db, subtotal, currency):
+        delivery_total = Decimal("0.00")
     resolved = await resolve_benefits_for_user(
         db,
         user=current_user,

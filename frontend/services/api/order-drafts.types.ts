@@ -122,6 +122,7 @@ export type OrderDraftRead = {
     total_quantity: number
     basket_subtotal: string
     delivery_total: string
+    carrier_delivery_total?: string
     grand_total: string
     currency: string
     delivery_period_min: number | null

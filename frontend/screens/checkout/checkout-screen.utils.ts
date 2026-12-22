@@ -282,6 +282,7 @@ export function buildCheckoutDraftFromBasket(basket: BasketRead): OrderDraftRead
         total_quantity: basket.total_quantity,
         basket_subtotal: basket.total_amount,
         delivery_total: basket.delivery_total,
+        ...(basket.carrier_delivery_total !== undefined && { carrier_delivery_total: basket.carrier_delivery_total }),
         grand_total: basket.grand_total,
         currency: basket.currency,
         delivery_period_min: basket.delivery_period_min,
@@ -334,7 +335,7 @@ export function buildDraftPayloadFromOrderDraft(orderDraft: OrderDraftRead): Cre
         ...(deliveryAddress.provider === "YANDEX"
             ? {
                   delivery_calculation: {
-                      delivery_sum: Number(orderDraft.delivery_total),
+                      delivery_sum: Number(orderDraft.carrier_delivery_total ?? orderDraft.delivery_total),
                       period_min: orderDraft.delivery_period_min ?? 0,
                       period_max: orderDraft.delivery_period_max ?? 0,
                       currency: orderDraft.currency,

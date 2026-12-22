@@ -27,6 +27,7 @@ from src.app.services.catalog_merchandising import (
     product_catalog_discount_percent,
 )
 from src.app.services.delivery_quotes import calculate_authoritative_cdek_quote
+from src.app.services.free_delivery import free_delivery_applies
 from src.app.services.orders.creation import (
     _build_checkout_snapshot,
     _build_selected_delivery_payload,
@@ -176,6 +177,7 @@ async def quote_guest_basket(session: AsyncSession, request: Request, payload: l
         items_count=len(items),
         total_quantity=total_quantity,
         total_amount=total_amount,
+        free_delivery_eligible=await free_delivery_applies(session, total_amount, "RUB"),
         delivery_total=Decimal("0.00"),
         grand_total=total_amount,
         currency="RUB",
@@ -323,7 +325,15 @@ async def create_guest_order(session: AsyncSession, request: Request, payload: G
             detail="Для выбранного способа доставки не хватает расчёта стоимости.",
         )
 
-    verify_checkout_total(basket_subtotal + delivery_total, payload.expected_total_kopecks)
+    carrier_delivery = delivery_total
+    free_delivery = bool(carrier_delivery) and await free_delivery_applies(session, basket_subtotal, delivery_currency)
+    expected_total = payload.expected_total_kopecks
+    if free_delivery:
+        delivery_total = Decimal("0.00")
+        # Older guest clients show the carrier tariff. Honor only that exact quote with the fee removed.
+        if expected_total == (basket_subtotal + carrier_delivery) * 100:
+            expected_total = int(basket_subtotal * 100)
+    verify_checkout_total(basket_subtotal + delivery_total, expected_total)
     checkout_source = SimpleNamespace(
         delivery_address=delivery_address,
         delivery_address_id=delivery_address.id,
@@ -349,6 +359,8 @@ async def create_guest_order(session: AsyncSession, request: Request, payload: G
         client_platform="ios" if is_ios_request(request.headers) else request.headers.get("X-App-Platform"),
         automatic_checkout=payload.automatic_checkout,
     )
+    if free_delivery:
+        checkout_snapshot["checkout_promotions"] = {"carrier_delivery_rubles": str(carrier_delivery), "applications": []}
     delivery_string = _delivery_string(selected_delivery_service, normalize_address_for_cf(selected_delivery_payload.get("address")))
     order_code = await _generate_order_code(session)
     order = await create_order(

@@ -1,6 +1,9 @@
+from decimal import Decimal
+
 from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.app.services.free_delivery import free_delivery_applies
 from src.database.models import OrderDraft, OrderDraftItem, Product, User, Variant
 from src.database.schemas import DeliveryAddressRead, DeliveryRecipientRead, OrderDraftItemRead, OrderDraftRead
 from .serialization_utils import build_order_item_image_url, get_products_by_id, get_variants_by_id
@@ -54,6 +57,8 @@ async def serialize_order_drafts(request: Request, session: AsyncSession, drafts
                 image_url=build_order_item_image_url(request, product=variant.product, variant=variant),
                 created_at=draft.created_at, updated_at=draft.updated_at))
         delivery = plan.delivery(draft.delivery_total) if plan.applied else draft.delivery_total
+        if delivery and await free_delivery_applies(session, draft.basket_subtotal, draft.currency):
+            delivery = Decimal("0.00")
         serialized_drafts.append(
             OrderDraftRead(
                 id=draft.id,
@@ -65,7 +70,7 @@ async def serialize_order_drafts(request: Request, session: AsyncSession, drafts
                 total_quantity=sum(item.quantity for item in items),
                 basket_subtotal=draft.basket_subtotal,
                 delivery_total=delivery,
-                grand_total=draft.basket_subtotal + delivery if plan.applied else draft.grand_total,
+                grand_total=draft.basket_subtotal + delivery if plan.applied or delivery != draft.delivery_total else draft.grand_total,
                 currency=draft.currency,
                 delivery_period_min=draft.delivery_period_min,
                 delivery_period_max=draft.delivery_period_max,

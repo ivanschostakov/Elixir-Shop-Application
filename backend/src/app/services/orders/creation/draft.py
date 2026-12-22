@@ -4,6 +4,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from src.app.services.catalog_access import require_catalog_products
 from src.app.services.checkout_promotions import calculate_promotions, lock_promotion_use
+from src.app.services.free_delivery import free_delivery_applies
 from fastapi import HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -99,7 +100,8 @@ async def create_order_from_draft_for_user(session: AsyncSession, *, user: User,
         await session.flush()
 
     carrier_delivery = draft.delivery_total
-    delivery_total = promotion.delivery(carrier_delivery) if promotion.applied else carrier_delivery
+    free_delivery = bool(carrier_delivery) and await free_delivery_applies(session, draft.basket_subtotal, draft.currency)
+    delivery_total = Decimal("0.00") if free_delivery else promotion.delivery(carrier_delivery) if promotion.applied else carrier_delivery
     checkout_source = SimpleNamespace(recipient=draft.recipient, delivery_address=draft.delivery_address, delivery_total=delivery_total,
         items=[*draft.items, *promotion.gift_snapshots()], basket_subtotal=draft.basket_subtotal, currency=draft.currency, comment=draft.comment)
     selected_delivery_service, selected_delivery_payload = await _build_selected_delivery_payload(checkout_source, cdek_quote=authoritative_quote)
@@ -140,6 +142,7 @@ async def create_order_from_draft_for_user(session: AsyncSession, *, user: User,
     if promotion.applied:
         await lock_promotion_use(session, promotion, draft.items, address=draft.delivery_address, user=user,
                                  currency=draft.currency, carrier_delivery=carrier_delivery)
+    if promotion.applied or free_delivery:
         checkout_snapshot["checkout_promotions"] = promotion.snapshot(carrier_delivery)
     delivery_string = _delivery_string(selected_delivery_service, normalize_address_for_cf(selected_delivery_payload.get("address")))
 

@@ -138,25 +138,22 @@ function mergeGuestCheckout(prevBasket: BasketRead | null, nextBasket: BasketRea
         return nextBasket
     }
 
-    const deliveryTotal = Number(prevBasket.delivery_total ?? 0)
-    const grandTotal = Number(nextBasket.total_amount) + deliveryTotal
-
-    return {
+    return recalculateGuestBasketTotals({
         ...nextBasket,
         delivery_address_id: prevBasket.delivery_address_id,
         recipient_id: prevBasket.recipient_id,
         delivery_address: prevBasket.delivery_address,
         recipient: prevBasket.recipient,
-        delivery_total: fixedMoney(deliveryTotal),
-        grand_total: fixedMoney(grandTotal),
+        carrier_delivery_total: prevBasket.carrier_delivery_total ?? prevBasket.delivery_total,
         currency: prevBasket.currency || nextBasket.currency,
         delivery_period_min: prevBasket.delivery_period_min,
         delivery_period_max: prevBasket.delivery_period_max,
-    }
+    })
 }
 
 function recalculateGuestBasketTotals(basket: BasketRead): BasketRead {
-    const deliveryTotal = Number(basket.delivery_total ?? 0)
+    const carrierTotal = Number(basket.carrier_delivery_total ?? basket.delivery_total ?? 0)
+    const deliveryTotal = basket.free_delivery_eligible && basket.currency === "RUB" ? 0 : carrierTotal
     const grandTotal = Number(basket.total_amount) + deliveryTotal
 
     return {
@@ -190,9 +187,10 @@ function requireDeliveryCalculation(
         return payload.delivery_calculation
     }
 
-    if (currentBasket.delivery_total && Number(currentBasket.delivery_total) >= 0) {
+    const carrierTotal = currentBasket.carrier_delivery_total ?? currentBasket.delivery_total
+    if (carrierTotal && Number(carrierTotal) >= 0) {
         return {
-            delivery_sum: Number(currentBasket.delivery_total),
+            delivery_sum: Number(carrierTotal),
             period_min: currentBasket.delivery_period_min ?? 0,
             period_max: currentBasket.delivery_period_max ?? 0,
             currency: currentBasket.currency,
@@ -318,7 +316,7 @@ export async function updateGuestBasketCheckout(payload: UpdateOrderDraftPayload
             ...nextBasket,
             delivery_address_id: address.id,
             delivery_address: address,
-            delivery_total: fixedMoney(Number(calculation.delivery_sum)),
+            carrier_delivery_total: fixedMoney(Number(calculation.delivery_sum)),
             delivery_period_min: calculation.period_min,
             delivery_period_max: calculation.period_max,
             currency: calculation.currency || nextBasket.currency,
@@ -329,6 +327,7 @@ export async function updateGuestBasketCheckout(payload: UpdateOrderDraftPayload
             delivery_address_id: null,
             delivery_address: null,
             delivery_total: "0.00",
+            carrier_delivery_total: "0.00",
             delivery_period_min: null,
             delivery_period_max: null,
         }

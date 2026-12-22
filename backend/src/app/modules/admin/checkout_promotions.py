@@ -5,14 +5,17 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.modules.admin.helpers import ensure_not_stale
 from src.app.services.admin import AdminContext, add_admin_audit, require_permission
 from src.app.services.checkout_promotion_rules import Money, PromotionInput
 from src.app.services.checkout_promotions import calculate_promotions
+from src.app.services.free_delivery import FreeDeliverySettings, get_free_delivery_settings
+from src.app.services.stock_visibility import CATALOG_SETTINGS_ID
 from src.database import get_db
-from src.database.models import CheckoutPromotion, Product, ProductCategory, User, Variant
+from src.database.models import CatalogSettings, CheckoutPromotion, Product, ProductCategory, User, Variant
 
 router = APIRouter(prefix="/checkout-promotions", tags=["admin_checkout_promotions"])
 read_access = require_permission("catalog.merchandise")
@@ -107,6 +110,25 @@ async def preview(payload: Preview, db: AsyncSession = Depends(get_db), _: Admin
     return {"applies": bool(plan.applied), "discount": str(sum(totals.values()) - sum(net.values())),
             "delivery": str(plan.delivery(payload.delivery)), "total": str(sum(net.values()) + plan.delivery(payload.delivery)),
             "gifts": [{"name": g.variant.product.name, "quantity": g.quantity} for g in plan.gifts]}
+
+
+@router.get("/free-delivery", response_model=FreeDeliverySettings)
+async def get_free_delivery(db: AsyncSession = Depends(get_db), _: AdminContext = Depends(read_access)):
+    return await get_free_delivery_settings(db)
+
+
+@router.put("/free-delivery", response_model=FreeDeliverySettings)
+async def set_free_delivery(payload: FreeDeliverySettings, request: Request, db: AsyncSession = Depends(get_db),
+                            context: AdminContext = Depends(write_access)):
+    await db.execute(insert(CatalogSettings).values(id=CATALOG_SETTINGS_ID).on_conflict_do_nothing())
+    row = await db.get(CatalogSettings, CATALOG_SETTINGS_ID, with_for_update=True, populate_existing=True)
+    before = FreeDeliverySettings.from_row(row).model_dump(mode="json")
+    row.free_delivery_enabled = payload.enabled
+    row.free_delivery_minimum = payload.minimum_subtotal
+    await add_admin_audit(db, request, context, action="checkout.free_delivery.update", entity_type="catalog_settings",
+        entity_id=CATALOG_SETTINGS_ID, before=before, after=payload.model_dump(mode="json"))
+    await db.commit()
+    return payload
 
 
 @router.post("", status_code=201)
