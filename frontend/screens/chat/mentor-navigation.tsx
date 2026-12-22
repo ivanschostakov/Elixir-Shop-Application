@@ -1,5 +1,5 @@
-import { useEffect, type ReactNode } from "react"
-import { StyleSheet, View, useWindowDimensions } from "react-native"
+import { useEffect, useMemo, type ReactNode, type Ref } from "react"
+import { StyleSheet, View, useWindowDimensions, type LayoutChangeEvent } from "react-native"
 import { useAppSafeAreaInsets } from "@/hooks/use-app-safe-area-insets"
 import { useThemeStyles } from "@/hooks/use-theme-styles"
 import { PanGestureHandler, State, type PanGestureHandlerStateChangeEvent } from "react-native-gesture-handler"
@@ -9,6 +9,7 @@ import { mentorText as mt } from "@/i18n/mentor-translations"
 import { useTheme } from "@/providers/theme-provider"
 import Reanimated, { Easing, ReduceMotion, cancelAnimation, runOnJS, runOnUI, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated"
 import { MentorSolidIcon } from "@/screens/chat/mentor-icons"
+import { createMentorFooterSlot, MentorFooterOutlet, MentorFooterSlotContext } from "@/screens/chat/mentor-tab-footer"
 import { useMentorPalette } from "@/screens/chat/mentor-ui"
 import { spacing } from "@/theme/spacing"
 
@@ -19,12 +20,13 @@ const mentorPages: MentorPage[] = [...mentorTabs, "settings"]
 const transition = { duration: 240, easing: Easing.bezier(0.22, 0.7, 0.22, 1), reduceMotion: ReduceMotion.System }
 export const mentorTabLabel = (tab: MentorTab) => ({ nutrition: mt("Питание"), workouts: mt("Тренировки"), course: mt("Мой курс"), chat: mt("Чат"), wellbeing: mt("Самочувствие") })[tab]
 
-export function MentorBottomNavigation({ active, onSelect, badges = {} }: { active: MentorTab; onSelect: (tab: MentorTab) => void; badges?: Partial<Record<MentorTab, boolean>> }) {
+export function MentorBottomNavigation({ active, onSelect, badges = {}, action }: { active: MentorTab; onSelect: (tab: MentorTab) => void; badges?: Partial<Record<MentorTab, boolean>>; action?: ReactNode }) {
     const colors = useMentorPalette()
     const { palette } = useTheme()
     const { bottom } = useAppSafeAreaInsets()
     const footerStyles = useThemeStyles(createStickyFooterStyles)
-    return <View testID="mentor-bottom-navigation" style={[footerStyles.footerBase, { paddingBottom: Math.max(spacing.md, bottom) }]}>
+    return <View testID="mentor-bottom-navigation" style={[footerStyles.footerBase, !!action && footerStyles.elevatedSurface, { paddingBottom: Math.max(spacing.md, bottom) }]}>
+        {action ? <View testID="mentor-footer-action" style={[footerStyles.actionSection, styles.action]}>{action}</View> : null}
         <FooterNavRow tabs items={mentorTabs.map(tab => ({ key: tab, accessibilityLabel: badges[tab] ? mt("{0}, есть напоминание", [mentorTabLabel(tab)]) : mentorTabLabel(tab), isActive: active === tab,
             icon: <View><MentorSolidIcon name={tab} color={active === tab ? colors.green : palette.mutedText} />{badges[tab] ? <View pointerEvents="none" style={[styles.dot, { borderColor: colors.surface }]} /> : null}</View>, onPress: () => onSelect(tab) }))} />
     </View>
@@ -58,18 +60,19 @@ function MentorPagePane({ page, active, direction, transitionKey, width, onSettl
         style={[StyleSheet.absoluteFill, { zIndex: active ? 1 : 0 }, motion]}>{children}</Reanimated.View>
 }
 
-function MentorFooterMotion({ visible, height, children }: { visible: boolean; height: number; children: ReactNode }) {
+function MentorFooterMotion({ visible, height, onLayout, children }: { visible: boolean; height: number; onLayout?: (event: LayoutChangeEvent) => void; children: ReactNode }) {
     const shown = useSharedValue(visible ? 1 : 0)
     useEffect(() => { shown.value = withTiming(visible ? 1 : 0, transition) }, [visible, shown])
     const motion = useAnimatedStyle(() => ({ opacity: shown.value, transform: [{ translateY: (1 - shown.value) * (height + spacing.xl) }] }))
-    return <Reanimated.View testID="mentor-footer-motion" pointerEvents={visible ? "auto" : "none"} accessibilityElementsHidden={!visible} importantForAccessibility={visible ? "auto" : "no-hide-descendants"} style={[styles.footer, motion]}>{children}</Reanimated.View>
+    return <Reanimated.View testID="mentor-footer-motion" onLayout={onLayout} pointerEvents={visible ? "auto" : "none"} accessibilityElementsHidden={!visible} importantForAccessibility={visible ? "auto" : "no-hide-descendants"} style={[styles.footer, motion]}>{children}</Reanimated.View>
 }
 
-export function MentorTabPages({ active, direction, transitionKey, render, onSelect, footer, footerVisible, footerHeight, onSettled }: {
+export function MentorTabPages({ active, direction, transitionKey, render, onSelect, footer, footerVisible, footerHeight, onFooterLayout, onSettled, waitFor }: {
     active: MentorPage; direction: number; transitionKey: number; render: (page: MentorPage) => ReactNode; onSelect: (tab: MentorTab) => void
-    footer: ReactNode; footerVisible: boolean; footerHeight: number; onSettled: (page: MentorPage) => void
+    footer: (action: ReactNode) => ReactNode; footerVisible: boolean; footerHeight: number; onFooterLayout?: (event: LayoutChangeEvent) => void; onSettled: (page: MentorPage) => void; waitFor?: Ref<unknown>
 }) {
     const { width } = useWindowDimensions()
+    const slots = useMemo(() => Object.fromEntries(mentorPages.map(page => [page, createMentorFooterSlot()])) as Record<MentorPage, ReturnType<typeof createMentorFooterSlot>>, [])
     const swipe = (event: PanGestureHandlerStateChangeEvent) => {
         if (active === "settings" || active === "chat" || event.nativeEvent.state !== State.END) return
         const { translationX, velocityX } = event.nativeEvent
@@ -79,14 +82,17 @@ export function MentorTabPages({ active, direction, transitionKey, render, onSel
         const next = Math.max(0, Math.min(mentorTabs.indexOf(active) + (left ? 1 : -1), mentorTabs.length - 1))
         if (mentorTabs[next] !== active) onSelect(mentorTabs[next])
     }
-    return <PanGestureHandler enabled={active !== "chat" && active !== "settings"} activeOffsetX={[-40, 40]} failOffsetY={[-24, 24]} onHandlerStateChange={swipe}><View testID="mentor-tab-pages" style={styles.viewport}>
-        {mentorPages.map(page => <MentorPagePane key={page} page={page} active={active === page} direction={direction} transitionKey={transitionKey} width={width} onSettled={onSettled}>{render(page)}</MentorPagePane>)}
-        <MentorFooterMotion visible={footerVisible} height={footerHeight}>{footer}</MentorFooterMotion>
+    return <PanGestureHandler enabled={active !== "chat" && active !== "settings"} activeOffsetX={[-40, 40]} failOffsetY={[-24, 24]} onHandlerStateChange={swipe} waitFor={waitFor}><View testID="mentor-tab-pages" style={styles.viewport}>
+        {mentorPages.map(page => <MentorPagePane key={page} page={page} active={active === page} direction={direction} transitionKey={transitionKey} width={width} onSettled={onSettled}>
+            <MentorFooterSlotContext.Provider value={slots[page]}>{render(page)}</MentorFooterSlotContext.Provider>
+        </MentorPagePane>)}
+        <MentorFooterMotion visible={footerVisible} height={footerHeight} onLayout={onFooterLayout}><MentorFooterOutlet slot={slots[active]} render={footer} /></MentorFooterMotion>
     </View></PanGestureHandler>
 }
 
 const styles = StyleSheet.create({
     viewport: { flex: 1, minHeight: 0, overflow: "hidden" },
     footer: { position: "absolute", left: 0, right: 0, bottom: 0, zIndex: 10 },
+    action: { width: "100%", maxWidth: 560, alignSelf: "center" },
     dot: { position: "absolute", top: -2, right: -3, width: 10, height: 10, borderRadius: 5, borderWidth: 1.5, backgroundColor: "#E64C4C" },
 })

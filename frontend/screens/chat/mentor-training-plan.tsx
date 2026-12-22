@@ -1,7 +1,16 @@
 import { useEffect, useRef, useState } from "react"
-import { Alert, Image, Pressable, ScrollView, Text, View } from "react-native"
+import { Alert, Image, Keyboard, Pressable, ScrollView, Text, View } from "react-native"
 import * as ImagePicker from "expo-image-picker"
 import { AppStepTransition } from "@/components/platform/app-step-transition"
+import Building from "@/assets/icons/mentor/building.svg"
+import House from "@/assets/icons/mentor/house.svg"
+import Trees from "@/assets/icons/mentor/trees.svg"
+import Dumbbell from "@/assets/icons/mentor/dumbbell.svg"
+import Barbell from "@/assets/icons/mentor/training/barbell.svg"
+import Treadmill from "@/assets/icons/mentor/training/treadmill.svg"
+import ResistanceBand from "@/assets/icons/mentor/training/resistance-band.svg"
+import PullUpBar from "@/assets/icons/mentor/training/pull-up-bar.svg"
+import Stretching from "@/assets/icons/mentor/training/stretching.svg"
 import { mentorText as mt } from "@/i18n/mentor-translations"
 import { useLanguage } from "@/providers/language-provider"
 import { useMentorPalette } from "@/screens/chat/mentor-ui"
@@ -12,8 +21,9 @@ import type { useCompanion } from "@/screens/chat/companion"
 import type { UploadableChatAttachment } from "@/services/api/ai-chat.types"
 import { requestKey, type CompanionAction, type WorkoutPlan } from "@/services/api/companion"
 import { requestWorkoutDraft, type WorkoutDraftRequest, type WorkoutSetup } from "@/services/api/companion-workouts"
-import { trainingDayNames, trainingEquipment, trainingExperiences, trainingGoals, trainingPlaces, trainingRepLabel, trainingWeekdays, validateTrainingPlan } from "@/screens/chat/mentor-training-data"
+import { trainingDayNames, trainingEquipment, trainingExperiences, trainingGoals, trainingPlaces, trainingRepLabel, trainingWeekday, trainingWeekdays, validateTrainingPlan } from "@/screens/chat/mentor-training-data"
 import { TrainingAction, TrainingChoice, TrainingDurationPicker, TrainingField, TrainingFrame, TrainingHeading, TrainingIcon, trainingStyles as styles } from "@/screens/chat/mentor-training-ui"
+import { TrainingDayPager, TrainingWeekStrip } from "@/screens/chat/mentor-training-week"
 import { getErrorMessage } from "@/utils/errors"
 
 const showAlert = (message: string) => Alert.alert(mt("План тренировок"), message)
@@ -24,6 +34,16 @@ type Phase = "setup" | "input" | "review" | "questions" | "revise" | "day" | "ex
 const headings = ["Ваша цель", "Где тренируетесь?", "Дни тренировок", "Что учесть?", "Добавить фото?"]
 const descriptions = ["", "", "Отметьте дни, в которые удобно заниматься", "Пожелания и упражнения, которые стоит исключить", "Покажите исходную форму, если хотите"]
 const copyPlan = (plan: WorkoutPlan) => JSON.parse(JSON.stringify(plan)) as WorkoutPlan
+const placeIcons = { gym: Building, home: House, outdoors: Trees }
+const equipmentIcons = { dumbbells: Dumbbell, barbell: Barbell, machines: Treadmill, bands: ResistanceBand, pullup: PullUpBar, bodyweight: Stretching }
+const places = Object.keys(trainingPlaces) as WorkoutSetup["place"][]
+const equipmentOptions = Object.keys(trainingEquipment) as WorkoutSetup["equipment"]
+
+function firstReviewDay(plan: WorkoutPlan | null, today: string) {
+    const weekday = trainingWeekday(today)
+    const planned = plan?.days.flatMap(day => day.weekdays) ?? []
+    return planned.includes(weekday) || !planned.length ? weekday : Math.min(...planned)
+}
 
 export function MentorTrainingPlan({ controller: c, mode, today, onClose, onSaved }: { controller: Controller; mode: "generate" | "import" | "edit"; today: string; onClose: () => void; onSaved: () => void }) {
     const { language } = useLanguage(), colors = useMentorPalette()
@@ -35,6 +55,7 @@ export function MentorTrainingPlan({ controller: c, mode, today, onClose, onSave
     const [text, setText] = useState(""), [answer, setAnswer] = useState(""), [revision, setRevision] = useState("")
     const [questions, setQuestions] = useState<string[]>([]), [message, setMessage] = useState("")
     const [plan, setPlan] = useState<WorkoutPlan | null>(() => mode === "edit" && original.current ? copyPlan(original.current) : null)
+    const [reviewDay, setReviewDay] = useState(() => firstReviewDay(plan, today))
     const [dayIndex, setDayIndex] = useState(0), [exerciseIndex, setExerciseIndex] = useState(0)
     const [busy, setBusy] = useState(false)
     const alive = useRef(true), locked = useRef(false), generating = useRef(false)
@@ -44,7 +65,7 @@ export function MentorTrainingPlan({ controller: c, mode, today, onClose, onSave
     const disabled = busy || c.busy
     const changeSetup = (patch: Partial<SetupDraft>) => { setSetup(value => ({ ...value, ...patch })) }
     const changePlan = (next: WorkoutPlan) => { setPlan(next); saveRequest.current = null }
-    const move = (next: number) => { setDirection(next > step ? 1 : -1); setStep(next) }
+    const move = (next: number) => { Keyboard.dismiss(); setDirection(next > step ? 1 : -1); setStep(next) }
     const request = async (payload: WorkoutDraftRequest, skipPhotos = false) => {
         if (locked.current || c.busy) return
         if (payload.text.length > 10000) { showAlert(mt("Сократите описание программы до 10 000 символов")); return }
@@ -58,6 +79,7 @@ export function MentorTrainingPlan({ controller: c, mode, today, onClose, onSave
             if (result.plan) {
                 const validation = validateTrainingPlan(result.plan)
                 if (validation) throw new Error(validation)
+                if (!plan) setReviewDay(firstReviewDay(result.plan, today))
                 changePlan(result.plan); setPhase("review"); setQuestions([]); setRevision("")
             } else { setQuestions(result.questions); setMessage(result.message); setAnswer(""); setPhase("questions") }
         } catch (failure) { if (alive.current && !(failure instanceof AiConsentDeclinedError)) showAlert(getErrorMessage(failure)) }
@@ -110,7 +132,12 @@ export function MentorTrainingPlan({ controller: c, mode, today, onClose, onSave
         <View><Text style={[styles.caption, { color: colors.muted }]}>{mt("{0} из 5", [page + 1])}</Text><View style={styles.progress}>{headings.map((_, index) => <View key={index} style={[styles.segment, { backgroundColor: index <= page ? colors.greenBright : colors.border }]} />)}</View></View>
         <TrainingHeading title={mt(headings[page])} subtitle={descriptions[page] ? mt(descriptions[page]) : undefined} />
         {page === 0 ? <><View>{Object.entries(trainingGoals).map(([key, label]) => <TrainingChoice key={key} label={mt(label)} selected={setup.goal === key} disabled={disabled} onPress={() => changeSetup({ goal: key as WorkoutSetup["goal"] })} />)}</View>{title("Опыт")}<View style={styles.row}>{Object.entries(trainingExperiences).map(([key, label]) => <TrainingChoice key={key} label={mt(label)} selected={setup.experience === key} pill disabled={disabled} onPress={() => changeSetup({ experience: key as WorkoutSetup["experience"] })} />)}</View></> : null}
-        {page === 1 ? <><View style={styles.row}>{Object.entries(trainingPlaces).map(([key, label]) => <TrainingChoice key={key} label={mt(label)} pill selected={setup.place === key} disabled={disabled} onPress={() => changeSetup({ place: key as WorkoutSetup["place"] })} />)}</View>{title("Оборудование")}<View>{Object.entries(trainingEquipment).map(([key, label]) => <TrainingChoice key={key} label={mt(label)} selected={setup.equipment.includes(key as WorkoutSetup["equipment"][number])} disabled={disabled} onPress={() => changeSetup({ equipment: setup.equipment.includes(key as WorkoutSetup["equipment"][number]) ? setup.equipment.filter(value => value !== key) : [...setup.equipment, key as WorkoutSetup["equipment"][number]] })} />)}</View></> : null}
+        {page === 1 ? <>
+            <View style={styles.row}>{places.map(place => <TrainingChoice key={place} label={mt(trainingPlaces[place])} icon={placeIcons[place]} pill selected={setup.place === place} disabled={disabled} onPress={() => changeSetup({ place })} />)}</View>
+            {title("Оборудование")}
+            <View>{equipmentOptions.map(item => <TrainingChoice key={item} label={mt(trainingEquipment[item])} icon={equipmentIcons[item]} selected={setup.equipment.includes(item)} disabled={disabled}
+                onPress={() => setSetup(value => ({ ...value, equipment: value.equipment.includes(item) ? value.equipment.filter(previous => previous !== item) : [...value.equipment, item] }))} />)}</View>
+        </> : null}
         {page === 2 ? <><View style={[styles.row, { gap: 5 }]}>{trainingWeekdays.map((day, index) => <TrainingChoice key={day} label={mt(day)} pill selected={setup.weekdays.includes(index)} disabled={disabled} onPress={() => changeSetup({ weekdays: setup.weekdays.includes(index) ? setup.weekdays.filter(value => value !== index) : [...setup.weekdays, index].sort() })} />)}</View>{title("Длительность")}<TrainingDurationPicker minutes={setup.minutes} onChange={minutes => { if (minutes != null) changeSetup({ minutes }) }} disabled={disabled} /></> : null}
         {page === 3 ? <TrainingField label={mt("Пожелания к программе")} value={setup.preferences} onChange={preferences => changeSetup({ preferences })} multiline maxLength={2000} disabled={disabled} placeholder={mt("Например: предпочитаю гантели, не люблю бег")} /> : null}
         {page === 4 ? <View style={[styles.row, { alignItems: "flex-start", gap: 10 }]}>{photos.map((photo, index) => <View key={index} style={styles.photo}>
@@ -123,12 +150,53 @@ export function MentorTrainingPlan({ controller: c, mode, today, onClose, onSave
     if (phase === "day" && plan) return <TrainingDayEditor plan={plan} index={dayIndex} onChange={changePlan} onBack={back} onExercise={index => { setExerciseIndex(index); setPhase("exercise") }} />
     if (phase === "exercise" && plan) return <TrainingExerciseEditor plan={plan} dayIndex={dayIndex} index={exerciseIndex} onChange={changePlan} onBack={back} />
     if (phase === "setup") return <TrainingFrame title={mt("Новый план")} onBack={back} footer={footer(<TrainingAction label={mt(step === 4 ? "Составить план" : "Далее")} busy={busy} disabled={c.busy || !setupComplete} onPress={() => step < 4 ? move(step + 1) : void generate()} />, step === 4 ? <TrainingAction label={mt("Пропустить")} secondary disabled={disabled} onPress={() => { setPhotos([null, null, null]); void request({ mode: "generate", language, start_date: today, text: "", setup: setup as WorkoutSetup }, true) }} /> : undefined)}><AppStepTransition step={step} direction={direction} count={5} render={renderSetup} /></TrainingFrame>
-    if (phase === "review" && plan) return <TrainingFrame title={mt("План тренировок")} onBack={back} footer={footer(<><TrainingAction label={mt("Изменить с наставником")} secondary disabled={disabled} onPress={() => setPhase("revise")} /><TrainingAction label={mt("Сохранить план")} busy={busy} disabled={c.busy} onPress={() => void save()} /></>)}><ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.body}>
-        <TrainingHeading title={mt("Ваша неделя")} subtitle={mt("Проверьте дни, упражнения и подходы")} />
-        <TrainingField label={mt("Название программы")} value={plan.name} onChange={name => changePlan({ ...plan, name })} disabled={disabled} />
-        {plan.days.map((day, index) => <View key={day.key} style={{ gap: 8 }}><Pressable accessibilityRole="button" accessibilityLabel={mt("Изменить {0}", [day.name])} disabled={disabled} onPress={() => { setDayIndex(index); setPhase("day") }} style={styles.spread}><View style={{ flex: 1 }}><Text style={[styles.section, { color: colors.text }]}>{day.weekdays.map(day => mt(trainingDayNames[day])).join(", ") || mt("Выберите дни")}</Text><Text style={[styles.caption, { color: colors.muted }]}>{day.name}</Text></View><TrainingIcon name="edit" /></Pressable>{day.exercises.map(exercise => <View key={exercise.key} style={[styles.listRow, { minHeight: 44, borderBottomColor: colors.border }]}><Text style={[styles.subtitle, { color: colors.text, flex: 1 }]}>{exercise.name}</Text><Text style={[styles.listValue, { color: colors.muted }]}>{trainingRepLabel(exercise)}</Text></View>)}</View>)}
-        <TrainingAction label={mt("Добавить тренировочный день")} secondary onPress={() => { const next = { ...plan, days: [...plan.days, { key: requestKey(), name: mt("Тренировка"), weekdays: [], exercises: [] }] }; changePlan(next); setDayIndex(next.days.length - 1); setPhase("day") }} disabled={disabled || plan.days.length >= 14} />
-    </ScrollView></TrainingFrame>
+    if (phase === "review" && plan) {
+        const workouts = plan.days.map((day, index) => ({ day, index }))
+        const scheduled = workouts.filter(({ day }) => day.weekdays.includes(reviewDay))
+        const unassigned = workouts.filter(({ day }) => !day.weekdays.length)
+        const calendar = trainingWeekdays.map((_, index) => ({ planned: plan.days.some(day => day.weekdays.includes(index)) }))
+        const openDay = (index: number) => { Keyboard.dismiss(); setDayIndex(index); setPhase("day") }
+        const selectDay = (index: number) => {
+            if (index < 0 || index >= trainingWeekdays.length || index === reviewDay) return
+            Keyboard.dismiss()
+            setReviewDay(index)
+        }
+        const addDay = () => {
+            changePlan({ ...plan, days: [...plan.days, { key: requestKey(), name: mt("Тренировка"), weekdays: [reviewDay], exercises: [] }] })
+            openDay(plan.days.length)
+        }
+        const editDay = ({ day, index }: typeof workouts[number]) => <Pressable key={day.key} accessibilityRole="button" accessibilityLabel={mt("Изменить {0}", [day.name])} disabled={disabled}
+            onPress={() => openDay(index)} style={[styles.listRow, { borderBottomColor: colors.border }]}>
+            <View style={[styles.fill, { gap: 4 }]}>
+                <Text style={[styles.listTitle, { color: colors.text }]}>{day.name}</Text>
+                <Text style={[styles.caption, { color: colors.muted }]}>{day.weekdays.length ? mt("Упражнений: {0}", [day.exercises.length]) : mt("Выберите дни")}{day.duration_minutes ? ` · ${mt("{0} мин", [day.duration_minutes])}` : ""}</Text>
+            </View>
+            <TrainingIcon name="edit" />
+        </Pressable>
+
+        return <TrainingFrame title={mt("План тренировок")} onBack={back} footer={<>
+            <TrainingAction label={mt("Изменить с наставником")} secondary disabled={disabled} onPress={() => setPhase("revise")} />
+            <TrainingAction label={mt("Сохранить план")} busy={busy} disabled={c.busy} onPress={() => void save()} />
+        </>}>
+            <View style={[styles.body, { paddingBottom: 0 }]}><TrainingField labeled label={mt("Название программы")} value={plan.name} onChange={name => changePlan({ ...plan, name })} disabled={disabled} /></View>
+            <TrainingDayPager page={reviewDay} disabled={disabled} onSwipe={direction => selectDay(reviewDay + direction)}
+                header={<View style={[styles.body, { paddingBottom: 0 }]}><TrainingWeekStrip days={calendar} selected={reviewDay} onSelect={selectDay} disabled={disabled} /></View>}>
+                <ScrollView style={styles.fill} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.body, { gap: 12 }]}>
+                    <Text accessibilityRole="header" style={[styles.section, { color: colors.text }]}>{mt(trainingDayNames[reviewDay])}</Text>
+                    {!scheduled.length ? <Text style={[styles.subtitle, { color: colors.muted }]}>{mt("День отдыха")}</Text> : null}
+                    {scheduled.map(workout => <View key={workout.day.key}>
+                        {editDay(workout)}
+                        {workout.day.exercises.map(exercise => <View key={exercise.key} style={[styles.listRow, { minHeight: 44, borderBottomColor: colors.border }]}>
+                            <Text style={[styles.subtitle, { color: colors.text, flex: 1 }]}>{exercise.name}</Text>
+                            <Text style={[styles.listValue, { color: colors.muted }]}>{trainingRepLabel(exercise)}</Text>
+                        </View>)}
+                    </View>)}
+                    {unassigned.map(editDay)}
+                    <TrainingAction label={mt("Добавить тренировочный день")} secondary onPress={addDay} disabled={disabled || plan.days.length >= 14} />
+                </ScrollView>
+            </TrainingDayPager>
+        </TrainingFrame>
+    }
     const isQuestions = phase === "questions", isRevision = phase === "revise"
     const label = isQuestions ? mt("Уточните программу") : isRevision ? mt("Что изменить?") : mt("Ваша программа")
     const value = isQuestions ? answer : isRevision ? revision : text

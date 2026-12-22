@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 import { InteractionManager, Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from "react-native"
+import { GestureHandlerRootView, type GestureType } from "react-native-gesture-handler"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
+import { AppFormLayout } from "@/components/platform/app-form-layout"
 import { mentorText as mt } from "@/i18n/mentor-translations"
 import { useLanguage } from "@/providers/language-provider"
 import { CompanionPanel, type useCompanion } from "@/screens/chat/companion"
@@ -27,7 +29,9 @@ export function MentorMainScreen({ controller: c, onClose, renderChat, onContinu
     useLanguage()
     const colors = useMentorPalette()
     const { top, bottom } = useSafeAreaInsets()
-    const footerHeight = getNavigationFooterHeight(bottom)
+    const [measuredFooterHeight, setMeasuredFooterHeight] = useState(0)
+    const footerHeight = measuredFooterHeight || getNavigationFooterHeight(bottom)
+    const trainingDaySwipe = useRef<GestureType | undefined>(undefined)
     const [navigation, setNavigation] = useState({ tab: initialTab, settingsOpen: false, direction: 1, revision: 0 })
     const { tab, settingsOpen, direction, revision } = navigation
     const route = useRef(navigation); route.current = navigation
@@ -88,7 +92,7 @@ export function MentorMainScreen({ controller: c, onClose, renderChat, onContinu
             onSettings={openSettings} onAddFood={mealType => c.setEditor({ page: "meal", mealType })} onMealGroup={(mealType, mealKey) => c.setEditor({ page: "meal_group", mealType, mealKey })} onWater={() => c.setEditor({ page: "water" })} onFoodHelp={helpMode => c.setEditor({ page: "food_help", helpMode })} onNutrition={() => c.setEditor({ page: "nutrition" })}
             onMeal={entry => c.setEditor({ page: "meal", entry })} onJournal={() => c.setEditor({ page: "journal", entryKind: "meal" })} /></View>
         if (page === "chat") return chatVisited ? <View style={styles.fill}>{renderChat({ active: visible && tab === "chat" && chatInteractive && !settingsOpen, onBack: backToMenu, question: c.mentorQuestion, onQuestionHandled: c.questionHandled })}</View> : null
-        if (page === "workouts") return <View style={[styles.fill, { paddingTop: top, paddingBottom: footerHeight }]}><MentorTrainingScreen controller={c} active={visible && tab === "workouts" && !settingsOpen} onClose={onClose} onSettings={openSettings} /></View>
+        if (page === "workouts") return <View style={[styles.fill, { paddingTop: top, paddingBottom: footerHeight }]}><MentorTrainingScreen controller={c} active={visible && tab === "workouts" && !settingsOpen} onClose={onClose} onSettings={openSettings} daySwipeRef={trainingDaySwipe} /></View>
         if (page === "wellbeing") return <View style={[styles.fill, { paddingTop: top, paddingBottom: footerHeight }]}><MentorWellbeingScreen controller={c} active={visible && tab === "wellbeing" && !settingsOpen} onClose={onClose} onSettings={openSettings} /></View>
         if (page === "course") return <View style={[styles.fill, { paddingTop: top, paddingBottom: footerHeight }]}><MentorCourseScreen controller={c} active={visible && tab === "course" && !settingsOpen} onClose={onClose} backRequest={courseBack} onProduct={onProduct} resume={courseResume}
             onChat={(text, course) => { chatReturn.current = "course"; select("chat"); if (text) c.askMentor(text, course) }} /></View>
@@ -107,13 +111,17 @@ export function MentorMainScreen({ controller: c, onClose, renderChat, onContinu
         </View>
         return null
     }
-    return <View style={[styles.fill, { backgroundColor: colors.surface }]}>
-        <MentorTabPages active={settingsOpen ? "settings" : tab} direction={direction} transitionKey={revision} render={render} onSelect={select} onSettled={settled}
-            footerHeight={footerHeight} footerVisible={tab !== "chat" || settingsOpen} footer={<MentorBottomNavigation badges={home.badges} active={tab} onSelect={select} />} />
+    return <GestureHandlerRootView style={[styles.fill, { backgroundColor: colors.surface }]}>
+        <AppFormLayout style={styles.fill} enabled={tab === "course" && !settingsOpen} androidBehavior={null}>
+            <MentorTabPages active={settingsOpen ? "settings" : tab} direction={direction} transitionKey={revision} render={render} onSelect={select} onSettled={settled}
+                footerHeight={footerHeight} footerVisible={tab !== "chat" || settingsOpen} onFooterLayout={event => setMeasuredFooterHeight(event.nativeEvent.layout.height)}
+                footer={action => <MentorBottomNavigation badges={home.badges} active={tab} onSelect={select} action={action} />}
+                waitFor={tab === "workouts" && !settingsOpen ? trainingDaySwipe : undefined} />
+        </AppFormLayout>
         <CompanionPanel controller={c} onChanged={unchanged} onContinue={home.optionalIncomplete ? onContinue : undefined} workspaceVisible navigationVisible={false} />
         {visible && c.state?.profile?.enabled && today && today.date === home.date &&
             <MentorGoalCelebration key={`${c.state.profile.id}:${today.date}`} today={today} visible={tab === "nutrition" && !settingsOpen && !c.editor} top={top} />}
-    </View>
+    </GestureHandlerRootView>
 }
 
 const styles = StyleSheet.create({ fill: { flex: 1, minHeight: 0 }, settingGroup: { borderWidth: 1, borderRadius: 18, paddingHorizontal: 14 }, settingIcon: { width: 36, height: 36, borderRadius: 12, alignItems: "center", justifyContent: "center" }, setting: { minHeight: 64, flexDirection: "row", gap: 14, alignItems: "center", paddingVertical: 12 }, settingText: { fontWeight: "600", flex: 1, fontSize: 17, lineHeight: 24 } })

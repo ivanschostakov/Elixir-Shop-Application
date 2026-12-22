@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef } from "react"
 import { Animated, Easing, Keyboard, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native"
+import { useSafeAreaInsets } from "react-native-safe-area-context"
+import { AppFormLayout } from "@/components/platform/app-form-layout"
 import { mentorText as mt } from "@/i18n/mentor-translations"
 import { useLanguage } from "@/providers/language-provider"
 import { useChatReducedMotion } from "@/screens/chat/chat-mode-transition"
@@ -33,6 +35,7 @@ export function MentorReminderRow({ label, icon, enabled, time, busy, onToggle, 
 
 export function MentorOptionalOnboarding({ value, onChange, step, onBack, onClose, onNext, saving, editingLocked = saving, error }: Props) {
     useLanguage()
+    const { top } = useSafeAreaInsets()
     const colors = useMentorPalette()
     const reduced = useChatReducedMotion()
     const progress = useRef(new Animated.Value(step)).current
@@ -58,7 +61,7 @@ export function MentorOptionalOnboarding({ value, onChange, step, onBack, onClos
         return () => animation.stop()
     }, [step, reduced, progress])
     const change = (patch: Partial<MentorOptionalForm>) => onChange({ ...value, ...patch })
-    return <View testID="mentor-optional-onboarding" style={flowStyles.fill}>
+    return <AppFormLayout testID="mentor-optional-onboarding" style={flowStyles.fill} iosOffset={top} androidBehavior={null}>
         <MentorFlowHeader section={mt("Дополнительно")} step={step} total={6} onBack={onBack} onClose={onClose} busy={saving} />
         <View style={[flowStyles.fill, { overflow: "hidden" }]}>
             {[0, 1, 2, 3, 4, 5].map(index => <Animated.View key={index} testID={`mentor-optional-step-${index + 1}`} pointerEvents={step === index ? "auto" : "none"} accessibilityElementsHidden={step !== index} importantForAccessibility={step === index ? "auto" : "no-hide-descendants"}
@@ -88,7 +91,7 @@ export function MentorOptionalOnboarding({ value, onChange, step, onBack, onClos
             <MentorFlowButton label={mt(step === 5 ? "Готово" : "Дальше")} onPress={() => onNext(false)} busy={saving} />
             <MentorFlowButton label={mt("Пропустить")} onPress={() => onNext(true)} secondary disabled={saving} />
         </View>
-    </View>
+    </AppFormLayout>
 }
 
 const styles = StyleSheet.create({

@@ -77,6 +77,7 @@ function harness(file, overrides = {}) {
         react, "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
         "react-native": { View: "View", Text: "Text", Pressable: "Pressable", ScrollView: "ScrollView", InteractionManager: { runAfterInteractions: () => ({ cancel() {} }) }, Keyboard: { addListener: () => ({ remove() {} }), dismiss() {}, scheduleLayoutAnimation() {} }, Platform: { OS: "ios" }, useWindowDimensions: () => ({ width: 390, height: 844 }), StyleSheet: { create: v => v, absoluteFillObject: {}, hairlineWidth: 0.5 } },
         "react-native-safe-area-context": { useSafeAreaInsets: () => ({ top: 47, bottom: 34 }) },
+        "react-native-gesture-handler": { GestureHandlerRootView: "GestureRoot" },
         "@/screens/chat/mentor-navigation": { MentorBottomNavigation: "Tabs", MentorTabPages: "Pages", mentorTabs: ["nutrition", "workouts", "course", "chat", "wellbeing"], mentorTabLabel: tab => ({ workouts: "Тренировки", course: "Мой курс", wellbeing: "Самочувствие" })[tab] },
         "expo-router": { useRouter: () => ({ replace: value => routes.push(value) }) },
         "@/constants/routes": { ROUTES: { home: "/", discover: "/discover", basket: "/basket", profile: "/profile" } },
@@ -120,6 +121,7 @@ test("nutrition editors, placeholder tabs, retained mentor chat and settings sha
     const c = { state: state(), clock, setEditor: editor => edits.push(editor), refresh: async () => c.state }
     const render = () => h.render("MentorMainScreen", { controller: c, onClose() { closed++ }, renderChat: props => ({ type: "Chat", props }), onContinue() { continued++ } })
     const page = key => find(render(), "Pages").props.render(key)
+    const tabs = () => find(render(), "Pages").props.footer().props
     let screen = find(page("nutrition"), "Home")
     screen.props.onAddFood("lunch"); screen.props.onMeal({ id: 42 })
     assert.deepEqual(edits, [{ page: "meal", mealType: "lunch" }, { page: "meal", entry: { id: 42 } }])
@@ -129,29 +131,33 @@ test("nutrition editors, placeholder tabs, retained mentor chat and settings sha
     find(render(), "Editors").props.onContinue(); assert.equal(continued, 1)
     nodes(settings).find(node => node.props.accessibilityLabel === "Уведомления").props.onPress(); assert.equal(edits.at(-1).page, "settings")
     find(settings, "Header").props.onBack()
-    find(render(), "Tabs").props.onSelect("workouts")
-    assert.equal(find(render(), "Tabs").props.active, "workouts")
+    tabs().onSelect("workouts")
+    assert.equal(tabs().active, "workouts")
     assert.equal(find(page("workouts"), "TrainingScreen").props.controller, c)
-    find(render(), "Tabs").props.onSelect("course")
+    tabs().onSelect("course")
     assert.equal(find(page("course"), "CourseScreen").props.controller, c)
     assert.equal(find(page("course"), "CourseScreen").props.active, true)
-    find(render(), "Tabs").props.onSelect("wellbeing")
+    assert.equal(find(render(), "KeyboardAvoidingView").props.enabled, true)
+    tabs().onSelect("wellbeing")
     assert.ok(nodes(page("wellbeing")).some(node => node.type === "WellbeingScreen" && node.props.controller === c))
     find(page("workouts"), "TrainingScreen").props.onClose(); assert.equal(closed, 1)
     find(page("wellbeing"), "WellbeingScreen").props.onClose(); assert.equal(closed, 2)
-    find(render(), "Tabs").props.onSelect("chat")
+    tabs().onSelect("chat")
     assert.equal(find(render(), "Pages").props.footerVisible, false, "Fullscreen mentor chat hides navigation without resizing its viewport")
     assert.equal(find(page("chat"), "Chat").props.active, false, "History loading waits until the transition settles")
     find(render(), "Pages").props.onSettled("chat")
     assert.equal(find(page("chat"), "Chat").props.active, true)
     find(page("chat"), "Chat").props.onBack()
     assert.equal(find(page("chat"), "Chat").props.active, false)
-    assert.equal(find(render(), "Tabs").props.active, "nutrition")
+    assert.equal(tabs().active, "nutrition")
     assert.equal(find(page("nutrition"), "Home").props.onClose instanceof Function, true)
     assert.equal(page("nutrition").props.style.at(-1).paddingBottom, 86)
     assert.equal(page("chat").props.style.paddingBottom, undefined)
-    const tabs = find(render(), "Tabs").props
-    tabs.onSelect("workouts"); tabs.onSelect("nutrition")
+    find(render(), "Pages").props.onFooterLayout({ nativeEvent: { layout: { height: 146 } } })
+    assert.equal(page("workouts").props.style.at(-1).paddingBottom, 146)
+    assert.equal(page("chat").props.style.paddingBottom, undefined)
+    const navigation = tabs()
+    navigation.onSelect("workouts"); navigation.onSelect("nutrition")
     assert.equal(find(render(), "Pages").props.active, "nutrition", "The latest tap wins even before a render")
     find(page("nutrition"), "Home").props.onClose()
     assert.equal(closed, 3); assert.deepEqual(h.routes, [])

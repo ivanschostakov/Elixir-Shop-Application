@@ -57,7 +57,7 @@ function harness(file, overrides = {}, controller = { state: state(), clock: "UT
         useRef(initial) { const i = cursor++; return slots[i] ??= { current: initial } },
         useEffect(fn, deps) { const i = cursor++; if (!slots[i] || !deps || deps.some((value, j) => value !== slots[i].deps[j])) effects.push(() => { slots[i]?.cleanup?.(); slots[i] = { deps, cleanup: fn() } }) },
     }
-    const jsx = (type, props) => ({ type, props: type === "Transition" ? { ...props, children: props.render(props.step) } : props })
+    const jsx = (type, props) => ({ type, props: type === "Transition" ? { ...props, children: props.render(props.step) } : type === "DayPager" ? { ...props, children: [props.header, props.children] } : props })
     controller.perform ??= async action => {
         calls.saved.push(action); if (fail) throw Error("Connection lost")
         if (action.kind === "workout_plan") { controller.state = { ...controller.state, profile: { ...controller.state.profile, version: controller.state.profile.version + 1, data: { workout_plan: action.workout_plan } } }; return controller.state }
@@ -67,11 +67,13 @@ function harness(file, overrides = {}, controller = { state: state(), clock: "UT
     }
     const module = load(file, {
         react, "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
-        "react-native": { Alert: { alert: (...args) => alerts.push(args) }, Image: "Image", Modal: "Modal", Pressable: "Button", ScrollView: "Scroll", Text: "Text", View: "View" },
+        "react-native": { Alert: { alert: (...args) => alerts.push(args) }, Image: "Image", Keyboard: { dismiss() {} }, Modal: "Modal", Pressable: "Button", ScrollView: "Scroll", Text: "Text", View: "View" },
+        "react-native-gesture-handler": { GestureHandlerRootView: "GestureRoot" },
         "expo-image-picker": { launchImageLibraryAsync: async () => ({ canceled: false, assets: [{ uri: "private-photo.jpg" }] }) },
         "@/components/platform/app-step-transition": { AppStepTransition: "Transition" },
         "@/components/platform/app-form-layout": { AppFormLayout: "Form" },
         "@/screens/chat/mentor-home": { MentorHomeHeader: "Header" },
+        "@/screens/chat/mentor-tab-footer": { MentorFooterAction: "FooterAction", useMentorFooterSlot: () => true },
         "@/providers/language-provider": { useLanguage: () => ({ language: "ru" }) },
         "@/screens/chat/mentor-ui": { useMentorPalette: () => ({}) },
         "@/screens/chat/companion-consent": { CompanionActionCancelled: class extends Error {} },
@@ -81,6 +83,8 @@ function harness(file, overrides = {}, controller = { state: state(), clock: "UT
         "@/services/api/companion-workouts": { requestWorkoutDraft: async () => ({ plan: plan(), message: "Ready", questions: [] }), getWorkoutLibrary: async () => ({ entries: [] }) },
         "@/screens/chat/mentor-training-data": data,
         "@/screens/chat/mentor-training-ui": { TrainingAction: "Action", TrainingChoice: "Choice", TrainingDurationPicker: "DurationPicker", TrainingField: "Field", TrainingFrame: "Frame", TrainingHeading: "Heading", TrainingIcon: "Icon", trainingStyles: {} },
+        "@/screens/chat/mentor-training-week": { TrainingDayPager: "DayPager", TrainingWeekStrip: "WeekStrip" },
+        ...Object.fromEntries(["building", "house", "trees", "dumbbell", "training/barbell", "training/treadmill", "training/resistance-band", "training/pull-up-bar", "training/stretching"].map(icon => [`@/assets/icons/mentor/${icon}.svg`, icon])),
         "@/screens/chat/mentor-training-plan": { MentorTrainingPlan: "Planner" },
         "@/screens/chat/mentor-training-session": { MentorTrainingSession: "Session" },
         "@/screens/chat/mentor-data": old, "@/screens/chat/mentor-home-data": home, "@/screens/chat/companion-timezones": dates,
@@ -109,6 +113,52 @@ test("questionnaire photos are optional; Skip omits selected images and a draft 
     assert.equal(requests.length, 1); assert.deepEqual(requests[0][1], []); assert.deepEqual(requests[0][0].setup.weekdays, [0]); assert.equal(requests[0][0].setup.minutes, 95); assert.equal(h.calls.saved.length, 0)
     h.find("Action", "Сохранить план", p).props.onPress(); await flush()
     assert.equal(h.calls.saved[0].kind, "workout_plan"); assert.equal(h.calls.closed, 1)
+})
+
+test("draft calendar shows the selected day's exercises and preselects that weekday for a new workout", t => {
+    const draft = plan()
+    draft.days[0].weekdays = [0, 4]
+    draft.days.push({ ...draft.days[0], key: "wed", name: "Lower", weekdays: [2], exercises: [{ key: "squat", name: "Squat", sets: 3, target_reps: 10 }] })
+    const h = harness("screens/chat/mentor-training-plan.tsx"); t.after(h.cleanup)
+    h.controller.state.profile.data.workout_plan = draft
+    const p = { mode: "edit", today: "2026-11-23" }
+    const calendar = () => h.find("WeekStrip", null, p).props
+    const shows = name => nodes(h.render(p)).some(node => node.type === "Text" && node.props.children === name)
+
+    assert.deepEqual(calendar().days.map(day => day.planned), [true, false, true, false, true, false, false])
+    assert.equal(calendar().selected, 0)
+    assert.ok(shows("Bench press")); assert.equal(shows("Squat"), false)
+    calendar().onSelect(2)
+    assert.ok(shows("Squat")); assert.equal(shows("Bench press"), false)
+    h.find("DayPager", null, p).props.onSwipe(1)
+    assert.equal(calendar().selected, 3); assert.ok(shows("День отдыха"))
+    h.find("Action", "Добавить тренировочный день", p).props.onPress()
+    const editor = h.render(p)
+    const thursday = nodes(editor.type(editor.props)).find(node => node.type === "Choice" && node.props.label === "Чт")
+    assert.equal(thursday.props.selected, true)
+})
+
+test("day pager responds to a horizontal drag or quick flick and ignores cancelled and short gestures", () => {
+    const gesture = { onEnd(callback) { this.finish = callback; return this } }
+    for (const method of ["enabled", "activeOffsetX", "failOffsetY", "maxPointers", "runOnJS"]) gesture[method] = () => gesture
+    const jsx = (type, props) => ({ type, props })
+    const { TrainingDayPager } = load("screens/chat/mentor-training-week.tsx", {
+        react: { useLayoutEffect() {}, useMemo: callback => callback(), useRef: value => ({ current: value }) },
+        "react/jsx-runtime": { jsx, jsxs: jsx },
+        "react-native": { Animated: { Value: class {}, View: "AnimatedView" }, StyleSheet: { create: value => value }, View: "View" },
+        "react-native-gesture-handler": { Gesture: { Pan: () => gesture }, GestureDetector: "Detector" },
+        "@/screens/chat/chat-mode-transition": { useChatReducedMotion: () => false },
+        "@/screens/chat/mentor-training-data": data,
+        "@/screens/chat/mentor-training-ui": { trainingStyles: {} },
+        "@/screens/chat/mentor-ui": {},
+    })
+    const directions = []
+    TrainingDayPager({ page: 1, onSwipe: direction => directions.push(direction) })
+    gesture.finish({ translationX: 55, velocityX: 0 }, true)
+    gesture.finish({ translationX: 2, velocityX: -550 }, true)
+    gesture.finish({ translationX: 22, velocityX: 70 }, true)
+    gesture.finish({ translationX: -65, velocityX: 0 }, false)
+    assert.deepEqual(directions, [-1, 1])
 })
 
 test("import retries the same key, asks for missing details and blocks remote plan overwrites", async t => {
@@ -168,6 +218,28 @@ test("main tab loads history before starting, starts once and resumes old sessio
     const other = harness("screens/chat/mentor-training.tsx", { "@/services/api/companion-workouts": { getWorkoutLibrary: async () => ({ entries: [running] }) } }, { state: { ...c.state, entries: [] }, clock: c.clock, busy: false }); t.after(other.cleanup)
     other.render(p); await flush(); other.find("Action", "Продолжить тренировку", p).props.onPress()
     assert.equal(nodes(other.render(p)).find(node => node.type === "Session").props.entry.id, 77)
+})
+
+test("saved workout calendar moves by a day on swipe, including across weeks", async t => {
+    const c = { state: state(), clock: "UTC|0|2026-11-23", busy: false }
+    c.state.profile.data.workout_plan = plan()
+    const h = harness("screens/chat/mentor-training.tsx", {}, c); t.after(h.cleanup)
+    const p = { active: true, onSettings() {} }
+    const calendar = () => h.find("WeekStrip", null, p).props
+    const swipe = direction => h.find("DayPager", null, p).props.onSwipe(direction)
+    assert.equal(calendar().selected, 0)
+    assert.equal(calendar().days[0].planned, true)
+    await flush()
+
+    swipe(-1)
+    assert.equal(calendar().selected, 6)
+    assert.equal(calendar().days[6].date, "2026-11-22")
+    assert.equal(calendar().days.some(day => day.planned), false)
+    swipe(1)
+    assert.equal(calendar().days[0].date, "2026-11-23")
+    calendar().onSelect(3)
+    assert.equal(calendar().selected, 3)
+    assert.equal(h.find("Action", "Тренировка запланирована", p).props.disabled, true)
 })
 
 test("AI drafts require consent and upload a private multipart preview through the integrity-protected API", async () => {

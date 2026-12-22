@@ -2,6 +2,7 @@
 import React, { useState } from "react"
 import { registerRootComponent } from "expo"
 import { View } from "react-native"
+import { GestureHandlerRootView } from "react-native-gesture-handler"
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context"
 import { MentorTrainingScreen } from "@/screens/chat/mentor-training"
 import { MentorBottomNavigation } from "@/screens/chat/mentor-navigation"
@@ -32,4 +33,4 @@ function Preview() {
     } }
     return <View style={{ flex: 1, backgroundColor: "#FFF" }}><View style={{ flex: 1, paddingTop: top }}><MentorTrainingScreen controller={c} active onClose={() => {}} onSettings={() => {}} /></View><MentorBottomNavigation active="workouts" onSelect={() => {}} /></View>
 }
-registerRootComponent(() => <SafeAreaProvider><Preview /></SafeAreaProvider>)
+registerRootComponent(() => <GestureHandlerRootView style={{ flex: 1 }}><SafeAreaProvider><Preview /></SafeAreaProvider></GestureHandlerRootView>)

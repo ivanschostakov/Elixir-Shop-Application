@@ -24,10 +24,12 @@ export function TrainingAction({ label, onPress, secondary, disabled, busy, test
         {busy ? <ActivityIndicator color={secondary ? colors.green : "#FFFFFF"} /> : null}<Text style={[secondary ? trainingStyles.textActionLabel : trainingStyles.primaryLabel, { color: secondary ? colors.green : "#FFFFFF" }]}>{label}</Text>
     </Pressable>
 }
-export function TrainingChoice({ label, selected, onPress, disabled, pill }: { label: string; selected: boolean; onPress: () => void; disabled?: boolean; pill?: boolean }) {
+export function TrainingChoice({ label, selected, onPress, disabled, pill, icon: Icon }: { label: string; selected: boolean; onPress: () => void; disabled?: boolean; pill?: boolean; icon?: typeof Dumbbell }) {
     const colors = useMentorPalette()
-    return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected, disabled: !!disabled }} disabled={disabled} onPress={onPress} style={({ pressed }) => [pill ? trainingStyles.pill : trainingStyles.choice, { backgroundColor: pill ? selected ? colors.greenBright : colors.input : selected ? colors.input : "transparent", borderBottomColor: colors.border, opacity: disabled ? 0.45 : pressed ? 0.75 : 1 }]}>
-        <Text style={[trainingStyles.choiceLabel, pill && { fontSize: 14, textAlign: "center" }, { color: pill && selected ? "#FFFFFF" : colors.text }]}>{label}</Text>{!pill && selected ? <TrainingIcon name="check" /> : null}
+    const foreground = pill && selected ? colors.surface : colors.text
+    return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected, disabled: !!disabled }} disabled={disabled} onPress={onPress} style={({ pressed }) => [pill ? trainingStyles.pill : trainingStyles.choice, pill && Icon && trainingStyles.iconPill, { backgroundColor: pill ? selected ? colors.green : colors.input : selected ? colors.input : "transparent", borderBottomColor: colors.border, opacity: disabled ? 0.45 : pressed ? 0.75 : 1 }]}>
+        {Icon ? <Icon width={23} height={23} color={pill && selected ? foreground : colors.green} accessible={false} /> : null}
+        <Text style={[trainingStyles.choiceLabel, pill && trainingStyles.pillLabel, pill && Icon && { flex: 0 }, { color: foreground }]}>{label}</Text>{!pill && selected ? <TrainingIcon name="check" /> : null}
     </Pressable>
 }
 export function TrainingField({ label, value, onChange, multiline, numeric, disabled, placeholder, labeled, maxLength = 200 }: { label: string; value: string; onChange: (value: string) => void; multiline?: boolean; numeric?: boolean; disabled?: boolean; placeholder?: string; labeled?: boolean; maxLength?: number }) {
@@ -78,9 +80,9 @@ export const trainingStyles = StyleSheet.create({
     footer: { paddingTop: 10, paddingHorizontal: 22, gap: 5, width: "100%", maxWidth: 560, alignSelf: "center" },
     choice: { minHeight: 54, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 13, flexDirection: "row", alignItems: "center", gap: 12, borderBottomWidth: StyleSheet.hairlineWidth }, choiceLabel: { flex: 1, fontSize: 17, lineHeight: 23, fontWeight: "600" },
     pill: { flex: 1, minHeight: 46, borderRadius: 14, paddingHorizontal: 9, paddingVertical: 10, flexDirection: "row", alignItems: "center" },
+    pillLabel: { fontSize: 14, textAlign: "center" }, iconPill: { flexDirection: "column", gap: 6, paddingHorizontal: 5 },
     input: { minHeight: 50, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 14, fontSize: 17, lineHeight: 24, fontWeight: "500" }, textarea: { height: 194 }, caption: { fontSize: 13, lineHeight: 19 },
     progress: { flexDirection: "row", gap: 5, marginTop: 8 }, segment: { flex: 1, height: 5, borderRadius: 3 },
     iconButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" }, listRow: { minHeight: 66, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: "row", alignItems: "center", gap: 12 }, listTitle: { fontSize: 17, lineHeight: 23, fontWeight: "700", flexShrink: 1 }, listValue: { fontSize: 16, lineHeight: 22, fontWeight: "600" },
     photo: { flex: 1, minWidth: 0, gap: 8 }, photoSlot: { height: 170, borderRadius: 18, alignItems: "center", justifyContent: "center", overflow: "hidden" }, photoImage: { width: "100%", height: "100%" }, photoLabel: { textAlign: "center", fontSize: 13, lineHeight: 18 },
-    day: { flex: 1, alignItems: "center", gap: 6 }, dayButton: { height: 38, width: 38, borderRadius: 19, alignItems: "center", justifyContent: "center" }, dot: { height: 4, width: 4, borderRadius: 2 },
 })

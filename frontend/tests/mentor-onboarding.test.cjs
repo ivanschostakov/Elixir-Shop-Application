@@ -455,3 +455,12 @@ test("fullscreen mentor content owns its safe areas while the questionnaire reta
     assert.equal(form.props.children.props.style.at(-1).paddingTop, 47)
     assert.equal(form.props.children.props.style.at(-1).paddingBottom, 34)
 })
+
+test("the resumed questionnaire keeps Next inside the keyboard-aware form", () => {
+    const h = harness("screens/chat/mentor-onboarding-optional.tsx")
+    const tree = h.render("MentorOptionalOnboarding", { value: data.mentorOptionalFormFromState(state()), step: 0, saving: false, error: "", onChange() {}, onNext() {}, onBack() {}, onClose() {} })
+    assert.equal(tree.type, "KeyboardAvoidingView")
+    assert.equal(tree.props.iosOffset, 47)
+    assert.equal(tree.props.androidBehavior, null)
+    assert.ok(nodes(tree).some(node => node.type === "FlowButton" && node.props.label === "Дальше"))
+})

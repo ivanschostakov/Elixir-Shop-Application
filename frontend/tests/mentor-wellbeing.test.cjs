@@ -112,13 +112,12 @@ test("six-step editing preserves answers on Back and retries the same complete a
     assert.equal(h.calls.closed, 1)
 })
 
-test("calendar opens a loaded day's existing entry and ignores stale months or failed reads", async () => {
+test("calendar selects the date and only the footer action opens the wellbeing editor", async () => {
     const slots = [], effects = [], requests = [], edits = []
-    let cursor = 0
+    let cursor = 0, sharedFooter = false
     const react = {
         useState(initial) { const i = cursor++; if (!(i in slots)) slots[i] = typeof initial === "function" ? initial() : initial; return [slots[i], next => { slots[i] = typeof next === "function" ? next(slots[i]) : next }] },
         useRef(initial) { const i = cursor++; return slots[i] ??= { current: initial } },
-        useCallback: fn => fn,
         useEffect(fn, deps) { const i = cursor++; if (!slots[i] || deps.some((value, j) => value !== slots[i].deps[j])) effects.push(() => { slots[i]?.cleanup?.(); slots[i] = { deps, cleanup: fn() } }) },
     }
     const { MentorWellbeingScreen } = load("screens/chat/mentor-wellbeing.tsx", {
@@ -129,6 +128,7 @@ test("calendar opens a loaded day's existing entry and ignores stale months or f
         "@/providers/language-provider": { useLanguage: () => ({ language: "ru" }) },
         "@/providers/theme-provider": { useTheme: () => ({ isDark: false }) },
         "@/screens/chat/mentor-home": { MentorHomeHeader: "Header" },
+        "@/screens/chat/mentor-tab-footer": { MentorFooterAction: "FooterAction", useMentorFooterSlot: () => sharedFooter },
         "@/screens/chat/companion-timezones": dates,
         "@/screens/chat/mentor-ui": { useMentorPalette: () => ({}) },
         "@/services/api/companion": {},
@@ -143,6 +143,7 @@ test("calendar opens a loaded day's existing entry and ignores stale months or f
     const calendar = () => { const tree = render(); assert.ok(!tree.some(node => node.type === "Scroll"), "the main calendar must not scroll"); return tree.find(node => node.type === "Calendar") }
     const layout = () => render().filter(node => node.type === "Calendar" || ["wellbeing-day-card", "wellbeing-action-footer"].includes(node.props.testID)).map(node => node.props.style)
     const metrics = () => render().filter(node => node.props.testID?.startsWith("wellbeing-metric-"))
+    const action = label => nodes(render().find(node => node.type === "FooterAction")).find(node => node.props.accessibilityLabel === label)
     const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve() }
     const loadingLayout = layout()
     assert.equal(metrics().length, 4, "all four overview cells exist before any data arrives")
@@ -160,6 +161,8 @@ test("calendar opens a loaded day's existing entry and ignores stale months or f
     calendar().props.onDayPress({ dateString: dates.shiftCalendarDay(today, 1) })
     assert.equal(edits.length, 0)
     calendar().props.onDayPress({ dateString: today })
+    assert.equal(edits.length, 0)
+    action("Изменить запись").props.onPress()
     assert.equal(edits[0].entry, existing); assert.equal(edits[0].date, today)
     calendar().props.onMonthChange({ dateString: "2026-09-01" }); render()
     calendar().props.onMonthChange({ dateString: "2026-08-01" }); render()
@@ -167,8 +170,18 @@ test("calendar opens a loaded day's existing entry and ignores stale months or f
     assert.equal(calendar().props.disabledByDefault, true)
     requests[2].resolve([row(12, "2026-08-02T12:00:00Z")]); await flush()
     assert.deepEqual(layout(), loadingLayout, "months with a different week count keep the same layout")
-    calendar().props.onDayPress({ dateString: "2026-08-02" })
+    const august = calendar().props
+    august.dayComponent({ date: { dateString: "2026-08-02", day: 2 }, marking: august.markedDates["2026-08-02"] }).props.onPress()
+    assert.equal(calendar().props.markedDates["2026-08-02"].selected, true)
+    assert.equal(edits.length, 1)
+    action("Изменить запись").props.onPress()
     assert.equal(edits.at(-1).entry.id, 12)
+    calendar().props.onDayPress({ dateString: "2026-08-03" })
+    assert.equal(edits.length, 2)
+    assert.equal(calendar().props.markedDates["2026-08-03"].selected, true)
+    assert.equal(metrics().flatMap(nodes).filter(node => node.props.children === "—").length, 4)
+    action("Заполнить анкету").props.onPress()
+    assert.deepEqual(edits.at(-1), { page: "wellbeing", date: "2026-08-03" })
     controller.state = {}; render()
     assert.equal(requests.length, 3, "background companion polling must not reload the calendar")
     controller.wellbeingRevision = 1; render()
@@ -178,6 +191,11 @@ test("calendar opens a loaded day's existing entry and ignores stale months or f
     assert.equal(edits.length, count, "failed refresh must not open a new entry over an unknown existing record")
     assert.ok(render().some(node => node.props.children === "Offline"))
     assert.deepEqual(layout(), loadingLayout, "errors do not move the action button or remove metric cells")
+    sharedFooter = true
+    action("Попробовать ещё раз").props.onPress()
+    render()
+    assert.equal(requests.length, 5)
+    assert.equal(edits.length, count)
 })
 
 test("every wellbeing choice and questionnaire heading is translated for both supported secondary languages", () => {

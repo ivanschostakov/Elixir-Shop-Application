@@ -5,6 +5,31 @@ const loadTs = require("./load-ts.cjs")
 const timezone = loadTs("screens/chat/companion-timezones.ts")
 const data = loadTs("screens/chat/mentor-course-data.ts", { "./companion-timezones": timezone })
 
+test("course form submits through the shared keyboard-aware footer and hides the action behind an overlay", () => {
+    const jsx = (type, props) => ({ type, props })
+    let shared = true
+    const { CourseFrame } = loadTs("screens/chat/mentor-course-ui.tsx", {
+        react: { createContext: value => ({ value, Provider: "Palette" }), useContext: context => context.value },
+        "react/jsx-runtime": { jsx, jsxs: jsx },
+        "react-native": { View: "View", ScrollView: "ScrollView", StyleSheet: { create: value => value } },
+        "react-native-svg": {},
+        "@/components/platform/app-form-layout": { AppFormLayout: "Form" },
+        "@/components/platform/app-segmented-control": {},
+        "@/providers/theme-provider": {},
+        "./mentor-home": { MentorHomeHeader: "Header" },
+        "./mentor-question-icon": {},
+        "./mentor-tab-footer": { MentorFooterAction: "FooterAction", useMentorFooterSlot: () => shared },
+    })
+    const props = { title: "Мой курс", page: "goal", onBack() {}, children: "question", footer: "Далее" }
+    const footer = frame => frame.props.children[0].props.children.find(node => node?.type === "FooterAction")
+    const form = CourseFrame(props)
+    assert.equal(form.props.enabled, false, "the outer form moves the shared footer and course together")
+    assert.equal(footer(form).props.children.props.children.props.children, "Далее")
+    assert.equal(footer(CourseFrame({ ...props, overlay: "dialog" })).props.children, null)
+    shared = false
+    assert.equal(CourseFrame(props).props.enabled, true)
+})
+
 test("free-form course goals stay intact and health answers retain skipped as a distinct value", () => {
     const answers = { ...data.blankCourseAnswers(), goal: "Хочу спокойнее проводить вечера", topics: ["wellbeing"] }
     assert.equal(answers.pregnancy, "skip")

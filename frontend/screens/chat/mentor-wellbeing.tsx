@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { ActivityIndicator, Pressable, ScrollView, Text, View, useWindowDimensions } from "react-native"
 import type { CalendarProps } from "react-native-calendars"
 import { MentorCalendarHeader } from "@/screens/chat/mentor-calendar-header"
@@ -7,6 +7,7 @@ import { mentorNumber, mentorText as mt } from "@/i18n/mentor-translations"
 import { useLanguage } from "@/providers/language-provider"
 import { useTheme } from "@/providers/theme-provider"
 import { MentorHomeHeader } from "@/screens/chat/mentor-home"
+import { MentorFooterAction, useMentorFooterSlot } from "@/screens/chat/mentor-tab-footer"
 import { calendarDate } from "@/screens/chat/companion-timezones"
 import type { useCompanion } from "@/screens/chat/companion"
 import { MentorIcon, useMentorPalette } from "@/screens/chat/mentor-ui"
@@ -26,6 +27,7 @@ export function MentorWellbeingScreen({ controller: c, active, onClose, onSettin
     const { language } = useLanguage()
     const { isDark } = useTheme()
     const colors = useMentorPalette()
+    const sharedFooter = useMentorFooterSlot()
     const today = calendarDate()
     const window = useWindowDimensions()
     const [height, setHeight] = useState(Math.max(360, window.height - 160))
@@ -37,9 +39,9 @@ export function MentorWellbeingScreen({ controller: c, active, onClose, onSettin
     const metricHeight = dense ? 48 : compact ? 60 : 72
     const dateHeight = dense ? 28 : 36
     const cardHeight = dateHeight + gap + metricHeight * 2
-    const footerHeight = 76
+    const localFooterHeight = sharedFooter ? 0 : 76
     const weightCardHeight = compact ? 62 : 74
-    const calendarRoom = height - 56 - introHeight - cardHeight - footerHeight - weightCardHeight - gap * 3 - (dense ? 0 : 6)
+    const calendarRoom = height - 56 - introHeight - cardHeight - localFooterHeight - weightCardHeight - gap * 3 - (dense ? 0 : 6)
     const daySize = Math.max(20, Math.min(40, Math.floor((calendarRoom - 80) / 6 - weekMargin * 2)))
     const calendarHeight = 80 + 6 * (daySize + weekMargin * 2)
     const Body = calendarHeight > calendarRoom ? ScrollView : View
@@ -72,17 +74,22 @@ export function MentorWellbeingScreen({ controller: c, active, onClose, onSettin
     const days = wellbeingDays(entries, c.clock, today)
     const entry = days[selected]
     const ready = !loading && !error && snapshot?.key === key
-    const open = useCallback((day: string, original?: CompanionEntry) => {
-        if (!ready || c.busy || day > today) return
-        setSelected(day)
-        c.setEditor({ page: "wellbeing", date: day, ...(original ? { entry: original } : {}) })
-    }, [ready, c, today])
+    const canSelectDay = (day: string) => ready && day <= today && day.slice(0, 7) === month
+    const selectDay = (day: string) => {
+        if (canSelectDay(day)) setSelected(day)
+    }
     const marks: NonNullable<CalendarProps["markedDates"]> = Object.fromEntries(Object.keys(days).map(day => [day, { marked: true, dotColor: colors.greenBright }]))
     marks[selected] = { ...marks[selected], selected: true, selectedColor: colors.green, selectedTextColor: "#FFFFFF" }
     const summary = wellbeingSummary(wellbeingDraft(entry?.data))
     const statusLabel = loading ? mt("Загружаем записи") : entry ? mt("Заполнено") : error ? mt("Нет данных") : mt("Пока нет записи")
     const weight = c.state?.mentor?.latest_weight?.data.weight_kg
     const buttonLabel = error ? mt("Попробовать ещё раз") : entry ? mt("Изменить запись") : mt("Заполнить анкету")
+    const actionDisabled = c.busy || (!error && !canSelectDay(selected))
+    const handleAction = () => {
+        if (actionDisabled) return
+        if (error) setRevision(value => value + 1)
+        else c.setEditor({ page: "wellbeing", date: selected, ...(entry ? { entry } : {}) })
+    }
     return <View testID="mentor-wellbeing" onLayout={event => setHeight(event.nativeEvent.layout.height)} style={[styles.screen, { backgroundColor: colors.surface }]}>
         <MentorHomeHeader title={mt("Самочувствие")} onBack={onClose} onSettings={onSettings} />
         <Body style={[styles.mainBody, Body === View && bodySpacing]} contentContainerStyle={Body === ScrollView ? bodySpacing : undefined}>
@@ -104,11 +111,11 @@ export function MentorWellbeingScreen({ controller: c, active, onClose, onSettin
                     setMonth(next)
                     setSelected(previous => previous.startsWith(next) ? previous : next === today.slice(0, 7) ? today : `${next}-01`)
                 }}
-                onDayPress={date => open(date.dateString, days[date.dateString])}
+                onDayPress={date => selectDay(date.dateString)}
                 dayComponent={({ date, marking }) => {
                     if (!date || date.dateString.slice(0, 7) !== month) return <View style={{ height: daySize }} />
-                    const disabled = !ready || date.dateString > today
-                    return <Pressable testID={`wellbeing-day-${date.dateString}`} accessibilityRole="button" accessibilityLabel={wellbeingDateLabel(date.dateString)} accessibilityState={{ selected: !!marking?.selected, disabled }} disabled={disabled} hitSlop={3} onPress={() => open(date.dateString, days[date.dateString])}
+                    const disabled = !canSelectDay(date.dateString)
+                    return <Pressable testID={`wellbeing-day-${date.dateString}`} accessibilityRole="button" accessibilityLabel={wellbeingDateLabel(date.dateString)} accessibilityState={{ selected: !!marking?.selected, disabled }} disabled={disabled} hitSlop={3} onPress={() => selectDay(date.dateString)}
                         style={{ height: daySize, width: Math.max(32, daySize), alignItems: "center", justifyContent: "center" }}>
                         <View style={{ width: daySize, height: daySize, borderRadius: daySize / 2, alignItems: "center", justifyContent: "center", backgroundColor: marking?.selected ? colors.green : "transparent" }}><Text style={{ fontSize: dense ? 14 : 17, fontWeight: "500", color: marking?.selected ? "#FFFFFF" : disabled ? colors.muted : colors.text }}>{date.day}</Text></View>
                         {marking?.marked ? <View style={{ position: "absolute", bottom: 1, width: 3, height: 3, borderRadius: 2, backgroundColor: marking.selected ? "#FFFFFF" : colors.greenBright }} /> : null}
@@ -135,9 +142,18 @@ export function MentorWellbeingScreen({ controller: c, active, onClose, onSettin
                 </View>
             </View>
         </Body>
-        <View testID="wellbeing-action-footer" style={[styles.footer, { height: footerHeight, paddingTop: 0, paddingBottom: 10, gap: 0, backgroundColor: colors.surface, justifyContent: "flex-end" }]}>
-            {error ? <Text accessibilityRole="alert" numberOfLines={1} style={[styles.mainError, { color: colors.text }]}>{error}</Text> : null}
-            <Pressable accessibilityRole="button" accessibilityLabel={buttonLabel} accessibilityState={{ disabled: !ready && !error || c.busy }} disabled={!ready && !error || c.busy} onPress={() => error ? setRevision(value => value + 1) : open(selected, entry)} style={({ pressed }) => [styles.primary, { backgroundColor: colors.greenBright, opacity: !ready && !error || c.busy ? 0.45 : pressed ? 0.8 : 1 }]}><Text style={styles.primaryLabel}>{buttonLabel}</Text></Pressable>
-        </View>
+        <MentorFooterAction>
+            <View testID="wellbeing-action-footer" style={[
+                !sharedFooter && styles.footer,
+                !sharedFooter && { minHeight: localFooterHeight, paddingTop: 0, paddingBottom: 10, gap: 0, backgroundColor: colors.surface },
+                { justifyContent: "flex-end" },
+            ]}>
+                {error ? <Text accessibilityRole="alert" numberOfLines={1} style={[styles.mainError, { color: colors.text }]}>{error}</Text> : null}
+                <Pressable accessibilityRole="button" accessibilityLabel={buttonLabel} accessibilityState={{ disabled: actionDisabled }} disabled={actionDisabled} onPress={handleAction}
+                    style={({ pressed }) => [styles.primary, { backgroundColor: colors.greenBright, opacity: actionDisabled ? 0.45 : pressed ? 0.8 : 1 }]}>
+                    <Text style={styles.primaryLabel}>{buttonLabel}</Text>
+                </Pressable>
+            </View>
+        </MentorFooterAction>
     </View>
 }

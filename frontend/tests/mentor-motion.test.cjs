@@ -30,10 +30,11 @@ function harness() {
         },
         useAnimatedStyle: callback => ({ sample: callback }),
     }
-    const react = { useEffect(callback, deps) {
+    const react = { useMemo: fn => fn(), useEffect(callback, deps) {
         const i = cursor++
         if (!slots[i] || deps.some((value, j) => value !== slots[i].deps[j])) effects.push(() => { slots[i]?.cleanup?.(); slots[i] = { deps, cleanup: callback() } })
     } }
+    const slotsModule = loadTs("screens/chat/mentor-tab-footer.tsx", { react: { createContext: () => ({ Provider: "FooterSlotProvider" }) } })
     const module = loadTs("screens/chat/mentor-navigation.tsx", {
         react, "react/jsx-runtime": { jsx, jsxs: jsx },
         "react-native": { useWindowDimensions: () => ({ width: 400 }), View: "View", StyleSheet: { create: styles => styles, absoluteFill: { position: "absolute", top: 0, bottom: 0, left: 0, right: 0 } } },
@@ -42,6 +43,7 @@ function harness() {
         "@/hooks/use-app-safe-area-insets": {}, "@/hooks/use-theme-styles": {},
         "@/components/footer/footer-nav-row": {}, "@/components/footer/sticky-footer.styles": {},
         "@/providers/theme-provider": {}, "@/screens/chat/mentor-icons": {}, "@/screens/chat/mentor-ui": {},
+        "@/screens/chat/mentor-tab-footer": slotsModule,
         "@/theme/spacing": { spacing: { xl: 32 } },
     })
     const render = (key, component, props) => {
@@ -49,7 +51,7 @@ function harness() {
         slots = instances.get(key); cursor = 0
         const tree = component(props); effects.splice(0).forEach(run => run()); return tree
     }
-    const pages = module.MentorTabPages({ active: "nutrition", direction: 1, transitionKey: 0, onSelect() {}, render: name => name, footer: "footer", footerVisible: true, footerHeight: 86, onSettled() {} }).props.children
+    const pages = module.MentorTabPages({ active: "nutrition", direction: 1, transitionKey: 0, onSelect() {}, render: name => name, footer: action => action, footerVisible: true, footerHeight: 86, onSettled() {} }).props.children
     return { render, tabs: module.mentorTabs, pages: pages.props.children[0], footer: pages.props.children[1], values,
         advance(fraction) { for (const value of values) if (value.animation) {
             const animation = value.animation
@@ -101,6 +103,24 @@ test("the footer moves out as an overlay and never changes the page viewport hei
     h.advance(1)
     assert.equal(render().props.style.at(-1).sample().transform[0].translateY, 0)
     assert.equal(h.pages.length, 6, "Retained pages, including settings, keep their geometry and drafts")
+})
+
+test("retained pages publish actions independently and the footer reads only the active page", () => {
+    const h = harness()
+    const selected = h.footer.props.children.props.slot
+    const slot = name => h.pages.find(node => node.props.page === name).props.children.props.value
+    let updates = 0
+    const unsubscribe = selected.subscribe(() => updates++)
+    slot("wellbeing").publish("Заполнить анкету")
+    slot("workouts").publish("Начать тренировку")
+    assert.equal(selected.getAction(), null)
+    assert.equal(updates, 0)
+    slot("nutrition").publish("Добавить обед")
+    assert.equal(selected.getAction(), "Добавить обед")
+    assert.equal(updates, 1)
+    unsubscribe()
+    slot("nutrition").publish(null)
+    assert.equal(updates, 1)
 })
 
 
