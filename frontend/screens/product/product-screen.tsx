@@ -324,6 +324,7 @@ export default function ProductScreen({ productId, preferredVariantId }: Product
                 onScroll={handleRecommendationsScroll}
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
             >
                 <View style={productScreenStyle.imageCard}>
                     <View style={productScreenStyle.imageMediaWrap}>

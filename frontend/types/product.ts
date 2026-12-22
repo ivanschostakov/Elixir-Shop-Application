@@ -79,6 +79,7 @@ export type UploadableReviewAttachment = {
     uri: string
     fileName?: string | null
     mimeType?: string | null
+    file?: File
 }
 
 export type ProductReviewCreate = {

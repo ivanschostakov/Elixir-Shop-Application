@@ -115,10 +115,10 @@ export function useProductInfoTabs(productId: number | null) {
 }
 
 export function useProductFeedbackPanels(productId: number | null) {
-    const [activeFeedbackPanel, setActiveFeedbackPanel] = useState<ProductFeedbackPanelKey | null>(null)
+    const [activeFeedbackPanel, setActiveFeedbackPanel] = useState<ProductFeedbackPanelKey>("questions")
 
     useEffect(() => {
-        setActiveFeedbackPanel(null)
+        setActiveFeedbackPanel("questions")
     }, [productId])
 
     const handleFeedbackPanelChange = useCallback((panel: ProductFeedbackPanelKey) => {

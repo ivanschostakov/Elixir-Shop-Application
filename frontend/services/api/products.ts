@@ -100,11 +100,16 @@ export function createProductReview(
     formData.append("hide_sender_name", String(Boolean(data.hide_sender_name)))
 
     for (const attachment of data.attachments ?? []) {
+        const name = attachment.fileName ?? "review-image.jpg"
+        if (attachment.file) {
+            formData.append("attachments", attachment.file, name)
+            continue
+        }
         formData.append(
             "attachments",
             {
                 uri: attachment.uri,
-                name: attachment.fileName ?? "review-image.jpg",
+                name,
                 type: attachment.mimeType ?? "image/jpeg",
             } as unknown as Blob,
         )

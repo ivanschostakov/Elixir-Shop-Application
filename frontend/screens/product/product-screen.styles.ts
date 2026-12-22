@@ -5,20 +5,6 @@ import type { ThemePalette } from "@/theme/colors"
 import { spacing } from "@/theme/spacing"
 
 export const createProductScreenStyle = (colors: ThemePalette) => StyleSheet.create({
-    feedbackTabs: { flexDirection: "row", padding: 4, gap: 4, borderRadius: 20, backgroundColor: colors.surfaceMuted, marginHorizontal: 16 },
-    feedbackTab: { flex: 1, minHeight: 46, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingHorizontal: 12, borderRadius: 16 },
-    feedbackTabActive: { backgroundColor: colors.surface },
-    feedbackTabLabel: { color: colors.mutedText, fontSize: 15, fontWeight: "600" },
-    feedbackTabCount: { minWidth: 24, minHeight: 24, paddingHorizontal: 7, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: colors.surfaceOverlay },
-    feedbackTabCountText: { color: colors.mutedText, fontSize: 12, fontWeight: "600" },
-    feedbackPanelHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
-    feedbackHeadingCopy: { flex: 1, gap: 6 },
-    feedbackWriteButton: { minHeight: 40, justifyContent: "center", paddingHorizontal: 12, borderRadius: 12, backgroundColor: colors.primaryMuted },
-    feedbackWriteText: { color: colors.primary, fontSize: 13, fontWeight: "600" },
-    feedbackRatingSummary: { flexDirection: "row", alignItems: "center", gap: 6 },
-    feedbackRatingText: { color: colors.mutedText, fontSize: 13 },
-    feedbackEmpty: { color: colors.mutedText, fontSize: 15, lineHeight: 22, textAlign: "center", paddingHorizontal: 8, paddingVertical: 24 },
-    feedbackNotice: { color: colors.primary, fontSize: 14, lineHeight: 20, paddingVertical: 10 },
 
     screen: {
         flex: 1,
@@ -349,7 +335,6 @@ export const createProductScreenStyle = (colors: ThemePalette) => StyleSheet.cre
         ...shadows.productSimilarRailCard,
         width: "100%",
     },
-    feedbackSection: { gap: 12, width: "100%" },
     feedbackSummaryRow: {
         alignItems: "stretch",
         flexDirection: "row",
@@ -407,53 +392,6 @@ export const createProductScreenStyle = (colors: ThemePalette) => StyleSheet.cre
         fontSize: 18,
         fontWeight: "900",
         lineHeight: 22,
-    },
-    feedbackExpandedCard: { backgroundColor: colors.surface, borderRadius: 24, gap: 18, padding: 20 },
-    feedbackPanelTitle: { color: colors.text, fontSize: 20, fontWeight: "700", lineHeight: 26 },
-    composerFieldLabel: {
-        color: colors.text,
-        fontSize: 13,
-        fontWeight: "700",
-    },
-    reviewStarPickerRow: { alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 8, paddingVertical: 4 },
-    reviewStarPickerButton: {
-        alignItems: "center",
-        justifyContent: "center",
-        minHeight: 42,
-        minWidth: 42,
-    },
-    reviewAnonymousRow: {
-        alignItems: "center",
-        flexDirection: "row",
-        gap: spacing.md,
-        justifyContent: "space-between",
-    },
-    reviewAnonymousCopy: {
-        flex: 1,
-        gap: 2,
-    },
-    reviewAnonymousTitle: {
-        color: colors.text,
-        fontSize: 14,
-        fontWeight: "700",
-        lineHeight: 19,
-    },
-    reviewAnonymousHint: { color: colors.mutedText, fontSize: 13, lineHeight: 18 },
-    feedbackAnswer: {
-        backgroundColor: colors.surface,
-        borderLeftColor: colors.primary,
-        borderLeftWidth: 3,
-        borderRadius: 8,
-        gap: 3,
-        marginTop: 2,
-        padding: spacing.sm,
-    },
-    feedbackAnswerLabel: {
-        color: colors.primary,
-        fontSize: 11,
-        fontWeight: "800",
-        letterSpacing: 0.4,
-        textTransform: "uppercase",
     },
     infoTabsHeader: {
         alignItems: "center",
@@ -631,7 +569,6 @@ export const createProductScreenStyle = (colors: ThemePalette) => StyleSheet.cre
         fontWeight: "700",
         textTransform: "uppercase",
     },
-    reviewComposer: { gap: 16, paddingVertical: 8 },
     reviewRatingOptionsRow: {
         flexDirection: "row",
         gap: spacing.xs,
@@ -650,9 +587,6 @@ export const createProductScreenStyle = (colors: ThemePalette) => StyleSheet.cre
         backgroundColor: colors.primary,
         borderColor: colors.primary,
     },
-    reviewRatingOptionPressed: {
-        opacity: 0.8,
-    },
     reviewRatingOptionText: {
         color: colors.text,
         fontSize: 13,
@@ -661,93 +595,13 @@ export const createProductScreenStyle = (colors: ThemePalette) => StyleSheet.cre
     reviewRatingOptionTextActive: {
         color: colors.onPrimary,
     },
-    reviewComposerInput: { backgroundColor: colors.surfaceMuted, borderRadius: 18, color: colors.text, fontSize: 16, lineHeight: 23, minHeight: 132, paddingHorizontal: 16, paddingTop: 14, paddingBottom: 14, textAlignVertical: "top" },
-    reviewSubmitButton: { alignItems: "center", backgroundColor: colors.primary, borderRadius: 16, justifyContent: "center", minHeight: 48, paddingHorizontal: 20 },
-    reviewSubmitButtonDisabled: {
-        opacity: 0.6,
-    },
     reviewSubmitButtonPressed: {
         opacity: 0.82,
-    },
-    reviewSubmitButtonText: { color: colors.onPrimary, fontSize: 15, fontWeight: "600" },
-    reviewPhotoButton: { alignSelf: "flex-start", alignItems: "center", borderRadius: 12, justifyContent: "center", minHeight: 44, paddingHorizontal: 16 },
-    reviewPhotoButtonPressed: {
-        opacity: 0.8,
-    },
-    reviewPhotoButtonText: {
-        color: colors.text,
-        fontSize: 13,
-        fontWeight: "700",
-    },
-    reviewAttachmentPreviewRow: {
-        flexDirection: "row",
-        flexWrap: "wrap",
-        gap: spacing.xs,
-    },
-    reviewAttachmentPreviewTile: {
-        borderRadius: 10,
-        overflow: "hidden",
-    },
-    reviewAttachmentPreviewImage: {
-        width: 56,
-        height: 56,
-        backgroundColor: colors.surfaceMuted,
-    },
-    reviewSubmitError: {
-        color: colors.danger,
-        fontSize: 12,
-        fontWeight: "600",
-        lineHeight: 16,
-    },
-    reviewCard: { gap: 10, paddingVertical: 16, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
-    reviewCardHeader: {
-        alignItems: "center",
-        flexDirection: "row",
-        justifyContent: "space-between",
-    },
-    reviewCardAuthor: { color: colors.text, fontSize: 14, fontWeight: "600" },
-    reviewCardRating: {
-        color: colors.text,
-        fontSize: 14,
-        fontWeight: "700",
-    },
-    reviewCardRatingRow: {
-        alignItems: "center",
-        flexDirection: "row",
-        gap: 6,
-    },
-    reviewCardText: { color: colors.text, fontSize: 15, lineHeight: 22 },
-    reviewCardAttachmentsRow: {
-        flexDirection: "row",
-        flexWrap: "wrap",
-        gap: spacing.xs,
-        marginTop: 2,
-    },
-    reviewCardAttachmentImage: {
-        width: 84,
-        height: 84,
-        borderRadius: 10,
-        backgroundColor: colors.surface,
     },
     reviewsSummaryRow: {
         alignItems: "center",
         flexDirection: "row",
         gap: 6,
-    },
-    ratingStarsRow: {
-        alignItems: "center",
-        flexDirection: "row",
-        gap: 2,
-    },
-    ratingStarSlot: {
-        overflow: "hidden",
-        position: "relative",
-    },
-    ratingStarFillOverlay: {
-        left: 0,
-        overflow: "hidden",
-        position: "absolute",
-        top: 0,
     },
     reviewsSummaryValue: {
         color: colors.text,
